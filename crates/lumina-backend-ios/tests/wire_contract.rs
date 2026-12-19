@@ -528,13 +528,14 @@ fn capabilities_json_matrix_matches_ios_avfoundation_scope() {
         CommandKind::ResizeViewport,
         CommandKind::SetHwDecMode,
         CommandKind::SetAbLoop,
+        CommandKind::AddExternalSubtitle,
+        CommandKind::UpdateSubtitleStyle,
     ] {
         assert!(supported.contains(&kind), "missing command kind {kind:?}");
     }
     for unsupported in [
         CommandKind::SeekChapter,
         CommandKind::TakeScreenshot,
-        CommandKind::AddExternalSubtitle,
         CommandKind::SetVideoTransform,
         CommandKind::SetVideoAdjustments,
     ] {
@@ -553,9 +554,14 @@ fn capabilities_json_matrix_matches_ios_avfoundation_scope() {
     assert!(!capabilities.supports_background_audio);
     assert!(!capabilities.supports_picture_in_picture);
     assert!(capabilities.supports_track_select);
-    assert!(!capabilities.supports_external_subtitle);
+    assert!(capabilities.supports_external_subtitle);
     assert!(!capabilities.supports_ass_styling);
     assert!(!capabilities.supports_dual_subtitles);
+    assert!(!capabilities.supports_subtitle_delay);
+    assert!(capabilities.supports_subtitle_style);
+    assert!(capabilities.supports_themes);
+    assert!(capabilities.supports_locale);
+    assert!(capabilities.supports_shortcuts);
     assert!(!capabilities.supports_chapters);
     assert!(capabilities.supports_ab_loop);
     assert!(!capabilities.supports_screenshot);
@@ -587,7 +593,12 @@ fn capabilities_json_matrix_matches_ios_avfoundation_scope() {
     assert_eq!(value["api_version"], 1);
     assert_eq!(value["volume_max_percent"], 100);
     assert_eq!(value["supports_ass_styling"], false);
-    assert_eq!(value["supports_external_subtitle"], false);
+    assert_eq!(value["supports_external_subtitle"], true);
+    assert_eq!(value["supports_subtitle_delay"], false);
+    assert_eq!(value["supports_subtitle_style"], true);
+    assert_eq!(value["supports_themes"], true);
+    assert_eq!(value["supports_locale"], true);
+    assert_eq!(value["supports_shortcuts"], true);
     assert_eq!(value["supports_chapters"], false);
     assert_eq!(value["supports_ab_loop"], true);
     assert_eq!(value["supports_screenshot"], false);
@@ -619,6 +630,8 @@ fn capabilities_json_matrix_matches_ios_avfoundation_scope() {
             json!("local_path_source"),
             json!("audio_track_selection"),
             json!("subtitle_track_selection"),
+            json!("external_subtitles"),
+            json!("subtitle_style"),
             json!("ab_loop"),
         ]
     );
@@ -626,9 +639,7 @@ fn capabilities_json_matrix_matches_ios_avfoundation_scope() {
         "file_descriptor_source",
         "volume_boost",
         "secondary_subtitle",
-        "external_subtitles",
         "subtitle_delay",
-        "subtitle_style",
         "chapters",
         "screenshot",
         "frame_step",
@@ -661,6 +672,112 @@ fn capabilities_json_matrix_matches_ios_avfoundation_scope() {
         capabilities.playback_capabilities,
         capabilities.shared_playback_capabilities()
     );
+
+    // Additive mobile-core wire objects: uiCapabilities snapshot, canonical
+    // 35-filter parityCapabilities list, derived p2Capabilities aliases and
+    // fixed exemption deny flags.
+    let ui = &value["uiCapabilities"];
+    assert_eq!(ui["features"].as_array().unwrap(), features);
+    assert_eq!(ui["unknown_features"], json!([]));
+    assert_eq!(ui["hwdec_modes"], json!(["auto-safe", "videotoolbox"]));
+    assert_eq!(ui["volume_min"], 0.0);
+    assert_eq!(ui["volume_max"], 100.0);
+    assert_eq!(ui["speed_min"], 0.25);
+    assert_eq!(ui["speed_max"], 4.0);
+    assert_eq!(ui["revision"], 0);
+
+    let parity = &value["parityCapabilities"];
+    assert_eq!(
+        parity["features"],
+        json!([
+            "subtitle_discovery",
+            "subtitle_basic_styling",
+            "themes",
+            "locale",
+            "shortcuts"
+        ])
+    );
+    let parity_list = parity["features"].as_array().unwrap();
+    assert!(parity_list.iter().all(|item| {
+        lumina_backend_ios::all_parity_feature_ids().contains(&item.as_str().unwrap())
+    }));
+    assert!(!parity_list.iter().any(|item| {
+        let id = item.as_str().unwrap();
+        id.contains("glsl") || id.contains("ytdlp") || id.contains("ffmpeg")
+    }));
+
+    assert_eq!(
+        value["p2Capabilities"],
+        json!({
+            "media_library": false,
+            "history_playlists_favorites_search": false,
+            "themes_locale": true,
+            "background_audio_mini_player": false,
+            "media_session": false,
+            "keyboard_pointer_shortcuts": true
+        })
+    );
+
+    let exemptions = value["exemptions"].as_object().unwrap();
+    let mut exemption_keys: Vec<&str> = exemptions.keys().map(String::as_str).collect();
+    exemption_keys.sort_unstable();
+    assert_eq!(
+        exemption_keys,
+        vec![
+            "ffmpeg_cli_dependent_features",
+            "glsl_shaders_mpv_filters",
+            "ytdlp_stream_resolution"
+        ]
+    );
+    for (key, exemption) in exemptions {
+        assert_eq!(exemption["supported"], false, "{key}");
+        assert!(
+            exemption["reason"]
+                .as_str()
+                .is_some_and(|reason| !reason.is_empty()),
+            "{key}"
+        );
+        assert!(
+            exemption["reason_key"]
+                .as_str()
+                .is_some_and(|reason| reason.starts_with("mobile.exempt.")),
+            "{key}"
+        );
+    }
+
+    // The serialized capabilities payload decodes through the shared
+    // lumina-mobile-core parser and agrees on the implemented P2 flags.
+    let payload = serde_json::to_string(&capabilities).unwrap();
+    let view = lumina_mobile_core::decode_capability_payload(&payload).unwrap();
+    for feature in [
+        lumina_mobile_core::UiParityFeature::SubtitleDiscovery,
+        lumina_mobile_core::UiParityFeature::SubtitleBasicStyling,
+        lumina_mobile_core::UiParityFeature::Themes,
+        lumina_mobile_core::UiParityFeature::Locale,
+        lumina_mobile_core::UiParityFeature::Shortcuts,
+    ] {
+        assert!(view.parity.supports(feature), "missing {feature}");
+    }
+    assert_eq!(view.parity.features.len(), 5);
+    assert!(view.parity.supports_feature_str("subtitle_discovery"));
+    for exempt in lumina_mobile_core::UiExemptFeature::ALL {
+        assert!(!view.exemption_supported(exempt));
+    }
+    assert!(
+        view.core
+            .features
+            .contains(&lumina_mobile_core::UiFeature::ExternalSubtitles)
+    );
+    assert!(
+        view.core
+            .features
+            .contains(&lumina_mobile_core::UiFeature::SubtitleStyle)
+    );
+    let legacy_p2 = view.legacy_p2_platform();
+    assert!(legacy_p2.themes_locale);
+    assert!(legacy_p2.keyboard_pointer_shortcuts);
+    assert!(!legacy_p2.media_library);
+
     let parsed: IosCapabilities = serde_json::from_value(value).unwrap();
     assert_eq!(parsed, capabilities);
 }

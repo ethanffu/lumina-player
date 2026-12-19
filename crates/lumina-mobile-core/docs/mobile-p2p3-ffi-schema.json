@@ -57,9 +57,20 @@
         },
         "hwdec_modes": {
           "type": "array",
-          "items": { "type": "string" },
+          "items": {
+            "type": "string",
+            "examples": [
+              "auto-safe",
+              "vaapi",
+              "nvdec",
+              "vulkan",
+              "videotoolbox",
+              "d3d11va",
+              "off"
+            ]
+          },
           "default": [],
-          "description": "Hardware-decoding mode identifiers; empty modes keep legacy unspecified/all-modes semantics."
+          "description": "Hardware-decoding mode identifiers. Known canonical ids in menu order are auto-safe, vaapi, nvdec, vulkan, videotoolbox, d3d11va and off (d3d11va immediately before off). Parsing also accepts core aliases (for example d3d11va-copy, d3d11, d3d11_va and case-insensitive forms) and safely ignores unknown/future strings; emitted payloads contain canonical ids only. Empty modes keep legacy unspecified/all-modes semantics."
         },
         "hwdec": {
           "$ref": "#/$defs/UiHwDecCapabilities",
@@ -100,8 +111,20 @@
       "properties": {
         "modes": {
           "type": "array",
-          "items": { "type": "string" },
-          "default": []
+          "items": {
+            "type": "string",
+            "examples": [
+              "auto-safe",
+              "vaapi",
+              "nvdec",
+              "vulkan",
+              "videotoolbox",
+              "d3d11va",
+              "off"
+            ]
+          },
+          "default": [],
+          "description": "Known canonical ids are auto-safe, vaapi, nvdec, vulkan, videotoolbox, d3d11va and off; core aliases are accepted on input and unknown strings are ignored safely."
         }
       },
       "additionalProperties": true

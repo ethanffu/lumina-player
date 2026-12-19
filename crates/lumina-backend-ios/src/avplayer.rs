@@ -13,7 +13,13 @@ use lumina_core::backend::{
 use lumina_core::{
     ChapterInfo, MediaSource, ScreenshotMode, TrackInfo, VideoAdjustments, VideoTransform,
 };
+use lumina_mobile_core::UiParityFeature;
 use serde::{Deserialize, Serialize};
+
+use crate::parity::{
+    IosExemptions, IosP2PlatformCapabilities, IosParityCapabilities, IosUiCapabilities,
+    build_capability_wire,
+};
 
 /// Version of the JSON contract exposed to the Swift shell.
 ///
@@ -47,6 +53,7 @@ pub enum CommandKind {
     SeekChapter,
     TakeScreenshot,
     AddExternalSubtitle,
+    UpdateSubtitleStyle,
     SetVideoTransform,
     SetVideoAdjustments,
 }
@@ -62,10 +69,12 @@ pub struct SpeedRange {
 ///
 /// Values reflect the currently implemented AVFoundation host behavior:
 /// transport, local/direct-URL playback, surface resizing, embedded track
-/// selection and A-B loop are supported; chapters, screenshots, external
-/// subtitle overlay, video transforms/adjustments, background audio, PiP and
-/// stats reporting are not implemented in the host and are advertised as
-/// unsupported until those phases land. ASS authored styling, libmpv filters
+/// selection, A-B loop, external subtitle sidecar discovery/parsing/basic
+/// styling overlay, in-app themes/locale and keyboard/pointer shortcuts are
+/// supported; chapters, screenshots, video transforms/adjustments, background
+/// audio, PiP and stats reporting are not implemented in the host and are
+/// advertised as unsupported until those phases land. ASS authored styling
+/// (override tags are stripped, not styled), libmpv filters
 /// (deinterlace/deband/interpolation/GLSL/tone-map modes), external helper
 /// binaries (yt-dlp/ffmpeg) and the v1 audio DSP surface
 /// (EQ/delay/normalization/ReplayGain) are not.
@@ -116,10 +125,31 @@ pub struct IosCapabilities {
     pub supports_embedded_subtitle_extraction: bool,
     pub supports_stats: bool,
     pub supports_hwdec_control: bool,
+    /// In-app theme switching (System/Dark/Light + six accents).
+    #[serde(default)]
+    pub supports_themes: bool,
+    /// In-app English / Simplified Chinese locale switching.
+    #[serde(default)]
+    pub supports_locale: bool,
+    /// Hardware keyboard / pointer shortcuts.
+    #[serde(default)]
+    pub supports_shortcuts: bool,
     /// Generic core capability projection (`lumina_core::PlaybackCapabilities`)
     /// exposed alongside the legacy flags for backward compatibility.
     #[serde(rename = "playbackCapabilities")]
     pub playback_capabilities: PlaybackCapabilities,
+    /// Additive mobile-core T2 snapshot shape (`uiCapabilities`).
+    #[serde(rename = "uiCapabilities", default)]
+    pub ui_capabilities: IosUiCapabilities,
+    /// Additive canonical 35-flag parity feature list (`parityCapabilities`).
+    #[serde(rename = "parityCapabilities", default)]
+    pub parity_capabilities: IosParityCapabilities,
+    /// Additive legacy six P2 aliases derived from the 35 parity flags.
+    #[serde(rename = "p2Capabilities", default)]
+    pub p2_capabilities: IosP2PlatformCapabilities,
+    /// Additive fixed owner-approved exemption deny flags.
+    #[serde(default)]
+    pub exemptions: IosExemptions,
 }
 
 impl IosCapabilities {
@@ -145,6 +175,8 @@ impl IosCapabilities {
                 CommandKind::ResizeViewport,
                 CommandKind::SetHwDecMode,
                 CommandKind::SetAbLoop,
+                CommandKind::AddExternalSubtitle,
+                CommandKind::UpdateSubtitleStyle,
             ],
             hwdec_modes: vec!["auto-safe".to_string(), "videotoolbox".to_string()],
             speed_range: SpeedRange {
@@ -165,11 +197,16 @@ impl IosCapabilities {
             supports_picture_in_picture: false,
             // Embedded audio/subtitle selection via AVMediaSelectionGroup.
             supports_track_select: true,
-            supports_external_subtitle: false,
+            // External sidecar discovery/parsing and styled Swift overlay.
+            supports_external_subtitle: true,
+            // ASS/SSA override tags are stripped by the core parser; authored
+            // ASS styling is not rendered.
             supports_ass_styling: false,
             supports_dual_subtitles: false,
             supports_subtitle_delay: false,
-            supports_subtitle_style: false,
+            // Basic external subtitle style overlay (scale/position/color/
+            // outline/background opacity/bold).
+            supports_subtitle_style: true,
             supports_chapters: false,
             supports_ab_loop: true,
             supports_screenshot: false,
@@ -199,12 +236,56 @@ impl IosCapabilities {
             // AVFoundation chooses decoding automatically; VideoToolbox mode is
             // accepted as an advisory alias only.
             supports_hwdec_control: false,
-            // Populated below from the legacy flags so both capability views
+            // P2 in-app theme/locale switching and keyboard/pointer shortcuts
+            // are implemented in the Swift host.
+            supports_themes: true,
+            supports_locale: true,
+            supports_shortcuts: true,
+            // Populated below from the legacy flags so all capability views
             // always agree.
             playback_capabilities: PlaybackCapabilities::default(),
+            ui_capabilities: IosUiCapabilities::default(),
+            parity_capabilities: IosParityCapabilities::default(),
+            p2_capabilities: IosP2PlatformCapabilities::default(),
+            exemptions: IosExemptions::fixed(),
         };
         capabilities.playback_capabilities = capabilities.shared_playback_capabilities();
+        let wire = build_capability_wire(
+            &capabilities.playback_capabilities,
+            &capabilities.hwdec_modes,
+            capabilities.volume_max_percent,
+            capabilities.speed_range.min,
+            capabilities.speed_range.max,
+            capabilities.implemented_parity_features(),
+        );
+        capabilities.ui_capabilities = wire.ui_capabilities;
+        capabilities.parity_capabilities = wire.parity_capabilities;
+        capabilities.p2_capabilities = wire.p2_capabilities;
+        capabilities.exemptions = wire.exemptions;
         capabilities
+    }
+
+    /// Host-declared P2/P3 parity features implemented by this iOS build,
+    /// derived from the legacy flags so the 35-flag list cannot contradict
+    /// them.
+    pub fn implemented_parity_features(&self) -> Vec<UiParityFeature> {
+        let mut features = Vec::new();
+        if self.supports_external_subtitle {
+            features.push(UiParityFeature::SubtitleDiscovery);
+        }
+        if self.supports_subtitle_style {
+            features.push(UiParityFeature::SubtitleBasicStyling);
+        }
+        if self.supports_themes {
+            features.push(UiParityFeature::Themes);
+        }
+        if self.supports_locale {
+            features.push(UiParityFeature::Locale);
+        }
+        if self.supports_shortcuts {
+            features.push(UiParityFeature::Shortcuts);
+        }
+        features
     }
 
     /// Project this platform contract onto the shared core capability DTO.

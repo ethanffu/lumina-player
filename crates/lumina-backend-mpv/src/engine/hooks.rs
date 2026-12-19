@@ -11,19 +11,20 @@
 //! # Renderer hook (platform renderers)
 //!
 //! Built-in platform renderers in `renderer_egl.rs` (Linux desktop,
-//! Anchor-owned) and `renderer_macos.rs` (macOS, Tiller-owned) implement
-//! [`EngineRenderer`], so the contract stays compile-checked on those targets.
-//! The macOS `MacRenderer<'a>` returns [`RendererKind::Metal`] and exposes its
-//! post-setup fatal state through [`EngineRenderer::fatal_error`], which the
-//! shared render loop reports once as a warning event.
+//! Anchor-owned), `renderer_macos.rs` (macOS, Tiller-owned) and
+//! `renderer_windows.rs` (Windows, Rudder-owned) implement [`EngineRenderer`],
+//! so the contract stays compile-checked on those targets. The macOS
+//! `MacRenderer<'a>` returns [`RendererKind::Metal`] and exposes its post-setup
+//! fatal state through [`EngineRenderer::fatal_error`], which the shared render
+//! loop reports once as a warning event.
 //!
-//! ## Windows (`renderer_windows.rs`, planned, Rudder-owned)
+//! ## Windows (`renderer_windows.rs`, wired, Rudder-owned)
 //!
-//! The planned Windows WGL/ANGLE FBO+PBO renderer module
-//! (`crates/lumina-backend-mpv/src/renderer_windows.rs`) is expected to expose
-//! a renderer type (for example `pub struct WindowsRenderer<'a>`) with the
-//! same constructor shape as [`crate::renderer_sw::SwRenderer`] and the Linux
-//! `renderer_egl::EglRenderer`:
+//! The Windows WGL + OpenGL FBO/PBO renderer module
+//! (`crates/lumina-backend-mpv/src/renderer_windows.rs`) is declared behind
+//! `#[cfg(target_os = "windows")]` in `src/lib.rs` and exposes
+//! `pub struct WindowsRenderer<'a>` with the same constructor shape as
+//! [`crate::renderer_sw::SwRenderer`] and the Linux `renderer_egl::EglRenderer`:
 //!
 //! ```text
 //! pub unsafe fn new(
@@ -34,7 +35,10 @@
 //! ) -> Result<Self, String>
 //! ```
 //!
-//! and implement [`EngineRenderer`]. The renderer must:
+//! and implements [`EngineRenderer`]. The shared dispatch in `src/engine/mod.rs`
+//! selects it through `Renderer::Windows` in `create_renderer` (preserving the
+//! [`SwRenderer`] fallback and `config.force_software_renderer`) and reports the
+//! dedicated GPU [`RendererKind::WglPbo`] kind. The renderer contract is:
 //!
 //! * Return a GPU [`RendererKind`] variant (`is_gpu() == true`) from
 //!   [`EngineRenderer::renderer_kind`] and a human-readable label from
@@ -48,14 +52,9 @@
 //!   `discard_pending` and `resize` semantics equivalent to the existing
 //!   EGL/PBO and software renderers.
 //!
-//! When the module lands, the shared wiring points are: a
-//! `#[cfg(target_os = "windows")] pub mod renderer_windows;` declaration in
-//! `src/lib.rs`, a `#[cfg(target_os = "windows")]` variant plus match arms in
-//! the private `Renderer` enum and `create_renderer` in `src/engine/mod.rs`
-//! (with the existing [`SwRenderer`] fallback preserved), and the GPU
-//! `RendererKind` variant. The renderer module itself remains Rudder-owned;
-//! these hooks and [`EngineRenderer`] are implemented for the built-in
-//! renderers so the contract stays compile-checked.
+//! The renderer module itself remains Rudder-owned; these hooks and
+//! [`EngineRenderer`] are implemented for the built-in renderers so the
+//! contract stays compile-checked.
 //!
 //! # PCM analysis hook (`analysis.rs`, Anchor-owned)
 //!
@@ -90,9 +89,9 @@ use super::{RendererKind, SwRenderer};
 /// Per-frame hook surface the shared render thread expects from a renderer.
 ///
 /// Implemented by the built-in software renderer, the Linux desktop EGL/PBO
-/// renderer and the macOS Metal/IOSurface EDR renderer; planned platform
-/// renderers (for example Rudder-owned `renderer_windows.rs`) implement the
-/// same contract and are selected by `create_renderer`. Keep these methods
+/// renderer, the Windows WGL/PBO renderer (`renderer_windows.rs`) and the
+/// macOS Metal/IOSurface EDR renderer; platform renderers implement the same
+/// contract and are selected by `create_renderer`. Keep these methods
 /// synchronous on the render thread; `update` returns the libmpv render update
 /// flags.
 pub trait EngineRenderer {

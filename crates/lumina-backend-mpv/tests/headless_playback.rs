@@ -934,8 +934,11 @@ fn auto_renderer_loads_plays_seeks_and_shuts_down() {
     let kind = backend.renderer_kind();
     println!("auto-selected renderer: {kind:?} ({})", kind.label());
     assert!(
-        matches!(kind, RendererKind::EglPbo | RendererKind::Software),
-        "unexpected renderer kind"
+        matches!(
+            kind,
+            RendererKind::EglPbo | RendererKind::Metal | RendererKind::Software
+        ),
+        "unexpected renderer kind: {kind:?}"
     );
 
     let events = backend.subscribe_events();

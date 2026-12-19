@@ -131,9 +131,8 @@ final class AVPlayerHost: NSObject {
                 "message": "ios: screenshots are not implemented in the iOS P1 host"
             ])
             finish(op, error: nil)
-        case .addExternalSubtitle:
-            sendWarning("ios: external subtitle overlay is not implemented in the iOS P1 host; ignored")
-            finish(op, error: nil)
+        case .addExternalSubtitle(let path):
+            handleAddExternalSubtitle(op, path: path)
         case .unsupported(let name):
             sendWarning("ios: op '\(name)' is not supported by the iOS P1 host; ignored")
             finish(op, error: nil)
@@ -276,6 +275,18 @@ final class AVPlayerHost: NSObject {
             return
         }
         seekImmediate(to: max(0.0, seconds))
+        finish(op, error: nil)
+    }
+
+    private func handleAddExternalSubtitle(_ op: BridgeOp, path: String) {
+        // The external document is parsed and timed by the Rust bridge; the
+        // Swift host only deselects any embedded legible option so
+        // AVMediaSelectionGroup does not render a duplicate subtitle track.
+        if itemReady, let item, let group = legibleGroup {
+            item.select(nil, in: group)
+            sendTracks()
+        }
+        _ = path
         finish(op, error: nil)
     }
 

@@ -51,6 +51,8 @@ Keel-owned mobile shared-core crate for **Lumina Player** (Item 100, W1 T1/T2).
   `UiP2CapabilityView`). Subtitle/audio-track helpers derive only from the
   existing T2 `UiFeature` bits; the six platform-only P2 groups use
   conservative default-off flags instead of fake playback-feature mappings.
+  `UiHwDecMode` mirrors the seven shared `lumina-core` `HwDecMode` identifiers
+  (including `D3d11va` / `d3d11va`) and their accepted aliases.
 - `docs/mobile-p2-contract-note.md` — concise Chinese W3 P2 contract note
   mapping the seven parity-matrix core-experience groups to shared helpers,
   platform equivalents for Skiff/Sextant/Lantern, degradation rules and

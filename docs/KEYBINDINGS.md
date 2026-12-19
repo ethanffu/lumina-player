@@ -10,11 +10,17 @@ Arguments:
 
 Options:
       --enqueue           Append media to the existing queue instead of replacing it
-      --hwdec <MODE>      Hardware decoding mode: auto-safe, vaapi, nvdec, vulkan, videotoolbox, off
+      --hwdec <MODE>      Hardware decoding mode: auto-safe, vaapi, nvdec, vulkan, videotoolbox, d3d11va, off
       --software-render   Force the software video renderer (same as LUMINA_RENDERER=sw)
   -h, --help              Print help
   -V, --version           Print version
 ```
+
+`d3d11va` (alias `d3d11va-copy`; mpv value `d3d11va-copy`) is the Windows Direct3D 11 VA
+copy-back mode added to the shared `HwDecMode` contract in #140. It is accepted by CLI/config
+parsing, and an unsupported persisted/requested mode is normalized to `auto-safe` against the
+active backend's advertised capabilities; the Windows `MpvBackend` hwdec capability wiring is a
+follow-up and currently advertises only `auto-safe`/`off` (see `docs/CONFIGURATION.md`).
 
 Environment variables:
 

@@ -9,5 +9,8 @@ struct LuminaPlayerApp: App {
             ContentView()
                 .environment(model)
         }
+        .commands {
+            ShortcutCommands(model: model)
+        }
     }
 }

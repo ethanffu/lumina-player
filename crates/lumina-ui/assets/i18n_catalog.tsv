@@ -160,6 +160,7 @@ VaApi	common	VA-API	VA-API
 NvDec	common	NVDEC	NVDEC
 VulkanVideo	common	Vulkan Video	Vulkan 视频
 VideoToolbox	common	VideoToolbox	VideoToolbox
+D3d11va	common	D3D11VA	D3D11VA
 Software	common	Software	软件解码
 RepeatOff	common	Repeat Off	不循环
 RepeatAll	common	Repeat All	列表循环
@@ -1237,6 +1238,16 @@ SaveEqPresetSubtitle	common	Save the current equalizer curve as a named preset	�
 SaveEqPresetNameLabel	common	Preset name	预设名称
 SaveEqPresetPlaceholder	common	My EQ preset	我的均衡器预设
 SaveEqPresetNameEmpty	common	Preset name cannot be empty	预设名称不能为空
+Remove	common	Remove	移除
+Delete	common	Delete	删除
+AddCurrent	common	Add Current	添加当前项
+ImportMedia	common	Import Media…	导入媒体…
+ImportComplete	common	Imported media into the library folder	已将媒体导入媒体库文件夹
+ImportFailed	common	Failed to import media into the library folder	导入媒体到媒体库文件夹失败
+ScanFailed	common	Library scan failed	媒体库扫描失败
+NoCurrentMedia	common	Open media first	请先打开媒体
+UnsupportedM3u	common	Choose an .m3u or .m3u8 playlist	请选择 .m3u 或 .m3u8 播放列表
+PlaylistImportFailed	common	Failed to import playlist	导入播放列表失败
 P2SubtitleDiscovery	p2	Subtitle discovery	字幕发现
 P2SubtitleDiscoveryHint	p2	Find sidecar and online subtitles for the current media	为当前媒体查找同目录及在线字幕
 P2SubtitleStyling	p2	Subtitle appearance	字幕外观

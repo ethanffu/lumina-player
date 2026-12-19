@@ -4,6 +4,7 @@ import SwiftUI
 
 struct PlayerView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.colorScheme) private var colorScheme
     @State private var isScrubbing = false
     @State private var scrubPosition = 0.0
 
@@ -70,7 +71,7 @@ struct PlayerView: View {
                     volumeAndSpeedControls
                     trackControls
                 } else {
-                    Text("Open local files or a direct URL from the Library to start playback.")
+                    Text(model.t("PlaylistEmptyHint"))
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -84,7 +85,7 @@ struct PlayerView: View {
                 Button {
                     model.isFullScreenPlayerPresented = true
                 } label: {
-                    Label("Full Screen", systemImage: "arrow.up.left.and.arrow.down.right")
+                    Label(model.t("ActionFullscreen"), systemImage: "arrow.up.left.and.arrow.down.right")
                 }
                 .disabled(!hasMedia)
             }
@@ -97,13 +98,42 @@ struct PlayerView: View {
         ) {
             FullScreenPlayerView()
         }
+        .sheet(
+            isPresented: Binding(
+                get: { model.isSubtitlePickerPresented },
+                set: { model.isSubtitlePickerPresented = $0 }
+            )
+        ) {
+            SubtitlePickerView()
+        }
+        .sheet(
+            isPresented: Binding(
+                get: { model.isSubtitleStyleSheetPresented },
+                set: { model.isSubtitleStyleSheetPresented = $0 }
+            )
+        ) {
+            NavigationStack {
+                Form {
+                    SubtitleStyleControls()
+                }
+                .navigationTitle(model.t("PlayerSubtitleStyleButton"))
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(model.t("Close")) {
+                            model.isSubtitleStyleSheetPresented = false
+                        }
+                    }
+                }
+            }
+            .shortcutKeyBridge(model: model)
+        }
     }
 
     private var navigationTitle: String {
         if let title = snapshot?.title, !title.isEmpty {
             return title
         }
-        return "Now Playing"
+        return model.t("NowPlaying")
     }
 
     private var playerSurface: some View {
@@ -111,11 +141,14 @@ struct PlayerView: View {
             Color.black
             if hasMedia {
                 PlayerSurfaceView(player: model.host.player)
+                if let cue = model.currentSubtitleCue {
+                    SubtitleOverlayView(cue: cue, style: model.subtitleStyle)
+                }
             } else {
                 VStack(spacing: 8) {
                     Image(systemName: "play.rectangle.on.rectangle")
                         .font(.system(size: 44))
-                    Text("No media loaded")
+                    Text(model.t("OsdNoMediaLoaded"))
                         .font(.footnote)
                 }
                 .foregroundStyle(.secondary)
@@ -173,14 +206,16 @@ struct PlayerView: View {
             } label: {
                 Image(systemName: "backward.end.fill")
             }
-            .accessibilityLabel(Text("Previous"))
+            .accessibilityLabel(Text(model.t("Previous")))
+            .pointerFeedback()
 
             Button {
                 model.seek(by: -10.0)
             } label: {
                 Image(systemName: "gobackward.10")
             }
-            .accessibilityLabel(Text("Skip Back 10 Seconds"))
+            .accessibilityLabel(Text(model.t("ShortcutActionSeekBackward10")))
+            .pointerFeedback()
 
             Button {
                 model.togglePlayPause()
@@ -188,28 +223,32 @@ struct PlayerView: View {
                 Image(systemName: isPlaying ? "pause.fill" : "play.fill")
                     .font(.title)
             }
-            .accessibilityLabel(Text(isPlaying ? "Pause" : "Play"))
+            .accessibilityLabel(Text(model.t(isPlaying ? "Pause" : "Play")))
+            .pointerFeedback()
 
             Button {
                 model.seek(by: 10.0)
             } label: {
                 Image(systemName: "goforward.10")
             }
-            .accessibilityLabel(Text("Skip Forward 10 Seconds"))
+            .accessibilityLabel(Text(model.t("ShortcutActionSeekForward10")))
+            .pointerFeedback()
 
             Button {
                 model.stopPlayback()
             } label: {
                 Image(systemName: "stop.fill")
             }
-            .accessibilityLabel(Text("Stop"))
+            .accessibilityLabel(Text(model.t("StatusStopped")))
+            .pointerFeedback()
 
             Button {
                 model.nextTrack()
             } label: {
                 Image(systemName: "forward.end.fill")
             }
-            .accessibilityLabel(Text("Next"))
+            .accessibilityLabel(Text(model.t("Next")))
+            .pointerFeedback()
         }
         .font(.title3)
         .buttonStyle(.borderless)
@@ -224,7 +263,8 @@ struct PlayerView: View {
                     Image(systemName: (snapshot?.muted ?? false) ? "speaker.slash.fill" : "speaker.wave.2.fill")
                 }
                 .buttonStyle(.borderless)
-                .accessibilityLabel(Text((snapshot?.muted ?? false) ? "Unmute" : "Mute"))
+                .accessibilityLabel(Text(model.t("ActionMute")))
+                .pointerFeedback()
 
                 Slider(
                     value: Binding(
@@ -271,10 +311,10 @@ struct PlayerView: View {
 
     private var trackControls: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Tracks")
+            Text(model.t("PlayerTracks"))
                 .font(.headline)
             trackMenu(
-                title: "Audio",
+                title: model.t("Audio"),
                 systemImage: "waveform",
                 supported: model.supportsAudioTrackSelection,
                 tracks: snapshot?.audioTracks ?? [],
@@ -284,7 +324,7 @@ struct PlayerView: View {
                 model.selectAudioTrack(id)
             }
             trackMenu(
-                title: "Subtitles",
+                title: model.t("TabSubtitles"),
                 systemImage: "captions.bubble",
                 supported: model.supportsSubtitleTrackSelection,
                 tracks: snapshot?.subtitleTracks ?? [],
@@ -293,8 +333,72 @@ struct PlayerView: View {
             ) { id in
                 model.selectSubtitleTrack(id)
             }
+            externalSubtitleRows
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private var externalSubtitleRows: some View {
+        if model.supportsExternalSubtitles {
+            Button {
+                model.discoverSubtitles()
+                model.isSubtitlePickerPresented = true
+            } label: {
+                HStack {
+                    Label(model.t("P2SubtitleDiscovery"), systemImage: "captions.bubble")
+                    Spacer()
+                    if let active = model.activeExternalSubtitlePath, !active.isEmpty {
+                        Text(URL(fileURLWithPath: active).lastPathComponent)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    } else {
+                        Text(model.t("Off"))
+                            .foregroundStyle(.secondary)
+                    }
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .pointerFeedback()
+
+            if model.supportsSubtitleStyle {
+                Button {
+                    model.isSubtitleStyleSheetPresented = true
+                } label: {
+                    HStack {
+                        Label(model.t("PlayerSubtitleStyleButton"), systemImage: "textformat.size")
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .pointerFeedback()
+            } else {
+                HStack {
+                    Label(model.t("PlayerSubtitleStyleButton"), systemImage: "textformat.size")
+                    Spacer()
+                    Text(model.t("PlayerUnavailableOnBuild"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        } else {
+            HStack {
+                Label(model.t("SettingsExternalSubtitles"), systemImage: "captions.bubble")
+                Spacer()
+                Text(model.t("PlayerSubtitleOverlayUnavailable"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.trailing)
+            }
+        }
     }
 
     @ViewBuilder
@@ -311,7 +415,7 @@ struct PlayerView: View {
             HStack {
                 Label(title, systemImage: systemImage)
                 Spacer()
-                Text("Unavailable on this build")
+                Text(model.t("PlayerUnavailableOnBuild"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -319,7 +423,7 @@ struct PlayerView: View {
             HStack {
                 Label(title, systemImage: systemImage)
                 Spacer()
-                Text("No selectable tracks")
+                Text(model.t("PlayerNoSelectableTracks"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -330,7 +434,7 @@ struct PlayerView: View {
                         onSelect(nil)
                     } label: {
                         HStack {
-                            Text("Off")
+                            Text(model.t("Off"))
                             if selected == nil {
                                 Image(systemName: "checkmark")
                             }
@@ -379,7 +483,14 @@ struct PlayerView: View {
             .buttonStyle(.borderless)
         }
         .padding(10)
-        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .background(
+            Color(rgba: model.surfaceTokens(for: colorScheme).menuBg),
+            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(Color.orange.opacity(0.5), lineWidth: 1)
+        )
     }
 
     private func speedLabel(_ speed: Double) -> String {
@@ -392,11 +503,11 @@ struct PlayerView: View {
     private var repeatModeLabel: String? {
         switch model.repeatMode {
         case "repeat_all":
-            return "Repeat All"
+            return model.t("RepeatAll")
         case "repeat_one":
-            return "Repeat One"
+            return model.t("RepeatOne")
         case "shuffle":
-            return "Shuffle"
+            return model.t("Shuffle")
         default:
             return nil
         }
@@ -411,7 +522,7 @@ struct PlayerView: View {
             parts.append(lang)
         }
         if parts.isEmpty {
-            parts.append("Track \(track.id)")
+            parts.append(model.tf("TrackFallback", "\(track.id)"))
         }
         return parts.joined(separator: " · ")
     }
@@ -422,18 +533,19 @@ struct PlayerView: View {
         includeOff: Bool
     ) -> String {
         guard let selected else {
-            return includeOff ? "Off" : "Auto"
+            return includeOff ? model.t("Off") : model.t("AutoLabel")
         }
         if let track = tracks.first(where: { $0.id == selected }) {
             return trackLabel(track)
         }
-        return "Track \(selected)"
+        return model.tf("TrackFallback", "\(selected)")
     }
 }
 
 struct FullScreenPlayerView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     @State private var isScrubbing = false
     @State private var scrubPosition = 0.0
 
@@ -463,6 +575,10 @@ struct FullScreenPlayerView: View {
                 Color.black
                 PlayerSurfaceView(player: model.host.player)
                     .frame(width: geometry.size.width, height: geometry.size.height)
+                if let cue = model.currentSubtitleCue {
+                    SubtitleOverlayView(cue: cue, style: model.subtitleStyle)
+                        .frame(width: geometry.size.width, height: geometry.size.height)
+                }
                 VStack(spacing: 12) {
                     HStack {
                         Button {
@@ -558,7 +674,10 @@ struct FullScreenPlayerView: View {
                     .padding(.bottom, geometry.safeAreaInsets.bottom + 12)
                     .background(
                         LinearGradient(
-                            colors: [Color.black.opacity(0.0), Color.black.opacity(0.65)],
+                            colors: [
+                                Color.clear,
+                                Color(rgba: model.surfaceTokens(for: colorScheme).osdBg),
+                            ],
                             startPoint: .top,
                             endPoint: .bottom
                         )
@@ -567,5 +686,6 @@ struct FullScreenPlayerView: View {
             }
             .ignoresSafeArea()
         }
+        .shortcutKeyBridge(model: model)
     }
 }

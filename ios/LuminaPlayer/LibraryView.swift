@@ -12,7 +12,6 @@ struct LibraryView: View {
     @Environment(AppModel.self) private var model
     @State private var showImporter = false
     @State private var importMode: QueueImportMode = .open
-    @State private var showURLSheet = false
     @State private var urlMode: QueueImportMode = .open
 
     private var items: [BridgePlaylistItem] {
@@ -50,13 +49,14 @@ struct LibraryView: View {
                             .font(.caption)
                     }
                     .buttonStyle(.borderless)
+                    .pointerFeedback()
                 }
                 .padding(10)
                 .background(Color.orange.opacity(0.12))
             }
             content
         }
-        .navigationTitle("Library")
+        .navigationTitle(model.t("Library"))
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Menu {
@@ -64,37 +64,38 @@ struct LibraryView: View {
                         importMode = .open
                         showImporter = true
                     } label: {
-                        Label("Open Files", systemImage: "folder")
+                        Label(model.t("IOSOpenFiles"), systemImage: "folder")
                     }
                     Button {
                         importMode = .enqueue
                         showImporter = true
                     } label: {
-                        Label("Add Files to Queue", systemImage: "text.badge.plus")
+                        Label(model.t("IOSAddFilesToQueue"), systemImage: "text.badge.plus")
                     }
                     Button {
                         urlMode = .open
-                        showURLSheet = true
+                        model.isURLSheetPresented = true
                     } label: {
-                        Label("Open URL", systemImage: "link")
+                        Label(model.t("OpenUrlTitle"), systemImage: "link")
                     }
                     Button {
                         urlMode = .enqueue
-                        showURLSheet = true
+                        model.isURLSheetPresented = true
                     } label: {
-                        Label("Add URL to Queue", systemImage: "link.badge.plus")
+                        Label(model.t("IOSAddUrlToQueue"), systemImage: "link.badge.plus")
                     }
                     if !items.isEmpty {
                         Divider()
                         Button(role: .destructive) {
                             model.clearPlaylist()
                         } label: {
-                            Label("Clear Queue", systemImage: "trash")
+                            Label(model.t("IOSClearQueue"), systemImage: "trash")
                         }
                     }
                 } label: {
-                    Label("Add", systemImage: "plus")
+                    Label(model.t("Add"), systemImage: "plus")
                 }
+                .pointerFeedback()
             }
         }
         .fileImporter(
@@ -109,7 +110,12 @@ struct LibraryView: View {
                 model.errorMessage = error.localizedDescription
             }
         }
-        .sheet(isPresented: $showURLSheet) {
+        .sheet(
+            isPresented: Binding(
+                get: { model.isURLSheetPresented },
+                set: { model.isURLSheetPresented = $0 }
+            )
+        ) {
             URLInputSheet(enqueue: urlMode == .enqueue)
         }
     }
@@ -119,17 +125,21 @@ struct LibraryView: View {
         Group {
             if items.isEmpty {
                 ContentUnavailableView {
-                    Label("No Media in Queue", systemImage: "music.note.list")
+                    Label(model.t("IOSNoMediaInQueue"), systemImage: "music.note.list")
                 } description: {
-                    Text("Open local files or add a direct http(s)/HLS URL to start playing.")
+                    Text(model.t("IOSOpenLocalOrUrlHint"))
                 } actions: {
-                    Button("Open Files") {
+                    Button {
                         importMode = .open
                         showImporter = true
+                    } label: {
+                        Text(model.t("IOSOpenFiles"))
                     }
-                    Button("Open URL") {
+                    Button {
                         urlMode = .open
-                        showURLSheet = true
+                        model.isURLSheetPresented = true
+                    } label: {
+                        Text(model.t("OpenUrlTitle"))
                     }
                 }
             } else {
@@ -140,7 +150,7 @@ struct LibraryView: View {
                         } label: {
                             HStack(spacing: 12) {
                                 Image(systemName: cursor == index ? "play.circle.fill" : "film")
-                                    .foregroundStyle(cursor == index ? Color.accentColor : Color.secondary)
+                                    .foregroundStyle(cursor == index ? model.accentColor : Color.secondary)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(displayTitle(for: item))
                                         .font(.body)
@@ -160,6 +170,7 @@ struct LibraryView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .pointerFeedback()
                     }
                     .onDelete { offsets in
                         for index in offsets.sorted(by: >) {
@@ -193,7 +204,7 @@ struct LibraryView: View {
         case .uri(let uri):
             return uri
         case .fileDescriptor(let fd, _):
-            return "File descriptor \(fd)"
+            return model.tf("IOSFileDescriptor", "\(fd)")
         }
     }
 
@@ -220,8 +231,8 @@ private struct URLInputSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Direct URL / HLS") {
-                    TextField("https://example.com/stream.m3u8", text: $urlText)
+                Section(model.t("IOSDirectUrlSection")) {
+                    TextField(model.t("OpenUrlPlaceholder"), text: $urlText)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
@@ -233,23 +244,28 @@ private struct URLInputSheet: View {
                     }
                 }
                 Section {
-                    Button(enqueue ? "Add to Queue" : "Open") {
+                    Button {
                         if model.openURLText(urlText, enqueue: enqueue) {
                             dismiss()
                         } else {
-                            validationText = model.errorMessage ?? "Enter a valid URL."
+                            validationText = model.errorMessage ?? model.t("IOSInvalidHttpUrl")
                         }
+                    } label: {
+                        Text(model.t(enqueue ? "IOSAddToQueue" : "CtxOpen"))
                     }
                 }
             }
-            .navigationTitle(enqueue ? "Add URL" : "Open URL")
+            .navigationTitle(model.t(enqueue ? "IOSAddUrlTitle" : "OpenUrlTitle"))
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") {
+                    Button {
                         dismiss()
+                    } label: {
+                        Text(model.t("Cancel"))
                     }
                 }
             }
         }
+        .shortcutKeyBridge(model: model)
     }
 }

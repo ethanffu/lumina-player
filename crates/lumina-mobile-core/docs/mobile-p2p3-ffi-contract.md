@@ -27,6 +27,9 @@ The following existing surfaces are unchanged in values, parsing semantics and r
 paths:
 
 - `UiFeature` (all 39 `BackendFeature` snake_case identifiers) and `UiHwDecMode`.
+  `UiHwDecMode` mirrors the seven shared `HwDecMode` identifiers including the
+  additive `D3d11va` (`d3d11va`) mode; the previous six modes, their aliases and
+  old six-mode payloads remain valid and never gain `D3d11va` implicitly.
 - `UiCommandName`/`UiCommand` (all 46 command mappings), volume/speed clamping and command
   normalization.
 - `UiCapabilitySnapshot` fields, `default()` bounds (`0..=150` volume, `0.25..=4.0` speed,
@@ -249,6 +252,14 @@ only when `parityCapabilities` is absent. Canonical schema keys are snake_case; 
 names are fixed as `uiCapabilities`, `parityCapabilities`, `p2Capabilities` and `exemptions`
 to match existing bridge docs.
 
+`uiCapabilities.hwdec_modes` carries hardware-decoding mode identifiers. The known canonical
+ids in menu order are `auto-safe`, `vaapi`, `nvdec`, `vulkan`, `videotoolbox`, `d3d11va` and
+`off` (`d3d11va` immediately before `off`, matching Compass `HwDecMode::ALL`). Input parsing
+also accepts the core aliases (`d3d11va-copy`, `d3d11`, `d3d11_va`, `d3d11va_copy`,
+case-insensitive and with underscores normalized to hyphens, plus the pre-existing six-mode
+aliases) and safely ignores unknown/future mode strings, matching the empty-list
+unspecified/all-modes compatibility rule. Emitted payloads use canonical ids only.
+
 ### 6.2 Naming per bridge and existing `uiCapabilities` compatibility
 
 - **Existing `uiCapabilities` snapshot object**: emitted with fixed snake_case inner keys for
@@ -300,8 +311,9 @@ legacy snapshot fields when `uiCapabilities` is absent, and a tolerant direct to
    `parityCapabilities.features` are preserved in `UiParityCapabilities::unknown_features`
    (`declares_feature` returns true for them). Emitted `uiCapabilities` keeps known T2
    features in `features` and preserved unknown strings in `unknown_features` to match the
-   existing Android/OHOS wire shape. Unknown hwdec mode strings are ignored; unknown object
-   keys are ignored for forward compatibility.
+   existing Android/OHOS wire shape. Hwdec mode aliases are canonicalized to the known ids
+   (`auto-safe`, `vaapi`, `nvdec`, `vulkan`, `videotoolbox`, `d3d11va`, `off`); unknown hwdec
+   mode strings are ignored and unknown object keys are ignored for forward compatibility.
 6. Missing or null known scalar fields fall back to their documented defaults; non-finite or
    out-of-range numeric bounds are clamped/defaulted by `from_parts`/`sanitized()`.
 7. `exemptions` is optional; absent or malformed-claim content never enables an exemption.

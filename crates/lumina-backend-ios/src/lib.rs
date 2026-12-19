@@ -18,6 +18,8 @@
 pub mod avplayer;
 mod backend;
 pub mod bridge;
+pub mod parity;
+pub mod subtitle;
 
 pub use avplayer::{
     CommandKind, IOS_API_VERSION, IOS_VOLUME_MAX_PERCENT, IosCapabilities, IosEvent, IosEventKind,
@@ -25,6 +27,16 @@ pub use avplayer::{
 };
 pub use backend::IosBackend;
 pub use bridge::{
-    BridgeAction, BridgeEvent, BridgeEventsResponse, BridgePlaylist, BridgePlaylistItem,
-    BridgeSnapshot, execute_action, parse_bridge_action, parse_ios_event,
+    AppearanceSnapshotDto, BridgeAction, BridgeActionOutcome, BridgeEvent, BridgeEventsResponse,
+    BridgePlaylist, BridgePlaylistItem, BridgeSnapshot, execute_action, execute_host_action,
+    parse_bridge_action, parse_ios_event,
+};
+pub use parity::{
+    IOS_IMPLEMENTED_PARITY_FEATURES, IosCapabilityWire, IosExemptionStatus, IosExemptions,
+    IosP2PlatformCapabilities, IosParityCapabilities, IosUiCapabilities, all_parity_feature_ids,
+};
+pub use subtitle::{
+    ActiveSubtitleCueDto, ExternalSubtitleCandidateDto, SubtitleAlignmentDto,
+    SubtitleDiscoveryResultDto, SubtitleLoadSummary, SubtitleOverlayError, SubtitleOverlaySnapshot,
+    SubtitleOverlayState, SubtitleProjection, SubtitleStyleDto, path_from_uri,
 };

@@ -51,9 +51,18 @@
  *            `capabilities`). Legacy snake_case flags are kept in place and
  *            the generic core projection is exposed under
  *            `playbackCapabilities` (`features`, `hwdec.modes`, `volume_min`,
- *            `volume_max`, `speed_range`, `revision`).
- *   - snapshot: projected player/playlist snapshot JSON object
- *   - dispatch / poll_events / on_host_event: {"events":[...]}
+ *            `volume_max`, `speed_range`, `revision`). Additive
+ *            `uiCapabilities` (T2 snapshot), `parityCapabilities` (35
+ *            canonical parity flags), `p2Capabilities` (derived legacy
+ *            aliases) and `exemptions` (fixed deny flags) match the
+ *            lumina-mobile-core contract with snake_case nested keys.
+ *   - snapshot: projected player/playlist snapshot JSON object; additive
+ *            optional `subtitle_style`, `subtitle_overlay` (active external
+ *            cue computed by Rust from playback position), `subtitle_candidates`
+ *            and `appearance` fields are omitted in legacy projections.
+ *   - dispatch / poll_events / on_host_event: {"events":[...]}; dispatch of
+ *            `discover_external_subtitles` additionally carries
+ *            `subtitle_discovery` with candidate DTOs.
  *   - poll_ops: JSON array of queued host ops
  *   - errors: {"error":"<prefix>: <detail>", "errorCode":"<code>"} where the
  *            legacy `error` string keeps stable prefixes `invalid_json:`,
@@ -110,10 +119,16 @@ char *lumina_ios_snapshot(void);
  * {"action":"open_source","source":{"local_path":"/path/movie.mp4"}},
  * {"action":"set_audio_track","track_id":2},
  * {"action":"set_subtitle_track","track_id":null},
+ * {"action":"discover_external_subtitles","media_uri":"/path/movie.mp4"},
+ * {"action":"select_external_subtitle","path":"/path/movie.en.srt"},
+ * {"action":"select_external_subtitle","path":null},
+ * {"action":"set_subtitle_style","style":{...}},
+ * {"action":"set_appearance","theme_mode":"dark","accent_color":"violet"},
  * {"action":"play_playlist_index","index":0},
  * {"action":"remove_playlist_item","index":0}, {"action":"clear_playlist"},
  * {"action":"set_repeat_mode","mode":"repeat_all"}).
- * Returns {"events":[...]} or an error JSON.
+ * Returns {"events":[...]} (plus optional `subtitle_discovery`) or an error
+ * JSON. Failed external subtitle loads emit a warning OSD, never a success OSD.
  */
 char *lumina_ios_dispatch(const char *action_json);
 
