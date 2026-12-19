@@ -1,0 +1,15 @@
+// Windows application manifest resource for lumina-player.exe.
+//
+// Compiled by crates/lumina-app/build.rs as a separate resource library; the
+// Rudder-owned assets/windows/lumina-player.rc only carries the icon and
+// VERSIONINFO. The manifest filename is resolved from the Cargo build-script
+// working directory (crates/lumina-app), which is also this file's directory,
+// so it is unambiguous for rc.exe/llvm-rc/windres.
+//
+// Local embed-resource patch (.cargo/config.toml +
+// vendor/embed-resource/LUMINA-PATCH.md) suppresses GPUI 0.3.0's bundled
+// RT_MANIFEST link, so this is the executable's only manifest resource
+// (avoiding duplicate-resource CVTRES CVT1100 / LNK1123 failures).
+// Resource type 24 is RT_MANIFEST; numeric form works with or without the
+// resource preprocessor.
+1 24 "lumina-player.manifest.xml"

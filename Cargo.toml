@@ -14,6 +14,9 @@ members = [
     "crates/lumina-backend-ios",
     "crates/lumina-ios-bridge",
 ]
+# Local patched dependency (see vendor/embed-resource/LUMINA-PATCH.md); not a
+# workspace member.
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.1.0"
@@ -115,3 +118,9 @@ strip = "symbols"
 inherits = "release"
 strip = "none"
 debug = 1
+
+# Local minimal patch of embed-resource 3.0.12 to allow suppressing GPUI 0.3.0's
+# force-enabled embedded manifest link so lumina-app can embed the single
+# Windows application manifest. See vendor/embed-resource/LUMINA-PATCH.md.
+[patch.crates-io]
+embed-resource = { path = "vendor/embed-resource" }
