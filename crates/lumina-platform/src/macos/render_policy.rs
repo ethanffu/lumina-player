@@ -633,6 +633,116 @@ pub fn macos_parity_capabilities(implementation: RendererImplementation) -> Pari
     macos_capability_report(implementation).parity
 }
 
+/// Live runtime state that gates which native macOS renderer capabilities are
+/// actually active right now.
+///
+/// The native module is always compiled with the Metal/IOSurface/EDR
+/// implementation, but EDR output is only active while an external on-screen
+/// `CAMetalLayer` is attached and EDR has not been downgraded; after a fatal
+/// target error frame output is disabled entirely. Capability reporting must
+/// reflect this state instead of unconditionally declaring the compile-time
+/// implementation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RendererRuntimeState {
+    /// An external presentation `CAMetalLayer` is currently attached.
+    pub presentation_layer_attached: bool,
+    /// A recoverable EDR/layer failure downgraded output to SDR/tone-mapped.
+    pub edr_downgraded: bool,
+    /// A fatal target error disabled frame output for this renderer.
+    pub fatal: bool,
+}
+
+impl Default for RendererRuntimeState {
+    fn default() -> Self {
+        Self::detached()
+    }
+}
+
+impl RendererRuntimeState {
+    /// Safe default: internal offscreen layer only, SDR/tone-mapped output.
+    pub const fn detached() -> Self {
+        Self {
+            presentation_layer_attached: false,
+            edr_downgraded: false,
+            fatal: false,
+        }
+    }
+
+    /// External presentation layer attached, no downgrade/fatal failure.
+    pub const fn attached() -> Self {
+        Self {
+            presentation_layer_attached: true,
+            edr_downgraded: false,
+            fatal: false,
+        }
+    }
+
+    /// External layer attached but EDR downgraded to SDR/tone-mapped output.
+    pub const fn downgraded() -> Self {
+        Self {
+            presentation_layer_attached: true,
+            edr_downgraded: true,
+            fatal: false,
+        }
+    }
+
+    /// Fatal target error: frame output is disabled.
+    pub const fn fatal() -> Self {
+        Self {
+            presentation_layer_attached: true,
+            edr_downgraded: false,
+            fatal: true,
+        }
+    }
+}
+
+/// Derive the implementation state actually active for capability reporting.
+///
+/// Rules:
+/// * A fatal error reports the safe software baseline (no native GPU/HDR
+///   claims while frame output is disabled).
+/// * EDR presentation/HDR10/HLG require an attached external layer, no EDR
+///   downgrade, and a display that reports Metal plus EDR support (with the
+///   matching HDR10/HLG metadata support); otherwise those flags are cleared
+///   while the native renderer and tone-mapping fallback remain reported.
+/// * Capability facts from `base` (for example a software-only build) are
+///   never invented: flags are only cleared, not added.
+pub fn active_capability_implementation(
+    base: RendererImplementation,
+    runtime: RendererRuntimeState,
+    display: DisplayCapabilities,
+) -> RendererImplementation {
+    if runtime.fatal {
+        return RendererImplementation::software_baseline();
+    }
+    let edr_active = base.supports_native_edr()
+        && runtime.presentation_layer_attached
+        && !runtime.edr_downgraded
+        && display.metal_available
+        && display.edr_available;
+    RendererImplementation {
+        native_metal_renderer: base.native_metal_renderer,
+        edr_presentation: base.edr_presentation && edr_active,
+        videotoolbox_ten_bit_decode: base.videotoolbox_ten_bit_decode,
+        hdr10_output: base.hdr10_output && edr_active && display.supports_mode(HdrMode::Hdr10),
+        hlg_output: base.hlg_output && edr_active && display.supports_mode(HdrMode::Hlg),
+        tone_mapping_fallback: base.tone_mapping_fallback,
+    }
+}
+
+/// Honest capability report for the live renderer state.
+///
+/// This is the helper used by `MacRenderer::capabilities()` so an unattached
+/// layer, EDR downgrade or fatal state never over-reports HDR/EDR/10-bit
+/// output. Real-Mac presentation behavior remains UNVERIFIED on host tests.
+pub fn runtime_capability_report(
+    base: RendererImplementation,
+    runtime: RendererRuntimeState,
+    display: DisplayCapabilities,
+) -> MacRenderCapabilityReport {
+    capability_report(active_capability_implementation(base, runtime, display))
+}
+
 /// Pure lifecycle state for the macOS presentation layer binding.
 ///
 /// The native presenter keeps an owned offscreen internal `CAMetalLayer` and
@@ -2426,5 +2536,97 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn runtime_capabilities_only_claim_edr_when_layer_and_display_support_it() {
+        let native = RendererImplementation::native_metal_edr();
+        let edr_display = DisplayCapabilities::edr_hdr10_hlg();
+        let hdr10_display = DisplayCapabilities::edr_hdr10_only();
+        let sdr_display = DisplayCapabilities::metal_without_edr();
+
+        // Default detached state: compiled native renderer is active for SDR
+        // readback/tone mapping, but it must not advertise HDR/EDR/10-bit output.
+        let detached =
+            runtime_capability_report(native, RendererRuntimeState::detached(), edr_display);
+        assert!(!detached.hdr);
+        assert!(!detached.hdr10);
+        assert!(!detached.hlg);
+        assert!(!detached.edr_output);
+        assert!(!detached.ten_bit_output);
+        assert!(detached.metal_gpu_path);
+        assert!(detached.tone_mapping);
+        assert!(!detached.declares_parity_hdr());
+        assert!(detached.parity.supports(ParityFeature::ToneMapping));
+
+        // Attached layer on an EDR display reports the active HDR modes.
+        let attached_edr =
+            runtime_capability_report(native, RendererRuntimeState::attached(), edr_display);
+        assert!(attached_edr.hdr);
+        assert!(attached_edr.hdr10);
+        assert!(attached_edr.hlg);
+        assert!(attached_edr.edr_output);
+        assert!(attached_edr.ten_bit_output);
+        assert!(attached_edr.declares_parity_hdr());
+
+        // Display capability limits still apply when attached.
+        let attached_hdr10 =
+            runtime_capability_report(native, RendererRuntimeState::attached(), hdr10_display);
+        assert!(attached_hdr10.hdr);
+        assert!(attached_hdr10.hdr10);
+        assert!(!attached_hdr10.hlg);
+        let attached_sdr =
+            runtime_capability_report(native, RendererRuntimeState::attached(), sdr_display);
+        assert!(!attached_sdr.hdr);
+        assert!(!attached_sdr.edr_output);
+        assert!(!attached_sdr.declares_parity_hdr());
+        assert!(attached_sdr.metal_gpu_path);
+        assert!(attached_sdr.tone_mapping);
+
+        // Downgraded or fatal states fall back to safe SDR/tone-mapped claims.
+        let downgraded =
+            runtime_capability_report(native, RendererRuntimeState::downgraded(), edr_display);
+        assert!(!downgraded.hdr);
+        assert!(!downgraded.edr_output);
+        assert!(!downgraded.ten_bit_output);
+        assert!(downgraded.metal_gpu_path);
+        assert!(downgraded.tone_mapping);
+        assert!(!downgraded.declares_parity_hdr());
+
+        let fatal = runtime_capability_report(native, RendererRuntimeState::fatal(), edr_display);
+        assert!(!fatal.hdr);
+        assert!(!fatal.edr_output);
+        assert!(!fatal.metal_gpu_path);
+        assert!(!fatal.ten_bit_decode);
+        assert!(!fatal.ten_bit_output);
+        assert!(fatal.tone_mapping);
+        assert_eq!(
+            fatal.implementation,
+            RendererImplementation::software_baseline()
+        );
+        assert!(!fatal.declares_parity_hdr());
+    }
+
+    #[test]
+    fn runtime_capabilities_never_invent_native_flags_for_software_base() {
+        let software = RendererImplementation::software_baseline();
+        let attached = runtime_capability_report(
+            software,
+            RendererRuntimeState::attached(),
+            DisplayCapabilities::edr_hdr10_hlg(),
+        );
+        assert_eq!(attached.implementation, software);
+        assert!(!attached.hdr);
+        assert!(!attached.hdr10);
+        assert!(!attached.hlg);
+        assert!(!attached.edr_output);
+        assert!(!attached.metal_gpu_path);
+        assert!(!attached.ten_bit_decode);
+        assert!(!attached.ten_bit_output);
+        assert!(attached.tone_mapping);
+        assert_eq!(
+            attached.parity,
+            ParityCapabilities::from_features([ParityFeature::ToneMapping])
+        );
     }
 }

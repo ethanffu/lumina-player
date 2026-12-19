@@ -5,6 +5,10 @@
 //! `super::notifications_native` feeds the payload to
 //! `NSUserNotificationCenter` / `NSUserNotification` (available through the
 //! already-declared `objc2-foundation` dependency without adding a new crate).
+//! When a local artwork path is present, the native adapter makes a bounded
+//! best-effort `NSImage` decode and attaches it as the legacy
+//! `NSUserNotification.contentImage`; decode/size failures log and still
+//! deliver the metadata-only notification.
 //!
 //! Setup is deliberately lazy and never prompts at startup:
 //!
@@ -40,10 +44,93 @@ pub const NOTIFICATION_TIMEOUT_MS: i32 = 3000;
 /// so repeated track changes replace the previous notification in Notification
 /// Center instead of stacking indefinitely.
 pub const TRACK_NOTIFICATION_IDENTIFIER: &str = "io.github.ethanffu.luminaplayer.track";
-/// `NSUserNotification` has no arbitrary image-path field (only an action
-/// button/sound), so cached cover artwork is preserved in the payload but not
-/// rendered by this adapter.
-pub const ARTWORK_PATH_SUPPORTED: bool = false;
+/// Local artwork paths are decoded to an `NSImage` and attached through the
+/// legacy `NSUserNotification.contentImage` property. `NSUserNotification`
+/// has no arbitrary image-path field, so the native adapter never passes the
+/// path string itself; decode failures fall back to metadata-only delivery.
+pub const ARTWORK_PATH_SUPPORTED: bool = true;
+
+/// Upper bound for local cover artwork stat-checked and decoded into an
+/// `NSImage` for a track notification (matches the Now Playing artwork cap).
+pub const MAX_ARTWORK_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Filesystem facts used by the pure artwork-attachment decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArtworkFileInfo {
+    pub is_regular_file: bool,
+    pub len: u64,
+}
+
+/// Why a local notification artwork path is not decoded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArtworkUnavailableReason {
+    /// No artwork path was present on the payload.
+    NoPath,
+    /// The path did not exist or could not be stat-checked.
+    Missing,
+    /// The path exists but is not a regular file (directory/symlink target/etc).
+    NotRegularFile,
+    /// The file is empty.
+    EmptyFile,
+    /// The file exceeds [`MAX_ARTWORK_BYTES`].
+    TooLarge,
+}
+
+impl ArtworkUnavailableReason {
+    /// Stable identifier used in debug logs and tests.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NoPath => "no_path",
+            Self::Missing => "missing",
+            Self::NotRegularFile => "not_regular_file",
+            Self::EmptyFile => "empty_file",
+            Self::TooLarge => "too_large",
+        }
+    }
+}
+
+/// Pure decision for best-effort notification artwork attachment.
+///
+/// The native adapter only attempts an `NSImage` decode when this returns
+/// [`ArtworkLoadDecision::Decode`]. Every skip decision still delivers the
+/// metadata-only notification, so artwork problems can never suppress
+/// track-change delivery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArtworkLoadDecision {
+    /// Stat checks passed; attempt a bounded local `NSImage` decode.
+    Decode,
+    /// Skip artwork and deliver metadata only.
+    Skip(ArtworkUnavailableReason),
+}
+
+/// Decide whether to attempt decoding a notification artwork path.
+///
+/// `file` is `None` when the path could not be stat-checked. The decision is
+/// pure so payload/fallback behavior is unit-testable on every host.
+pub fn decide_artwork_load(
+    image_path: Option<&str>,
+    file: Option<ArtworkFileInfo>,
+) -> ArtworkLoadDecision {
+    if !image_path
+        .map(str::trim)
+        .is_some_and(|value| !value.is_empty())
+    {
+        return ArtworkLoadDecision::Skip(ArtworkUnavailableReason::NoPath);
+    }
+    let Some(file) = file else {
+        return ArtworkLoadDecision::Skip(ArtworkUnavailableReason::Missing);
+    };
+    if !file.is_regular_file {
+        return ArtworkLoadDecision::Skip(ArtworkUnavailableReason::NotRegularFile);
+    }
+    if file.len == 0 {
+        return ArtworkLoadDecision::Skip(ArtworkUnavailableReason::EmptyFile);
+    }
+    if file.len > MAX_ARTWORK_BYTES {
+        return ArtworkLoadDecision::Skip(ArtworkUnavailableReason::TooLarge);
+    }
+    ArtworkLoadDecision::Decode
+}
 
 /// Formatted track-change notification payload (pure data, unit-testable).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,9 +140,9 @@ pub struct TrackNotification {
     pub body: String,
     pub icon: String,
     pub timeout_ms: i32,
-    /// Optional local path to cached cover artwork. Retained for contract
-    /// parity with the Linux notifier; `NSUserNotification` does not render an
-    /// arbitrary image path (see [`ARTWORK_PATH_SUPPORTED`]).
+    /// Optional local path to cached cover artwork decoded best-effort into
+    /// `NSImage` and attached as `NSUserNotification.contentImage` (see
+    /// [`ARTWORK_PATH_SUPPORTED`] and [`decide_artwork_load`]).
     pub image_path: Option<String>,
 }
 
@@ -662,6 +749,124 @@ mod tests {
             "feature_disabled"
         );
         let path_supported = std::hint::black_box(ARTWORK_PATH_SUPPORTED);
-        assert!(!path_supported);
+        assert!(path_supported);
+    }
+
+    #[test]
+    fn artwork_load_decision_is_bounded_and_metadata_only_on_failures() {
+        let valid = ArtworkFileInfo {
+            is_regular_file: true,
+            len: 1024,
+        };
+        assert_eq!(
+            decide_artwork_load(None, Some(valid)),
+            ArtworkLoadDecision::Skip(ArtworkUnavailableReason::NoPath)
+        );
+        assert_eq!(
+            decide_artwork_load(Some("  "), Some(valid)),
+            ArtworkLoadDecision::Skip(ArtworkUnavailableReason::NoPath)
+        );
+        assert_eq!(
+            decide_artwork_load(Some("/tmp/cover.png"), None),
+            ArtworkLoadDecision::Skip(ArtworkUnavailableReason::Missing)
+        );
+        assert_eq!(
+            decide_artwork_load(
+                Some("/tmp/cover.png"),
+                Some(ArtworkFileInfo {
+                    is_regular_file: false,
+                    len: 1024,
+                })
+            ),
+            ArtworkLoadDecision::Skip(ArtworkUnavailableReason::NotRegularFile)
+        );
+        assert_eq!(
+            decide_artwork_load(
+                Some("/tmp/cover.png"),
+                Some(ArtworkFileInfo {
+                    is_regular_file: true,
+                    len: 0,
+                })
+            ),
+            ArtworkLoadDecision::Skip(ArtworkUnavailableReason::EmptyFile)
+        );
+        assert_eq!(
+            decide_artwork_load(
+                Some("/tmp/cover.png"),
+                Some(ArtworkFileInfo {
+                    is_regular_file: true,
+                    len: MAX_ARTWORK_BYTES + 1,
+                })
+            ),
+            ArtworkLoadDecision::Skip(ArtworkUnavailableReason::TooLarge)
+        );
+        assert_eq!(
+            decide_artwork_load(Some("/tmp/cover.png"), Some(valid)),
+            ArtworkLoadDecision::Decode
+        );
+        assert_eq!(
+            decide_artwork_load(
+                Some("/tmp/cover.png"),
+                Some(ArtworkFileInfo {
+                    is_regular_file: true,
+                    len: MAX_ARTWORK_BYTES,
+                })
+            ),
+            ArtworkLoadDecision::Decode
+        );
+        assert_eq!(ArtworkUnavailableReason::NoPath.as_str(), "no_path");
+        assert_eq!(ArtworkUnavailableReason::Missing.as_str(), "missing");
+        assert_eq!(MAX_ARTWORK_BYTES, 32 * 1024 * 1024);
+    }
+
+    #[test]
+    fn artwork_fallback_keeps_presenting_metadata_and_tracks_late_artwork() {
+        let mut state = NotificationState::new();
+        assert_eq!(
+            state.decide_setup(true, Some("io.github.ethanffu.luminaplayer"), true),
+            NotificationSetupAction::InstallDelegate
+        );
+        // A payload whose artwork is later rejected by decide_artwork_load is
+        // still presented with metadata only.
+        let metadata_only = format_track_notification_with_fallback(
+            "Song",
+            Some("Artist"),
+            None,
+            "Now playing",
+            Some("/tmp/missing-cover.png"),
+        );
+        assert_eq!(
+            decide_artwork_load(
+                metadata_only.image_path.as_deref(),
+                Some(ArtworkFileInfo {
+                    is_regular_file: false,
+                    len: 0,
+                })
+            ),
+            ArtworkLoadDecision::Skip(ArtworkUnavailableReason::NotRegularFile)
+        );
+        assert_eq!(
+            state.decide(&metadata_only),
+            NotificationAction::Present {
+                replace_previous: false
+            }
+        );
+
+        // A late-arriving valid artwork path updates the same track instead of
+        // being suppressed as a duplicate payload.
+        let with_art = format_track_notification_with_fallback(
+            "Song",
+            Some("Artist"),
+            None,
+            "Now playing",
+            Some("/tmp/cover.png"),
+        );
+        assert_eq!(
+            state.decide(&with_art),
+            NotificationAction::Present {
+                replace_previous: true
+            }
+        );
+        assert_eq!(state.presented_count(), 2);
     }
 }

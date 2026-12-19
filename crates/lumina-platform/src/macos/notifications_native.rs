@@ -16,8 +16,15 @@
 //! abort playback. Clicking a delivered notification sends
 //! `PlatformCommand::Raise` through the stored sender.
 //!
-//! Real notification delivery, permission prompts and Notification Center
-//! presentation remain UNVERIFIED without macOS runtime access.
+//! Local cover artwork is decoded best-effort through `NSImage` and attached
+//! with the legacy `NSUserNotification.contentImage` property. The pure
+//! [`super::notifications::decide_artwork_load`] policy bounds size/regular-file
+//! checks; missing, oversized or undecodable artwork logs and still delivers
+//! the metadata-only notification.
+//!
+//! Real notification delivery, permission prompts, artwork rendering and
+//! Notification Center presentation remain UNVERIFIED without macOS runtime
+//! access.
 
 #![allow(deprecated)]
 
@@ -28,6 +35,7 @@ use crossbeam_channel::Sender;
 use objc2::rc::Retained;
 use objc2::runtime::{NSObject, ProtocolObject};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, define_class, msg_send};
+use objc2_app_kit::NSImage;
 use objc2_foundation::{
     NSBundle, NSObjectProtocol, NSString, NSUserNotification, NSUserNotificationCenter,
     NSUserNotificationCenterDelegate,
@@ -36,9 +44,10 @@ use objc2_foundation::{
 use crate::PlatformCommand;
 
 use super::notifications::{
-    NotificationAction, NotificationActivation, NotificationDelegateAction,
-    NotificationDelegateState, NotificationSetupAction, NotificationState,
-    TRACK_NOTIFICATION_IDENTIFIER, TrackNotification, format_track_notification_with_fallback,
+    ArtworkFileInfo, ArtworkLoadDecision, NotificationAction, NotificationActivation,
+    NotificationDelegateAction, NotificationDelegateState, NotificationSetupAction,
+    NotificationState, TRACK_NOTIFICATION_IDENTIFIER, TrackNotification, decide_artwork_load,
+    format_track_notification_with_fallback,
 };
 
 struct NotificationDelegateIvars {
@@ -198,6 +207,58 @@ pub fn notify_track_change(
     let _ = notify_track_change_with_outcome(title, artist, album, now_playing_fallback, art_url);
 }
 
+/// Best-effort attachment of a local artwork file to a legacy notification.
+///
+/// Stat checks and the size cap are pure policy; a decode failure or missing
+/// file logs at debug/warn level and leaves the notification metadata-only.
+fn attach_artwork(notification: &NSUserNotification, image_path: Option<&str>) {
+    let Some(path) = image_path.map(str::trim).filter(|value| !value.is_empty()) else {
+        return;
+    };
+    let metadata = match std::fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(err) => {
+            tracing::debug!(
+                %err,
+                path,
+                "macOS notification artwork unavailable; delivering metadata only"
+            );
+            return;
+        }
+    };
+    let decision = decide_artwork_load(
+        Some(path),
+        Some(ArtworkFileInfo {
+            is_regular_file: metadata.is_file(),
+            len: metadata.len(),
+        }),
+    );
+    match decision {
+        ArtworkLoadDecision::Skip(reason) => {
+            tracing::debug!(
+                reason = reason.as_str(),
+                path,
+                "skipping macOS notification artwork; delivering metadata only"
+            );
+            return;
+        }
+        ArtworkLoadDecision::Decode => {}
+    }
+
+    let ns_path = NSString::from_str(path);
+    let Some(image) = NSImage::initWithContentsOfFile(NSImage::alloc(), &ns_path) else {
+        tracing::warn!(
+            path,
+            "failed to decode macOS notification artwork; delivering metadata only"
+        );
+        return;
+    };
+    // SAFETY: `NSUserNotification.contentImage` takes an `NSImage` and the
+    // notification copies/retains it; `image` stays alive for the call.
+    let _: () = unsafe { msg_send![&*notification, setContentImage: &*image] };
+    tracing::debug!(path, "attached macOS notification artwork");
+}
+
 fn deliver(payload: &TrackNotification) -> NotificationAction {
     let main_thread = MainThreadMarker::new().is_some();
     let bundle_identifier = NSBundle::mainBundle()
@@ -251,12 +312,14 @@ fn deliver(payload: &TrackNotification) -> NotificationAction {
         notification.setTitle(Some(&summary));
         notification.setInformativeText(Some(&body));
         notification.setIdentifier(Some(&identifier));
+        attach_artwork(&notification, payload.image_path.as_deref());
         center.deliverNotification(&notification);
 
         LAST_DELIVERED.with(|slot| *slot.borrow_mut() = Some(notification));
         tracing::debug!(
             summary = %payload.summary,
             replace_previous,
+            has_artwork_path = payload.image_path.is_some(),
             "macOS track notification delivered"
         );
     }
