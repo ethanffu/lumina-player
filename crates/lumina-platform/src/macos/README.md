@@ -2,9 +2,9 @@
 
 This directory contains the self-contained, pure-Rust decision/mapping layer for
 macOS platform integration, plus the macOS-only native adapters that implement
-the Objective-C/AppKit/IOKit/MediaPlayer calls on top of it. The four pure
-modules use only `std` (no `crate::` imports, no Objective-C/AppKit/IOKit/
-MediaPlayer FFI) so they compile and are unit-tested on Linux. The `*_native`
+the Objective-C/AppKit/IOKit/MediaPlayer calls on top of it. The pure modules
+use only `std` (no `crate::` imports, no Objective-C/AppKit/IOKit/MediaPlayer
+FFI) so they compile and are unit-tested on Linux/Windows. The `*_native`
 modules and their `#[cfg(target_os = "macos")]` declarations in `mod.rs` keep
 Linux/test builds free of `objc2*` dependencies; native code is compiled when
 Compass wires the target-gated macOS dependencies into `lumina-platform`.
@@ -17,11 +17,17 @@ Compass wires the target-gated macOS dependencies into `lumina-platform`.
 | `idle_inhibit.rs` | Idempotent `IOPMAssertion` lifecycle state machine with failure/retry handling | `IdleInhibitInput`, `IdleInhibitorState::decide` -> `IdleInhibitAction`, `on_acquire_result`, `retry`, `shutdown`, `status` |
 | `always_on_top.rs` | Idempotent `NSWindow.level` decision and shared-outcome equivalent | `WindowLevel`, `WindowAvailability`, `AlwaysOnTopState::request` -> `AlwaysOnTopDecision { action, outcome }`, `mark_apply_failed`, `window_replaced` |
 | `open_file.rs` | Ordered/deduplicated open-input normalization (paths + safe local `file://` URLs), primary/secondary routing, launch-flag rejection | `normalize_open_inputs`, `normalize_open_input`, `LaunchFlags::rejection_reason`, `route_open_inputs` -> `OpenRouteOutcome` / `OpenIntent` |
+| `menu_bar.rs` | Menu bar `NSStatusItem` model, labels/tooltip formatting, ordered menu entries, tag and command mapping, status symbol selection | `MenuBarState`, `MenuLabels`, `MenuCommand`, `MenuBarAction`, `build_menu_entries`, `state_from_shared`, `action_for_menu_id`, `status_image_symbol`, `format_tooltip` |
+| `notifications.rs` | Track-change notification payload formatter, lazy environment setup and duplicate/present state machine, delegate activation decisions | `TrackNotification`, `format_track_notification`, `format_track_notification_with_fallback`, `NotificationState::{decide_setup, decide, shutdown}`, `NotificationAction`, `NotificationDelegateState`, `NotificationActivation` |
+| `power.rs` | Native power-action strategy selection (`Suspend`/`Shutdown`/`LockScreen`), AppleScript sources and clean error/kern-return mapping | `MacPowerAction`, `PowerStrategy`, `applescript_source`, `map_call_result`, `map_kern_return`, `format_power_error` |
 
 | `now_playing_native.rs` (macOS only) | MediaPlayer.framework publish/clear + remote-command registration | `NowPlayingBridge`, `RemoteCommandRegistration`, `build_now_playing_info`, `publish_now_playing`, `clear_now_playing`, `artwork_from_path`, `artwork_path_for_url` |
 | `idle_inhibit_native.rs` (macOS only) | IOKit `IOPMAssertion` acquire/release around `IdleInhibitorState` | `IdleInhibitAdapter::{new, apply, retry, shutdown, status, is_active, is_failed, is_shut_down, assertion_id}`, `input_for_snapshot` |
 | `always_on_top_native.rs` (macOS only) | `NSWindow.level` apply around `AlwaysOnTopState` | `set_always_on_top`, `window_replaced`, `current_level` |
-| `../../lumina-app/src/macos.rs` (macOS only) | macOS open-URL/reopen startup hook using GPUI's `on_open_urls`/`on_reopen` | `macos::install(&gpui::Application, Sender<PlatformCommand>)`, `macos::handle_open_inputs` |
+| `menu_bar_native.rs` (macOS only) | `NSStatusItem`/`NSMenu` status item creation, menu/tooltip/image updates and action target | `install`, `is_installed`, `update_state`, `update_from_shared`, `shutdown` |
+| `notifications_native.rs` (macOS only) | Lazy `NSUserNotificationCenter`/`NSUserNotification` track notifications and click-to-Raise delegate | `install`, `notify_track_change`, `notify_track_change_with_outcome`, `shutdown` |
+| `power_native.rs` (macOS only) | Runtime-resolved IOKit sleep (+ AppleScript fallback), `login.framework` lock and AppleScript shutdown | `suspend`, `suspend_blocking`, `lock_screen`, `lock_screen_blocking`, `shutdown`, `shutdown_blocking` |
+| `../../lumina-app/src/macos.rs` (macOS only) | macOS open-URL/reopen startup hook plus menu bar creation and notification sender registration using GPUI's `on_open_urls`/`on_reopen` | `macos::install(&gpui::Application, Sender<PlatformCommand>)`, `macos::handle_open_inputs` |
 
 ## Native adapter API (macOS-only, implemented in this directory)
 
@@ -195,7 +201,8 @@ rm -rf "$tmp_dir"
 ```
 
 On Linux the `#[cfg(target_os = "macos")]` native modules are skipped by this
-harness, so it exercises the 44 pure-module tests with no `objc2` deps.
+harness, so it exercises the pure-module tests (including the Item 17 menu
+bar/notification/power tests) with no `objc2` deps.
 
 Formatting check:
 
@@ -206,9 +213,15 @@ rustfmt --edition 2024 --check \
   crates/lumina-platform/src/macos/idle_inhibit.rs \
   crates/lumina-platform/src/macos/always_on_top.rs \
   crates/lumina-platform/src/macos/open_file.rs \
+  crates/lumina-platform/src/macos/menu_bar.rs \
+  crates/lumina-platform/src/macos/notifications.rs \
+  crates/lumina-platform/src/macos/power.rs \
   crates/lumina-platform/src/macos/now_playing_native.rs \
   crates/lumina-platform/src/macos/idle_inhibit_native.rs \
   crates/lumina-platform/src/macos/always_on_top_native.rs \
+  crates/lumina-platform/src/macos/menu_bar_native.rs \
+  crates/lumina-platform/src/macos/notifications_native.rs \
+  crates/lumina-platform/src/macos/power_native.rs \
   crates/lumina-app/src/macos.rs
 ```
 
@@ -670,13 +683,16 @@ Request extending the existing `macos` job on `macos-15` beyond
 
 Use `#[cfg(any(target_os = "macos", test))] pub mod macos;` in
 `crates/lumina-platform/src/lib.rs` so Linux `cargo test -p lumina-platform`
-executes all 44 inline pure-module tests while non-macOS non-test libraries omit
-the module. If Compass adds integration tests under
+executes all inline pure-module tests (including the Item 17 menu bar,
+notification and power tests) while non-macOS non-test libraries omit the
+module. If Compass adds integration tests under
 `crates/lumina-platform/tests/macos_pure.rs`, use unconditional
 `pub mod macos;` (the pure modules are `std`-only and also compile on Windows
 test targets). Keep native adapter modules inside `macos/mod.rs` gated with
-`#[cfg(target_os = "macos")]`; no platform cfg is needed inside the four pure
+`#[cfg(target_os = "macos")]`; no platform cfg is needed inside the pure
 modules. Native adapter unit tests (remote-command intent mapping, snapshot ->
-idle-input mapping, AppKit level mapping) and the `lumina-app/src/macos.rs`
-channel-routing tests are macOS-only. No test-only dependencies are needed; the
-macOS-only `objc2`/`block2`/`raw-window-handle` deps are already target-gated.
+idle-input mapping, AppKit level mapping, menu-bar command/label mapping,
+notification install/shutdown idempotence, power strategy mapping) and the
+`lumina-app/src/macos.rs` channel-routing tests are macOS-only. No test-only
+dependencies are needed; the macOS-only `objc2`/`block2`/`raw-window-handle`
+deps are already target-gated.

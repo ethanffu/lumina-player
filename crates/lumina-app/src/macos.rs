@@ -30,6 +30,14 @@
 //! by `PlatformCommand::Raise`. Reopen events send `PlatformCommand::Raise`.
 //! CLI IPC and launch-flag rejection stay in `main.rs`; this module never
 //! forwards `--hwdec` or `--software-render`.
+//!
+//! [`install`] also creates the Tiller-owned macOS menu bar `NSStatusItem` via
+//! `lumina_platform::macos::menu_bar_native::install` (on the AppKit main
+//! thread after `NSApplication` exists) and registers the shared command
+//! sender for notification-click raise commands through
+//! `lumina_platform::macos::notifications_native::install`. Notification
+//! delivery and its delegate remain lazy until the UI requests a track-change
+//! notification, so startup never prompts for notification permission.
 
 use crossbeam_channel::Sender;
 use gpui::Application;
@@ -44,6 +52,15 @@ use lumina_platform::macos::open_file::{
 /// before calling `Application::run`. `sender` is the existing platform command
 /// channel shared with the UI and `PlatformBridge`.
 pub fn install(app: &Application, sender: Sender<PlatformCommand>) {
+    // GPUI has created NSApplication by this point; create the menu bar status
+    // item on the main thread using the shared platform command channel.
+    if let Err(err) = lumina_platform::macos::menu_bar_native::install(sender.clone()) {
+        tracing::warn!(%err, "failed to create macOS menu bar status item");
+    }
+    // Store the command sender for notification-click Raise commands. The
+    // notification center delegate is installed lazily on the first track
+    // notification, so no permission prompt happens at startup.
+    lumina_platform::macos::notifications_native::install(sender.clone());
     let open_sender = sender.clone();
     app.on_open_urls(move |urls| {
         let _ = handle_open_inputs(&open_sender, &urls);
