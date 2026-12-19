@@ -162,3 +162,38 @@ class BridgeCodecP2Test {
         assertNotNull(snapshot.capabilities.toCapabilityState())
     }
 }
+
+class BridgeCodecP2QueueTest {
+    @Test
+    fun p2QueueActionsAndLocalSourceEncodingMatchRustWireContract() {
+        val sort = JSONObject(BridgeCodec.sortQueue("duration_desc"))
+        assertEquals("sort_queue", sort.getString("action"))
+        assertEquals("duration_desc", sort.getString("sort_by"))
+        assertEquals("reverse_queue", JSONObject(BridgeCodec.reverseQueue()).getString("action"))
+        assertEquals("deduplicate_queue", JSONObject(BridgeCodec.deduplicateQueue()).getString("action"))
+
+        val sources = JSONObject(
+            BridgeCodec.openSources(
+                listOf(
+                    "/storage/emulated/0/Movies/Movie.mp4",
+                    "content://provider/doc/clip.mp4",
+                    "https://example.com/live.m3u8",
+                ),
+                enqueue = false,
+            )
+        ).getJSONArray("sources")
+        assertEquals(3, sources.length())
+        assertEquals(
+            "/storage/emulated/0/Movies/Movie.mp4",
+            sources.getJSONObject(0).getString("local_path"),
+        )
+        assertEquals(
+            "content://provider/doc/clip.mp4",
+            sources.getJSONObject(1).getString("uri"),
+        )
+        assertEquals(
+            "https://example.com/live.m3u8",
+            sources.getJSONObject(2).getString("uri"),
+        )
+    }
+}

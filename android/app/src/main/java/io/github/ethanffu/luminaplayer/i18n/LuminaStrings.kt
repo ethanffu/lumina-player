@@ -104,6 +104,60 @@ object LuminaStrings {
         } else {
             "Space/media key: play or pause · Left/Right or J/L: seek 5s · +/- or volume keys: volume · F: fullscreen · Q: queue · Tab: cycle screens · Esc/Back: exit fullscreen/back"
         }
+
+        PlatformStringKey.LIBRARY_UNSUPPORTED_MEDIASTORE -> if (locale == LuminaLocale.ZH_CN) {
+            "MediaStore 文件夹不可用（应用未申请媒体存储权限）。请改用 SAF 文档树文件夹。"
+        } else {
+            "MediaStore folders are not available (no storage permission). Add a SAF document tree folder instead."
+        }
+
+        PlatformStringKey.LIBRARY_UNSUPPORTED_SINGLE_DOCUMENT -> if (locale == LuminaLocale.ZH_CN) {
+            "SAF 单文档 URI 无法作为文件夹扫描。请选择一个文档树文件夹。"
+        } else {
+            "SAF single-document URIs cannot be scanned as folders. Pick a document tree folder instead."
+        }
+
+        PlatformStringKey.LIBRARY_UNSUPPORTED_NETWORK -> if (locale == LuminaLocale.ZH_CN) {
+            "网络链接不能作为媒体库文件夹扫描。"
+        } else {
+            "Network URLs cannot be scanned as library folders."
+        }
+
+        PlatformStringKey.LIBRARY_UNSUPPORTED_SOURCE -> if (locale == LuminaLocale.ZH_CN) {
+            "不支持的媒体库文件夹来源。请选择 SAF 文档树文件夹或应用可读取的本地目录。"
+        } else {
+            "Unsupported library folder source. Use a SAF document tree folder or an app-readable local directory."
+        }
+
+        PlatformStringKey.LIBRARY_LOCAL_PATH_INVALID -> if (locale == LuminaLocale.ZH_CN) {
+            "请输入应用可读取的绝对本地目录路径。"
+        } else {
+            "Enter an absolute local directory path readable by this app."
+        }
+
+        PlatformStringKey.PLAYLIST_DUPLICATE_ITEM -> if (locale == LuminaLocale.ZH_CN) {
+            "该条目已在播放列表中。"
+        } else {
+            "That item is already in the playlist."
+        }
+
+        PlatformStringKey.M3U_IMPORT_FAILED -> if (locale == LuminaLocale.ZH_CN) {
+            "所选 M3U 文件不包含播放列表条目。"
+        } else {
+            "The selected M3U file contains no playlist entries."
+        }
+
+        PlatformStringKey.M3U_EXPORT_FAILED -> if (locale == LuminaLocale.ZH_CN) {
+            "无法将播放列表导出到所选文档。"
+        } else {
+            "Could not export the playlist to the selected document."
+        }
+
+        PlatformStringKey.MEDIA_KIND_OTHER -> if (locale == LuminaLocale.ZH_CN) {
+            "其他媒体"
+        } else {
+            "Other media"
+        }
     }
 }
 
@@ -114,4 +168,13 @@ enum class PlatformStringKey {
     NO_MEDIA_FOR_SUBTITLES,
     EMPTY_SUBTITLE_CUES,
     SHORTCUTS_HELP,
+    LIBRARY_UNSUPPORTED_MEDIASTORE,
+    LIBRARY_UNSUPPORTED_SINGLE_DOCUMENT,
+    LIBRARY_UNSUPPORTED_NETWORK,
+    LIBRARY_UNSUPPORTED_SOURCE,
+    LIBRARY_LOCAL_PATH_INVALID,
+    PLAYLIST_DUPLICATE_ITEM,
+    M3U_IMPORT_FAILED,
+    M3U_EXPORT_FAILED,
+    MEDIA_KIND_OTHER,
 }

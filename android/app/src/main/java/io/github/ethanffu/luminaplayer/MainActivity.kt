@@ -28,6 +28,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.ethanffu.luminaplayer.playback.LuminaMediaSessionService
 import io.github.ethanffu.luminaplayer.ui.LuminaPlayerTheme
+import io.github.ethanffu.luminaplayer.ui.P2Actions
 import io.github.ethanffu.luminaplayer.ui.PlayerScreen
 import io.github.ethanffu.luminaplayer.ui.PlayerViewModel
 
@@ -97,6 +98,71 @@ class MainActivity : ComponentActivity() {
                         viewModel.onSubtitleFilePicked(uri)
                     }
                 }
+                val folderPicker = rememberLauncherForActivityResult(
+                    ActivityResultContracts.OpenDocumentTree()
+                ) { uri: Uri? ->
+                    if (uri != null) {
+                        viewModel.onSafTreePicked(uri)
+                    }
+                }
+                val m3uImportPicker = rememberLauncherForActivityResult(
+                    ActivityResultContracts.OpenDocument()
+                ) { uri: Uri? ->
+                    if (uri != null) {
+                        viewModel.onM3uFilePicked(uri)
+                    }
+                }
+                var pendingExportPlaylistId by remember { mutableStateOf<String?>(null) }
+                val m3uExportPicker = rememberLauncherForActivityResult(
+                    ActivityResultContracts.CreateDocument("audio/x-mpegurl")
+                ) { uri: Uri? ->
+                    val playlistId = pendingExportPlaylistId
+                    pendingExportPlaylistId = null
+                    if (uri != null && playlistId != null) {
+                        viewModel.onM3uExportUriPicked(playlistId, uri)
+                    }
+                }
+                val p2Actions = P2Actions(
+                    onAddSafFolder = { folderPicker.launch(null) },
+                    onAddLocalFolder = viewModel::addLocalFolder,
+                    onRescanFolder = viewModel::rescanFolder,
+                    onRescanAll = viewModel::rescanAllFolders,
+                    onRemoveFolder = viewModel::removeLibraryFolder,
+                    onRemoveLibraryItem = viewModel::removeLibraryItem,
+                    onOpenUri = viewModel::openUri,
+                    onEnqueueUri = viewModel::enqueueUri,
+                    onPlayAllUris = viewModel::playAllUris,
+                    onPlayPlaylist = viewModel::playPlaylist,
+                    onToggleFavorite = viewModel::toggleFavorite,
+                    onRemoveFavorite = viewModel::removeFavorite,
+                    onRemoveHistory = viewModel::removeHistoryEntry,
+                    onClearHistory = viewModel::clearHistory,
+                    onCreatePlaylist = viewModel::createPlaylist,
+                    onCreatePlaylistWithUri = viewModel::createPlaylistWithUri,
+                    onRenamePlaylist = viewModel::renamePlaylist,
+                    onDeletePlaylist = viewModel::deletePlaylist,
+                    onAddToPlaylist = viewModel::addToPlaylist,
+                    onRemovePlaylistItem = viewModel::removeFromPlaylist,
+                    onMovePlaylistItem = viewModel::movePlaylistEntry,
+                    onSaveQueueAsPlaylist = viewModel::saveQueueAsPlaylist,
+                    onReplacePlaylistWithQueue = viewModel::replacePlaylistWithQueue,
+                    onImportM3u = { m3uImportPicker.launch(arrayOf("*/*")) },
+                    onExportM3u = { playlistId ->
+                        pendingExportPlaylistId = playlistId
+                        m3uExportPicker.launch("playlist.m3u")
+                    },
+                    onSortQueue = viewModel::sortQueue,
+                    onReverseQueue = viewModel::reverseQueue,
+                    onDeduplicateQueue = viewModel::deduplicateQueue,
+                    onLibraryFilterChange = viewModel::setLibraryFilter,
+                    onLibraryKindFilterChange = viewModel::setLibraryKindFilter,
+                    onHistoryFilterChange = viewModel::setHistoryFilter,
+                    onFavoritesFilterChange = viewModel::setFavoritesFilter,
+                    onPlaylistFilterChange = viewModel::setPlaylistFilter,
+                    onGlobalSearchQueryChange = viewModel::setGlobalSearchQuery,
+                    onLibraryViewModeChange = viewModel::setLibraryViewMode,
+                    onDismissNotice = viewModel::dismissP2Notice,
+                )
 
                 Surface(
                     modifier = Modifier.fillMaxSize(),
@@ -144,6 +210,7 @@ class MainActivity : ComponentActivity() {
                         onUpdateSubtitleStyle = viewModel::updateSubtitleStyle,
                         onShortcutAction = viewModel::handleShortcutAction,
                         onSetScreen = viewModel::setScreen,
+                        p2Actions = p2Actions,
                     )
                 }
             }

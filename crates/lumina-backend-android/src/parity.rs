@@ -55,8 +55,21 @@ pub const PARITY_FEATURE_KEYS: [&str; 35] = [
 ///
 /// This is a subset of [`PARITY_FEATURE_KEYS`] in canonical order. Flags for
 /// unimplemented P2/P3 groups stay off; the three owner-approved exemptions
-/// are never part of this list.
-pub const ANDROID_PARITY_FEATURES: [&str; 2] = ["subtitle_basic_styling", "themes"];
+/// are never part of this list. W-A2 adds the Android shell's persisted media
+/// library scan/resume and history/playlists/favorites/search implementation
+/// (SAF tree + local folder scan and JSON-backed app storage). Partial groups
+/// (subtitle sidecar discovery, full locale coverage, pointer shortcuts,
+/// background audio/mini player, media session and P3 features) remain off.
+pub const ANDROID_PARITY_FEATURES: [&str; 8] = [
+    "subtitle_basic_styling",
+    "library_scan",
+    "library_resume",
+    "history",
+    "playlists",
+    "favorites",
+    "search",
+    "themes",
+];
 
 pub const UNSUPPORTED_CAPABILITY_REASON: &str = "capability is not declared supported by this mobile shell (default off); disable, hide or explain it instead of crashing or silently failing";
 pub const UNSUPPORTED_CAPABILITY_REASON_KEY: &str = "mobile.capability.unsupported";
@@ -128,16 +141,29 @@ pub struct AndroidParitySnapshot {
 impl AndroidParitySnapshot {
     /// Build the Android parity projection from the platform capabilities.
     pub fn android_current(capabilities: &ExoPlayerCapabilities) -> Self {
-        // Conservative W-A1 declaration: basic styling and theme switching are
-        // implemented across the shell, while subtitle sidecar discovery,
-        // full P1 locale coverage and the broader shortcut/editor/command
-        // palette surface remain partially implemented, so their flags/groups
-        // stay degraded (disable/explain) instead of overclaiming.
+        // W-A2 declaration: basic subtitle styling, media library scan/resume,
+        // history, playlists, favorites, search and themes are implemented in
+        // the Android shell. Subtitle sidecar discovery (SAF single-document
+        // limitation), full P1 locale coverage and the broader shortcut/editor/
+        // command palette surface remain partial, so their flags/groups stay
+        // degraded (disable/explain) instead of overclaiming.
         let mut features = Vec::new();
         if capabilities.supports_subtitle_style {
             features.push("subtitle_basic_styling".to_string());
         }
-        features.push("themes".to_string());
+        features.extend(
+            [
+                "library_scan",
+                "library_resume",
+                "history",
+                "playlists",
+                "favorites",
+                "search",
+                "themes",
+            ]
+            .into_iter()
+            .map(str::to_string),
+        );
         // Keep canonical order and deduplicate.
         let features: Vec<String> = PARITY_FEATURE_KEYS
             .iter()
@@ -148,8 +174,12 @@ impl AndroidParitySnapshot {
             features: features.clone(),
         };
         let p2_capabilities = P2PlatformCapabilitiesJson {
-            media_library: false,
-            history_playlists_favorites_search: false,
+            media_library: features.iter().any(|f| f == "library_scan")
+                && features.iter().any(|f| f == "library_resume"),
+            history_playlists_favorites_search: features.iter().any(|f| f == "history")
+                && features.iter().any(|f| f == "playlists")
+                && features.iter().any(|f| f == "favorites")
+                && features.iter().any(|f| f == "search"),
             themes_locale: features.iter().any(|f| f == "themes")
                 && features.iter().any(|f| f == "locale"),
             background_audio_mini_player: false,
@@ -408,20 +438,23 @@ mod tests {
         let snapshot = AndroidParitySnapshot::from_exoplayer_base();
         assert_eq!(
             snapshot.parity_capabilities.features,
-            vec!["subtitle_basic_styling", "themes"]
+            vec![
+                "subtitle_basic_styling",
+                "library_scan",
+                "library_resume",
+                "history",
+                "playlists",
+                "favorites",
+                "search",
+                "themes",
+            ]
         );
         // Partial/unimplemented groups stay off; no overclaiming for sidecar
-        // discovery, full locale coverage or broad shortcuts surface yet.
+        // discovery, full locale coverage, background/session or P3 yet.
         for off in [
             "subtitle_discovery",
             "locale",
             "shortcuts",
-            "library_scan",
-            "library_resume",
-            "history",
-            "playlists",
-            "favorites",
-            "search",
             "background_audio",
             "mini_player",
             "advanced_subtitle_tools",
@@ -469,14 +502,27 @@ mod tests {
             "mobile.exempt.ffmpeg_cli_dependent_features"
         );
         assert!(!snapshot.p2_capabilities.themes_locale);
-        assert!(!snapshot.p2_capabilities.media_library);
+        assert!(snapshot.p2_capabilities.media_library);
+        assert!(snapshot.p2_capabilities.history_playlists_favorites_search);
         assert!(!snapshot.p2_capabilities.media_session);
         assert!(!snapshot.p2_capabilities.keyboard_pointer_shortcuts);
         assert_eq!(snapshot.degrade_decisions.len(), 18);
+        let supported: Vec<&str> = snapshot
+            .degrade_decisions
+            .iter()
+            .filter(|decision| decision.supported)
+            .map(|decision| decision.group.as_str())
+            .collect();
+        assert_eq!(
+            supported,
+            vec!["media_library", "history_playlists_favorites_search"]
+        );
         assert!(
-            snapshot.degrade_decisions.iter().all(
-                |decision| !decision.supported && decision.action.as_deref() == Some("disable")
-            )
+            snapshot
+                .degrade_decisions
+                .iter()
+                .filter(|decision| !decision.supported)
+                .all(|decision| decision.action.as_deref() == Some("disable"))
         );
         let shaders = snapshot
             .degrade_decisions

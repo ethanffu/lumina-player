@@ -8,8 +8,8 @@
 use lumina_core::backend::{MAX_SPEED, MAX_VOLUME, MIN_SPEED, MIN_VOLUME};
 use lumina_core::{
     BackendFeature, ChapterInfo, ControllerEvent, HwDecMode, MediaSource, OsdMessage,
-    PlaybackCapabilities, PlaybackController, PlaybackStatus, PlayerSnapshot, Playlist, RepeatMode,
-    TrackInfo,
+    PlaybackCapabilities, PlaybackController, PlaybackStatus, PlayerSnapshot, Playlist,
+    QueueSortBy, RepeatMode, TrackInfo,
 };
 use serde::{Deserialize, Serialize};
 
@@ -113,6 +113,14 @@ pub enum BridgeAction {
     },
     /// Restore the queue persisted in the core SQLite database.
     RestoreSavedQueue,
+    /// Sort the queue by title or duration and persist it.
+    SortQueue {
+        sort_by: QueueSortBy,
+    },
+    /// Reverse the queue order (remapping the cursor) and persist it.
+    ReverseQueue,
+    /// Remove duplicate queue entries and persist it.
+    DeduplicateQueue,
 }
 
 /// Parse a `dispatch` action JSON payload with stable bridge error prefixes.
@@ -170,6 +178,9 @@ pub fn execute_action(
             Vec::new()
         }
         BridgeAction::RestoreSavedQueue => controller.restore_saved_queue(),
+        BridgeAction::SortQueue { sort_by } => controller.sort_queue(sort_by),
+        BridgeAction::ReverseQueue => controller.reverse_queue(),
+        BridgeAction::DeduplicateQueue => controller.deduplicate_queue(),
     }
 }
 

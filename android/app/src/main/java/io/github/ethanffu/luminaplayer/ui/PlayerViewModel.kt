@@ -3,6 +3,7 @@ package io.github.ethanffu.luminaplayer.ui
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.Player
@@ -10,6 +11,26 @@ import io.github.ethanffu.luminaplayer.bridge.BridgeCodec
 import io.github.ethanffu.luminaplayer.bridge.BridgeManager
 import io.github.ethanffu.luminaplayer.bridge.PlayerPreferences
 import io.github.ethanffu.luminaplayer.capability.CapabilityState
+import io.github.ethanffu.luminaplayer.content.AndroidLibraryScanner
+import io.github.ethanffu.luminaplayer.content.GlobalSearchResults
+import io.github.ethanffu.luminaplayer.content.LibraryFolderRecord
+import io.github.ethanffu.luminaplayer.content.LibraryMediaKind
+import io.github.ethanffu.luminaplayer.content.LibraryScanResult
+import io.github.ethanffu.luminaplayer.content.LibrarySourceClassifier
+import io.github.ethanffu.luminaplayer.content.LibrarySourceInput
+import io.github.ethanffu.luminaplayer.content.LibrarySourceKind
+import io.github.ethanffu.luminaplayer.content.LibraryViewMode
+import io.github.ethanffu.luminaplayer.content.MediaFileClassifier
+import io.github.ethanffu.luminaplayer.content.M3uCodec
+import io.github.ethanffu.luminaplayer.content.P2ContentError
+import io.github.ethanffu.luminaplayer.content.P2ContentRepository
+import io.github.ethanffu.luminaplayer.content.P2ContentResult
+import io.github.ethanffu.luminaplayer.content.P2ContentState
+import io.github.ethanffu.luminaplayer.content.PlaybackProgressTracker
+import io.github.ethanffu.luminaplayer.content.Playlist
+import io.github.ethanffu.luminaplayer.content.PlaylistEntry
+import io.github.ethanffu.luminaplayer.content.ScanUnsupportedReason
+import io.github.ethanffu.luminaplayer.i18n.LuminaStrings
 import io.github.ethanffu.luminaplayer.i18n.LanguagePreference
 import io.github.ethanffu.luminaplayer.i18n.LuminaLocale
 import io.github.ethanffu.luminaplayer.i18n.PlatformStringKey
@@ -56,6 +77,17 @@ data class PlayerUiState(
     val activeExternalSubtitleLabel: String? = null,
     val subtitleNotice: PlatformStringKey? = null,
     val screen: AppScreen = AppScreen.PLAYER,
+    // W-A2 Android P2 content state (library/history/playlists/favorites/search).
+    val content: P2ContentState = P2ContentState(),
+    val libraryViewMode: LibraryViewMode = LibraryViewMode.GRID,
+    val libraryFilter: String = "",
+    val libraryKindFilter: LibraryMediaKind? = null,
+    val historyFilter: String = "",
+    val favoritesFilter: String = "",
+    val playlistFilter: String = "",
+    val globalSearchQuery: String = "",
+    val globalSearchResults: GlobalSearchResults = GlobalSearchResults(),
+    val p2Notice: P2Notice? = null,
 )
 
 /**
@@ -70,6 +102,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private val manager = BridgeManager.getInstance(application)
     private val preferences = PlayerPreferences(application)
     private val subtitleRepository = AndroidSubtitleRepository(application)
+    private val contentRepository = P2ContentRepository(application)
+    private val libraryScanner = AndroidLibraryScanner(application)
+    private val progressTracker = PlaybackProgressTracker()
 
     /** ExoPlayer shared with MediaSessionService; owned by Media3Host. */
     val player: Player get() = manager.media3Host.player
@@ -83,6 +118,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             languagePreference = initialLanguage,
             locale = resolveLuminaLocale(initialLanguage, Locale.getDefault().toLanguageTag()),
             subtitleStyle = preferences.subtitleStyle(),
+            content = contentRepository.state.value,
+            libraryViewMode = preferences.libraryViewMode(),
         )
     )
     val uiState: StateFlow<PlayerUiState> = _uiState.asStateFlow()
@@ -93,6 +130,11 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private var lastDiscoverySourceKey: String? = null
 
     init {
+        viewModelScope.launch {
+            contentRepository.state.collect { content ->
+                _uiState.update { P2StateReducers.onContentChanged(it, content) }
+            }
+        }
         manager.media3Host.onSubtitleStyleApplied = { style ->
             val normalized = style.normalized()
             preferences.saveSubtitleStyle(normalized)
@@ -123,6 +165,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     appliedStoredPreferences = true
                     applyStoredPreferences()
                 }
+                bridge.snapshot?.let { snapshot ->
+                    if (bridge.initialized) {
+                        recordPlaybackSnapshot(snapshot)
+                        _uiState.update { P2StateReducers.onBridgeSnapshotChanged(it) }
+                    }
+                }
                 val source = bridge.snapshot?.source
                 val sourceKey = source?.let { "${it.localPath}|${it.uri}" }
                 if (bridge.initialized && sourceKey != lastDiscoverySourceKey) {
@@ -133,6 +181,41 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
             }
+        }
+    }
+
+    private fun recordPlaybackSnapshot(snapshot: BridgeSnapshot) {
+        val source = snapshot.source
+        val key = source?.playbackKey()
+        val status = snapshot.status
+        if (key == null) {
+            if (status == "idle" || status == "stopped") {
+                val base = System.currentTimeMillis()
+                progressTracker.observe(
+                    uri = null,
+                    title = "",
+                    kind = LibraryMediaKind.OTHER,
+                    positionMs = 0L,
+                    durationMs = 0L,
+                    status = status,
+                ).forEachIndexed { index, update ->
+                    contentRepository.recordPlayback(update, base + index)
+                }
+            }
+            return
+        }
+        val title = snapshot.title.trim().ifBlank { source?.displayName().orEmpty() }
+        val existingKind = contentRepository.state.value.libraryItemByUri(key)?.kind
+        val kind = MediaFileClassifier.classifyFileName(title)
+            ?: MediaFileClassifier.classifyFileName(key)
+            ?: existingKind
+            ?: LibraryMediaKind.OTHER
+        val positionMs = ((snapshot.position.takeIf { it.isFinite() && it > 0.0 } ?: 0.0) * 1000.0).toLong()
+        val durationMs = ((snapshot.duration.takeIf { it.isFinite() && it > 0.0 } ?: 0.0) * 1000.0).toLong()
+        val updates = progressTracker.observe(key, title, kind, positionMs, durationMs, status)
+        val base = System.currentTimeMillis()
+        updates.forEachIndexed { index, update ->
+            contentRepository.recordPlayback(update, base + index)
         }
     }
 
@@ -211,6 +294,21 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun cycleRepeatMode() {
         manager.dispatch(BridgeCodec.cycleRepeatMode())
+    }
+
+    fun sortQueue(sortBy: String) {
+        val normalized = sortBy.takeIf {
+            it in setOf("title_asc", "title_desc", "duration_asc", "duration_desc")
+        } ?: "title_asc"
+        manager.dispatch(BridgeCodec.sortQueue(normalized))
+    }
+
+    fun reverseQueue() {
+        manager.dispatch(BridgeCodec.reverseQueue())
+    }
+
+    fun deduplicateQueue() {
+        manager.dispatch(BridgeCodec.deduplicateQueue())
     }
 
     fun onLocalMediaPicked(uris: List<Uri>, enqueue: Boolean) {
@@ -428,6 +526,480 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     fun toggleSettingsScreen() {
         _uiState.update {
             it.copy(screen = if (it.screen == AppScreen.SETTINGS) AppScreen.PLAYER else AppScreen.SETTINGS)
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // W-A2 Android P2: library, history, playlists, favorites, search
+    // ------------------------------------------------------------------
+
+    private fun showNotice(keyId: String, arg: String? = null) {
+        _uiState.update { P2StateReducers.onNotice(it, keyId, arg) }
+    }
+
+    private fun showPlatformNotice(key: PlatformStringKey) {
+        _uiState.update { P2StateReducers.onPlatformNotice(it, key) }
+    }
+
+    fun dismissP2Notice() {
+        _uiState.update { P2StateReducers.onDismissNotice(it) }
+    }
+
+    fun setLibraryFilter(value: String) {
+        _uiState.update { P2StateReducers.onLibraryFilterChanged(it, value) }
+    }
+
+    fun setLibraryKindFilter(kind: LibraryMediaKind?) {
+        _uiState.update { P2StateReducers.onLibraryKindFilterChanged(it, kind) }
+    }
+
+    fun setHistoryFilter(value: String) {
+        _uiState.update { P2StateReducers.onHistoryFilterChanged(it, value) }
+    }
+
+    fun setFavoritesFilter(value: String) {
+        _uiState.update { P2StateReducers.onFavoritesFilterChanged(it, value) }
+    }
+
+    fun setPlaylistFilter(value: String) {
+        _uiState.update { P2StateReducers.onPlaylistFilterChanged(it, value) }
+    }
+
+    fun setGlobalSearchQuery(value: String) {
+        _uiState.update { P2StateReducers.onGlobalSearchQueryChanged(it, value) }
+    }
+
+    fun setLibraryViewMode(mode: LibraryViewMode) {
+        preferences.saveLibraryViewMode(mode)
+        _uiState.update { P2StateReducers.onLibraryViewModeChanged(it, mode) }
+    }
+
+    private fun showUnsupportedSource(reason: ScanUnsupportedReason) {
+        when (reason) {
+            ScanUnsupportedReason.MEDIA_STORE_URI ->
+                showPlatformNotice(PlatformStringKey.LIBRARY_UNSUPPORTED_MEDIASTORE)
+            ScanUnsupportedReason.SINGLE_DOCUMENT_URI ->
+                showPlatformNotice(PlatformStringKey.LIBRARY_UNSUPPORTED_SINGLE_DOCUMENT)
+            ScanUnsupportedReason.NETWORK_URI ->
+                showPlatformNotice(PlatformStringKey.LIBRARY_UNSUPPORTED_NETWORK)
+            ScanUnsupportedReason.INVALID_LOCAL_PATH ->
+                showPlatformNotice(PlatformStringKey.LIBRARY_LOCAL_PATH_INVALID)
+            ScanUnsupportedReason.BLANK,
+            ScanUnsupportedReason.UNSUPPORTED_SCHEME,
+            -> showPlatformNotice(PlatformStringKey.LIBRARY_UNSUPPORTED_SOURCE)
+        }
+    }
+
+    fun onSafTreePicked(uri: Uri) {
+        try {
+            getApplication<Application>().contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION,
+            )
+        } catch (_: Throwable) {
+            // Providers that do not offer persistable grants keep the session grant.
+        }
+        when (val input = LibrarySourceClassifier.classify(uri.toString())) {
+            is LibrarySourceInput.SafTree -> startNewFolderScan(
+                uri = input.uri,
+                kind = LibrarySourceKind.SAF_TREE,
+                name = P2ContentRepository.displayNameForUri(input.uri),
+            )
+            is LibrarySourceInput.LocalPath -> addLocalFolder(input.path)
+            is LibrarySourceInput.Unsupported -> showUnsupportedSource(input.reason)
+        }
+    }
+
+    fun addLocalFolder(path: String) {
+        when (val input = LibrarySourceClassifier.classify(path)) {
+            is LibrarySourceInput.LocalPath -> {
+                val file = java.io.File(input.path)
+                if (!file.isDirectory) {
+                    showPlatformNotice(PlatformStringKey.LIBRARY_LOCAL_PATH_INVALID)
+                    return
+                }
+                startNewFolderScan(
+                    uri = input.path,
+                    kind = LibrarySourceKind.LOCAL_PATH,
+                    name = file.name.ifBlank { P2ContentRepository.displayNameForUri(input.path) },
+                )
+            }
+            is LibrarySourceInput.SafTree -> startNewFolderScan(
+                uri = input.uri,
+                kind = LibrarySourceKind.SAF_TREE,
+                name = P2ContentRepository.displayNameForUri(input.uri),
+            )
+            is LibrarySourceInput.Unsupported -> showUnsupportedSource(input.reason)
+        }
+    }
+
+    private fun startNewFolderScan(
+        uri: String,
+        kind: LibrarySourceKind,
+        name: String,
+    ) {
+        viewModelScope.launch {
+            val folder = withContext(Dispatchers.IO) {
+                contentRepository.addFolder(uri, name, kind)
+            }
+            if (folder == null) {
+                showNotice("FolderScanFailed", uri)
+                return@launch
+            }
+            scanFolderNow(folder)
+        }
+    }
+
+    private suspend fun scanFolderNow(folder: LibraryFolderRecord) {
+        contentRepository.markScanRunning()
+        val result = withContext(Dispatchers.IO) {
+            libraryScanner.scan(folder.uri, folder.sourceKind)
+        }
+        when (result) {
+            is LibraryScanResult.Success -> {
+                val progress = withContext(Dispatchers.IO) {
+                    contentRepository.applyScan(folder.id, result.items, result.skippedFiles)
+                }
+                showNotice("FolderScanFinished", progress.importedEntries.toString())
+            }
+            is LibraryScanResult.Failure -> {
+                withContext(Dispatchers.IO) { contentRepository.markScanFailed(result.message) }
+                showNotice("FolderScanFailed", result.message)
+            }
+        }
+    }
+
+    fun rescanFolder(folderId: String) {
+        val folder = contentRepository.state.value.folders.firstOrNull { it.id == folderId }
+        if (folder == null) {
+            showNotice("FolderScanFailed", folderId)
+            return
+        }
+        viewModelScope.launch { scanFolderNow(folder) }
+    }
+
+    fun rescanAllFolders() {
+        val folders = contentRepository.state.value.folders
+        if (folders.isEmpty()) {
+            showNotice("LibraryNoFolders")
+            return
+        }
+        viewModelScope.launch {
+            for (folder in folders) {
+                scanFolderNow(folder)
+            }
+        }
+    }
+
+    fun removeLibraryFolder(folderId: String) {
+        viewModelScope.launch {
+            val removed = withContext(Dispatchers.IO) { contentRepository.removeFolder(folderId) }
+            if (removed) showNotice("OsdLibraryFolderRemoved") else showNotice("FolderScanFailed", folderId)
+        }
+    }
+
+    fun removeLibraryItem(idOrUri: String) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { contentRepository.removeLibraryItem(idOrUri) }
+        }
+    }
+
+    fun openUri(uri: String) {
+        val trimmed = uri.trim()
+        if (trimmed.isEmpty()) return
+        rememberLastSource(trimmed)
+        _uiState.update { it.copy(screen = AppScreen.PLAYER, p2Notice = null) }
+        manager.dispatch(BridgeCodec.openSources(listOf(trimmed), enqueue = false))
+    }
+
+    fun enqueueUri(uri: String) {
+        val trimmed = uri.trim()
+        if (trimmed.isEmpty()) return
+        manager.dispatch(BridgeCodec.openSources(listOf(trimmed), enqueue = true))
+    }
+
+    fun playAllUris(uris: List<String>) {
+        val cleaned = uris.map { it.trim() }.filter { it.isNotEmpty() }
+        if (cleaned.isEmpty()) {
+            showNotice("OsdPlaylistEmpty")
+            return
+        }
+        rememberLastSource(cleaned.first())
+        _uiState.update { it.copy(screen = AppScreen.PLAYER, p2Notice = null) }
+        manager.dispatch(BridgeCodec.openSources(cleaned, enqueue = false))
+    }
+
+    fun playPlaylist(playlistId: String) {
+        val playlist = contentRepository.state.value.playlistById(playlistId)
+        if (playlist == null) {
+            showNotice("OsdPlaylistNotFound")
+            return
+        }
+        playAllUris(playlist.entries.map { it.uri })
+    }
+
+    fun toggleFavorite(uri: String, title: String) {
+        val trimmed = uri.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch {
+            val added = withContext(Dispatchers.IO) {
+                contentRepository.toggleFavorite(trimmed, title)
+            }
+            when (added) {
+                true -> showNotice("OsdFavoriteAdded")
+                false -> showNotice("OsdFavoriteRemoved")
+                null -> showNotice("OsdFavoriteUpdateFailed", trimmed)
+            }
+        }
+    }
+
+    fun toggleCurrentFavorite() {
+        val snapshot = _uiState.value.snapshot
+        val source = snapshot.source ?: return
+        val uri = source.playbackKey() ?: return
+        val title = snapshot.title.ifBlank { source.displayName() }
+        toggleFavorite(uri, title)
+    }
+
+    fun removeFavorite(uri: String) {
+        viewModelScope.launch {
+            val removed = withContext(Dispatchers.IO) { contentRepository.removeFavorite(uri) }
+            if (removed) showNotice("OsdFavoriteRemoved")
+        }
+    }
+
+    fun removeHistoryEntry(uriOrId: String) {
+        viewModelScope.launch {
+            val removed = withContext(Dispatchers.IO) { contentRepository.removeHistory(uriOrId) }
+            if (removed) showNotice("P2RemoveFromHistory")
+        }
+    }
+
+    fun clearHistory() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { contentRepository.clearHistory() }
+            showNotice("P2ClearHistory")
+        }
+    }
+
+    fun createPlaylist(name: String) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) { contentRepository.createPlaylist(name) }
+            handlePlaylistResult(result, "OsdPlaylistCreated", name, "OsdPlaylistCreateFailed", name)
+        }
+    }
+
+    fun renamePlaylist(playlistId: String, newName: String) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                contentRepository.renamePlaylist(playlistId, newName)
+            }
+            handlePlaylistResult(result, "OsdPlaylistRenamed", newName, "OsdPlaylistRenameFailed", newName)
+        }
+    }
+
+    fun deletePlaylist(playlistId: String) {
+        viewModelScope.launch {
+            val removed = withContext(Dispatchers.IO) { contentRepository.deletePlaylist(playlistId) }
+            if (removed) showNotice("OsdPlaylistDeleted") else showNotice("OsdPlaylistNotFound")
+        }
+    }
+
+    fun createPlaylistWithUri(name: String, uri: String) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                when (val created = contentRepository.createPlaylist(name)) {
+                    is P2ContentResult.Success -> {
+                        when (val added = contentRepository.addUriToPlaylist(created.value.id, uri)) {
+                            is P2ContentResult.Success -> added
+                            is P2ContentResult.Failure -> added
+                        }
+                    }
+                    is P2ContentResult.Failure -> created
+                }
+            }
+            handlePlaylistResult(result, "OsdPlaylistSaved", name, "OsdPlaylistCreateFailed", name)
+        }
+    }
+
+    fun addToPlaylist(playlistId: String, uri: String) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                contentRepository.addUriToPlaylist(playlistId, uri)
+            }
+            handlePlaylistResult(result, "OsdPlaylistItemAdded", null, "OsdPlaylistItemNotFound", null)
+        }
+    }
+
+    fun removeFromPlaylist(playlistId: String, index: Int) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                contentRepository.removePlaylistEntry(playlistId, index)
+            }
+            handlePlaylistResult(result, "OsdPlaylistItemRemoved", null, "OsdPlaylistItemNotFound", null)
+        }
+    }
+
+    fun movePlaylistEntry(playlistId: String, from: Int, to: Int) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                contentRepository.movePlaylistEntry(playlistId, from, to)
+            }
+            if (result is P2ContentResult.Failure) {
+                handlePlaylistResult(result, "OsdPlaylistItemAdded", null, "OsdPlaylistItemNotFound", null)
+            }
+        }
+    }
+
+    fun saveQueueAsPlaylist(name: String) {
+        val entries = queuePlaylistEntries()
+        if (entries.isEmpty()) {
+            showNotice("OsdPlaylistEmpty")
+            return
+        }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                when (val created = contentRepository.createPlaylist(name)) {
+                    is P2ContentResult.Success -> {
+                        var current = created.value
+                        for (entry in entries) {
+                            val added = contentRepository.addPlaylistEntry(current.id, entry)
+                            if (added is P2ContentResult.Success) current = added.value
+                        }
+                        P2ContentResult.Success(current)
+                    }
+                    is P2ContentResult.Failure -> created
+                }
+            }
+            handlePlaylistResult(result, "OsdPlaylistSaved", name, "OsdPlaylistSaveFailed", name)
+        }
+    }
+
+    fun replacePlaylistWithQueue(playlistId: String) {
+        val entries = queuePlaylistEntries()
+        if (entries.isEmpty()) {
+            showNotice("OsdPlaylistEmpty")
+            return
+        }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                contentRepository.replacePlaylistEntries(playlistId, entries)
+            }
+            handlePlaylistResult(result, "OsdPlaylistSaved", null, "OsdPlaylistUpdateFailed", playlistId)
+        }
+    }
+
+    private fun queuePlaylistEntries(): List<PlaylistEntry> {
+        val snapshot = _uiState.value.snapshot
+        return snapshot.playlist.items.mapNotNull { item ->
+            val uri = item.source.playbackKey() ?: return@mapNotNull null
+            PlaylistEntry(
+                mediaId = uri,
+                title = item.title.ifBlank { item.source.displayName() },
+                uri = uri,
+                durationMs = ((item.duration ?: 0.0).takeIf { it.isFinite() && it > 0.0 } ?: 0.0)
+                    .times(1000.0)
+                    .toLong(),
+            )
+        }.distinctBy { it.mediaId }
+    }
+
+    fun onM3uFilePicked(uri: Uri) {
+        try {
+            getApplication<Application>().contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION,
+            )
+        } catch (_: Throwable) {
+            // Session grant is sufficient for this one-time import.
+        }
+        viewModelScope.launch {
+            val text = withContext(Dispatchers.IO) {
+                runCatching {
+                    getApplication<Application>().contentResolver.openInputStream(uri)
+                        ?.bufferedReader(Charsets.UTF_8)
+                        ?.use { it.readText() }
+                        ?: ""
+                }.getOrDefault("")
+            }
+            if (text.isBlank()) {
+                showPlatformNotice(PlatformStringKey.M3U_IMPORT_FAILED)
+                return@launch
+            }
+            val displayName = withContext(Dispatchers.IO) { queryDisplayName(uri) }
+            val playlistName = MediaFileClassifier.titleFromName(
+                displayName ?: "Imported playlist"
+            )
+            val result = withContext(Dispatchers.IO) {
+                contentRepository.importM3u(playlistName, text, baseDir = null)
+            }
+            when (result) {
+                is P2ContentResult.Success ->
+                    showNotice("OsdPlaylistImportedMany", result.value.entries.size.toString())
+                is P2ContentResult.Failure -> when (result.error) {
+                    P2ContentError.INVALID_M3U ->
+                        showPlatformNotice(PlatformStringKey.M3U_IMPORT_FAILED)
+                    P2ContentError.EMPTY_NAME -> showNotice("PlaylistNameEmpty")
+                    P2ContentError.DUPLICATE_NAME ->
+                        showNotice("OsdPlaylistAlreadyExists", playlistName)
+                    else -> showNotice("OsdPlaylistCreateFailed", playlistName)
+                }
+            }
+        }
+    }
+
+    fun onM3uExportUriPicked(playlistId: String, uri: Uri) {
+        viewModelScope.launch {
+            val exported = withContext(Dispatchers.IO) {
+                runCatching {
+                    val content = contentRepository.exportM3u(playlistId) ?: return@runCatching false
+                    val stream = getApplication<Application>().contentResolver
+                        .openOutputStream(uri) ?: return@runCatching false
+                    stream.use { output -> output.write(content.toByteArray(Charsets.UTF_8)) }
+                    true
+                }.getOrDefault(false)
+            }
+            if (exported) showNotice("PlaylistExported") else showPlatformNotice(PlatformStringKey.M3U_EXPORT_FAILED)
+        }
+    }
+
+    private fun queryDisplayName(uri: Uri): String? {
+        val resolver = getApplication<Application>().contentResolver
+        return try {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (index >= 0) cursor.getString(index) else null
+                } else {
+                    null
+                }
+            } ?: uri.lastPathSegment?.substringAfterLast('/')
+        } catch (_: Throwable) {
+            uri.lastPathSegment?.substringAfterLast('/')
+        }
+    }
+
+    private fun handlePlaylistResult(
+        result: P2ContentResult<Playlist>,
+        successKey: String,
+        successArg: String?,
+        failureKey: String,
+        failureArg: String?,
+    ) {
+        when (result) {
+            is P2ContentResult.Success -> {
+                val localizedSuccessKey = successKey
+                showNotice(localizedSuccessKey, successArg ?: result.value.name)
+            }
+            is P2ContentResult.Failure -> when (result.error) {
+                P2ContentError.EMPTY_NAME -> showNotice("PlaylistNameEmpty")
+                P2ContentError.DUPLICATE_NAME -> showNotice("OsdPlaylistAlreadyExists", failureArg)
+                P2ContentError.DUPLICATE_ITEM ->
+                    showPlatformNotice(PlatformStringKey.PLAYLIST_DUPLICATE_ITEM)
+                P2ContentError.INVALID_M3U ->
+                    showPlatformNotice(PlatformStringKey.M3U_IMPORT_FAILED)
+                P2ContentError.NOT_FOUND -> showNotice(failureKey, failureArg)
+            }
         }
     }
 

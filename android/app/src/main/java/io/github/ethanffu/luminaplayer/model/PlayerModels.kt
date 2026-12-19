@@ -27,6 +27,14 @@ data class MediaSourceInfo(
         }
         return fileDescriptorName?.takeIf { it.isNotBlank() } ?: ""
     }
+
+    /**
+     * Stable source key matching core `MediaSource::storage_uri()` for the
+     * sources supported by the Android shell (local path or URI).
+     */
+    fun playbackKey(): String? =
+        localPath?.trim()?.takeIf { it.isNotEmpty() }
+            ?: uri?.trim()?.takeIf { it.isNotEmpty() }
 }
 
 /** Selectable audio/subtitle track reported by the Rust bridge (`TrackInfo`). */

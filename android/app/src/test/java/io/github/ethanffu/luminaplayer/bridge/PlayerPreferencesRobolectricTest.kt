@@ -87,3 +87,21 @@ class PlayerPreferencesRobolectricTest {
         assertEquals(LanguagePreference.SYSTEM, prefs.languagePreference())
     }
 }
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class PlayerPreferencesP2RobolectricTest {
+    private fun context(): Context = ApplicationProvider.getApplicationContext()
+
+    @Test
+    fun libraryViewModePersistsAndDefaultsToGrid() {
+        val prefs = PlayerPreferences(context())
+        assertEquals(io.github.ethanffu.luminaplayer.content.LibraryViewMode.GRID, prefs.libraryViewMode())
+        prefs.saveLibraryViewMode(io.github.ethanffu.luminaplayer.content.LibraryViewMode.LIST)
+        val reloaded = PlayerPreferences(context())
+        assertEquals(io.github.ethanffu.luminaplayer.content.LibraryViewMode.LIST, reloaded.libraryViewMode())
+        context().getSharedPreferences("lumina_player_prefs", Context.MODE_PRIVATE)
+            .edit().putString("library_view_mode", "bogus").commit()
+        assertEquals(io.github.ethanffu.luminaplayer.content.LibraryViewMode.GRID, PlayerPreferences(context()).libraryViewMode())
+    }
+}
