@@ -346,3 +346,35 @@ class KeelP2ModelsTest {
         throw AssertionError("repository file not found: $relative")
     }
 }
+
+class M3uEncodingTest {
+    @Test
+    fun decodeBytesHandlesUtf8BomUtf16AndGbkFallback() {
+        val text = "#EXTM3U\n#EXTINF:10,你好\ncontent://docs/a.mp4\n"
+        assertEquals(text, M3uCodec.decodeBytes(text.toByteArray(Charsets.UTF_8)))
+
+        val utf8Bom = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) +
+            text.toByteArray(Charsets.UTF_8)
+        assertEquals(text, M3uCodec.decodeBytes(utf8Bom))
+
+        val utf16Le = byteArrayOf(0xFF.toByte(), 0xFE.toByte()) +
+            text.toByteArray(Charsets.UTF_16LE)
+        assertEquals(text, M3uCodec.decodeBytes(utf16Le))
+        assertEquals("你好", M3uCodec.parse(M3uCodec.decodeBytes(utf16Le)).single().title)
+
+        val utf16Be = byteArrayOf(0xFE.toByte(), 0xFF.toByte()) +
+            text.toByteArray(Charsets.UTF_16BE)
+        assertEquals(text, M3uCodec.decodeBytes(utf16Be))
+        assertEquals("你好", M3uCodec.parse(M3uCodec.decodeBytes(utf16Be)).single().title)
+
+        val gbkPrefix = "#EXTM3U\n#EXTINF:10,".toByteArray(Charsets.US_ASCII)
+        val gbkSuffix = "\ncontent://docs/gbk.mp4\n".toByteArray(Charsets.UTF_8)
+        val gbk = gbkPrefix + byteArrayOf(0xC4.toByte(), 0xE3.toByte(), 0xBA.toByte(), 0xC3.toByte()) + gbkSuffix
+        val decodedGbk = M3uCodec.decodeBytes(gbk)
+        assertTrue(decodedGbk.contains("你好"))
+        val entries = M3uCodec.parse(decodedGbk)
+        assertEquals(1, entries.size)
+        assertEquals("你好", entries.single().title)
+        assertEquals("content://docs/gbk.mp4", entries.single().uri)
+    }
+}

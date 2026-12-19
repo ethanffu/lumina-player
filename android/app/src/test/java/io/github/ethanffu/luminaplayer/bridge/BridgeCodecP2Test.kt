@@ -197,3 +197,13 @@ class BridgeCodecP2QueueTest {
         )
     }
 }
+
+class BridgeCodecP2HistoryTest {
+    @Test
+    fun historyDeleteAndClearActionsMatchRustWireContract() {
+        val delete = JSONObject(BridgeCodec.deleteHistory("content://docs/movie.mp4"))
+        assertEquals("delete_history", delete.getString("action"))
+        assertEquals("content://docs/movie.mp4", delete.getString("uri"))
+        assertEquals("clear_history", JSONObject(BridgeCodec.clearHistory()).getString("action"))
+    }
+}

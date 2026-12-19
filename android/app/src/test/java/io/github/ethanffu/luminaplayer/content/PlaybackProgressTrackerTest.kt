@@ -103,3 +103,81 @@ class PlaybackProgressTrackerTest {
         assertEquals(0L, negative.durationMs)
     }
 }
+
+class PlaybackProgressTrackerFixesTest {
+    @Test
+    fun repeatedLoadingAtZeroNeverEmitsUntilPlaybackStarts() {
+        val tracker = PlaybackProgressTracker()
+        assertTrue(tracker.observe("/m/a.mp4", "Movie", LibraryMediaKind.MOVIE, 0, 120_000, "loading").isEmpty())
+        assertTrue(tracker.observe("/m/a.mp4", "Movie", LibraryMediaKind.MOVIE, 0, 120_000, "loading").isEmpty())
+        assertTrue(tracker.observe("/m/a.mp4", "Movie", LibraryMediaKind.MOVIE, 0, 120_000, "loading").isEmpty())
+
+        val started = tracker.observe("/m/a.mp4", "Movie", LibraryMediaKind.MOVIE, 0, 120_000, "playing")
+        assertEquals(1, started.size)
+        assertEquals("playing", started.single().status)
+        assertEquals(0L, started.single().positionMs)
+
+        // A never-recorded loading source switching away emits nothing either.
+        val neverPlayed = PlaybackProgressTracker()
+        assertTrue(neverPlayed.observe("/m/b.mp4", "B", LibraryMediaKind.MOVIE, 0, 10_000, "loading").isEmpty())
+        assertTrue(neverPlayed.observe("/m/c.mp4", "C", LibraryMediaKind.MOVIE, 0, 10_000, "loading").isEmpty())
+        val onlyStarted = neverPlayed.observe("/m/c.mp4", "C", LibraryMediaKind.MOVIE, 0, 10_000, "playing")
+        assertEquals(1, onlyStarted.size)
+        assertEquals("/m/c.mp4", onlyStarted.single().uri)
+    }
+
+    @Test
+    fun observeSnapshotConvertsTitleKindPositionAndSanitizesInvalidValues() {
+        val tracker = PlaybackProgressTracker()
+        assertTrue(
+            tracker.observeSnapshot(
+                key = "content://docs/song.flac",
+                title = "",
+                fallbackDisplayName = "song.flac",
+                existingKind = null,
+                positionSeconds = Double.NaN,
+                durationSeconds = -5.0,
+                status = "loading",
+            ).isEmpty()
+        )
+        assertTrue(
+            tracker.observeSnapshot(
+                key = "content://docs/song.flac",
+                title = "",
+                fallbackDisplayName = "song.flac",
+                existingKind = null,
+                positionSeconds = 0.0,
+                durationSeconds = 0.0,
+                status = "loading",
+            ).isEmpty()
+        )
+        val playing = tracker.observeSnapshot(
+            key = "content://docs/song.flac",
+            title = "",
+            fallbackDisplayName = "song.flac",
+            existingKind = null,
+            positionSeconds = 30.0,
+            durationSeconds = 120.0,
+            status = "playing",
+        ).single()
+        assertEquals("content://docs/song.flac", playing.uri)
+        assertEquals("song.flac", playing.title)
+        assertEquals(LibraryMediaKind.AUDIO, playing.kind)
+        assertEquals(30_000L, playing.positionMs)
+        assertEquals(120_000L, playing.durationMs)
+        assertEquals("playing", playing.status)
+
+        val existing = PlaybackProgressTracker().observeSnapshot(
+            key = "/lib/unknown.bin",
+            title = "Custom Episode Title",
+            fallbackDisplayName = "",
+            existingKind = LibraryMediaKind.EPISODE,
+            positionSeconds = 1.25,
+            durationSeconds = 10.0,
+            status = "playing",
+        ).single()
+        assertEquals("Custom Episode Title", existing.title)
+        assertEquals(LibraryMediaKind.EPISODE, existing.kind)
+        assertEquals(1_250L, existing.positionMs)
+    }
+}

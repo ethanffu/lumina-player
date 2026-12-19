@@ -1,6 +1,10 @@
 package io.github.ethanffu.luminaplayer.content
 
 import java.net.URLDecoder
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.Charset
+import java.nio.charset.CodingErrorAction
 import java.util.Locale
 import org.json.JSONArray
 import org.json.JSONObject
@@ -478,6 +482,43 @@ object LibrarySourceClassifier {
 
 /** Minimal M3U/M3U8 parser and formatter for the app sandbox + SAF picker. */
 object M3uCodec {
+    /**
+     * Decode raw M3U bytes like core `decode_lyrics_bytes`/playlist import:
+     * UTF-8 BOM, UTF-16 LE/BE BOM, strict UTF-8, then GB18030/GBK fallback.
+     */
+    fun decodeBytes(bytes: ByteArray): String {
+        if (bytes.size >= 3 &&
+            bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte()
+        ) {
+            return String(bytes, 3, bytes.size - 3, Charsets.UTF_8)
+        }
+        if (bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte()) {
+            return String(bytes, 2, bytes.size - 2, Charsets.UTF_16LE)
+        }
+        if (bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()) {
+            return String(bytes, 2, bytes.size - 2, Charsets.UTF_16BE)
+        }
+        return try {
+            val decoder = Charsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+            decoder.decode(ByteBuffer.wrap(bytes)).toString()
+        } catch (_: CharacterCodingException) {
+            decodeGb18030(bytes)
+        }
+    }
+
+    private fun decodeGb18030(bytes: ByteArray): String {
+        for (name in listOf("GB18030", "GBK")) {
+            try {
+                return String(bytes, Charset.forName(name))
+            } catch (_: Throwable) {
+                // Try next fallback charset.
+            }
+        }
+        return String(bytes, Charsets.UTF_8)
+    }
+
     fun parse(text: String, baseDir: String? = null): List<PlaylistEntry> {
         val entries = ArrayList<PlaylistEntry>()
         val seen = HashSet<String>()

@@ -63,6 +63,13 @@ object BridgeCodec {
     fun reverseQueue(): String = simple("reverse_queue")
     fun deduplicateQueue(): String = simple("deduplicate_queue")
 
+    fun deleteHistory(uri: String): String = JSONObject()
+        .put("action", "delete_history")
+        .put("uri", uri)
+        .toString()
+
+    fun clearHistory(): String = simple("clear_history")
+
     fun seekAbsolute(seconds: Double): String = JSONObject()
         .put("action", "seek_absolute")
         .put("seconds", seconds)

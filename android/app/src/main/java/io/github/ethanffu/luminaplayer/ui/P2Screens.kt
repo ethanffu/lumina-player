@@ -761,6 +761,8 @@ internal fun P2PlaylistsScreen(uiState: PlayerUiState, actions: P2Actions) {
     var showCreateDialog by rememberSaveable { mutableStateOf(false) }
     var showSaveQueueDialog by rememberSaveable { mutableStateOf(false) }
     var renamingPlaylist by remember { mutableStateOf<Playlist?>(null) }
+    var pendingReplacePlaylist by remember { mutableStateOf<Playlist?>(null) }
+    var pendingDeletePlaylist by remember { mutableStateOf<Playlist?>(null) }
     val filtered = P2Selectors.filterPlaylists(content.playlists, uiState.playlistFilter)
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -796,6 +798,8 @@ internal fun P2PlaylistsScreen(uiState: PlayerUiState, actions: P2Actions) {
                     playlist = playlist,
                     actions = actions,
                     onRename = { renamingPlaylist = playlist },
+                    onReplace = { pendingReplacePlaylist = playlist },
+                    onDelete = { pendingDeletePlaylist = playlist },
                 )
             }
         }
@@ -837,6 +841,54 @@ internal fun P2PlaylistsScreen(uiState: PlayerUiState, actions: P2Actions) {
             },
         )
     }
+    pendingReplacePlaylist?.let { playlist ->
+        AlertDialog(
+            onDismissRequest = { pendingReplacePlaylist = null },
+            title = { Text(luminaString("PlaylistOverwriteTitle")) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(playlist.name, style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        luminaString("PlaylistOverwriteHint"),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val playlistId = playlist.id
+                    pendingReplacePlaylist = null
+                    actions.onReplacePlaylistWithQueue(playlistId)
+                }) { Text(luminaString("PlaylistSave")) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingReplacePlaylist = null }) {
+                    Text(luminaString("Cancel"))
+                }
+            },
+        )
+    }
+    pendingDeletePlaylist?.let { playlist ->
+        AlertDialog(
+            onDismissRequest = { pendingDeletePlaylist = null },
+            title = { Text(luminaString("ProfileRemove")) },
+            text = {
+                Text(playlist.name, style = MaterialTheme.typography.titleSmall)
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val playlistId = playlist.id
+                    pendingDeletePlaylist = null
+                    actions.onDeletePlaylist(playlistId)
+                }) { Text(luminaString("Clear")) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeletePlaylist = null }) {
+                    Text(luminaString("Cancel"))
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -844,6 +896,8 @@ private fun PlaylistCard(
     playlist: Playlist,
     actions: P2Actions,
     onRename: () -> Unit,
+    onReplace: () -> Unit,
+    onDelete: () -> Unit,
 ) {
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(
@@ -881,13 +935,13 @@ private fun PlaylistCard(
                     Text(luminaString("PlayAll"))
                 }
                 OutlinedButton(onClick = onRename) { Text(luminaString("Rename")) }
-                OutlinedButton(onClick = { actions.onReplacePlaylistWithQueue(playlist.id) }) {
+                OutlinedButton(onClick = onReplace) {
                     Text(luminaString("PlaylistOverwriteTitle"))
                 }
                 OutlinedButton(onClick = { actions.onExportM3u(playlist.id) }) {
                     Text(luminaString("PlaylistExport"))
                 }
-                OutlinedButton(onClick = { actions.onDeletePlaylist(playlist.id) }) {
+                OutlinedButton(onClick = onDelete) {
                     Text(luminaString("ProfileRemove"))
                 }
             }

@@ -121,6 +121,12 @@ pub enum BridgeAction {
     ReverseQueue,
     /// Remove duplicate queue entries and persist it.
     DeduplicateQueue,
+    /// Delete one persisted core SQLite playback-history/resume row.
+    DeleteHistory {
+        uri: String,
+    },
+    /// Clear all persisted core SQLite playback-history/resume rows.
+    ClearHistory,
 }
 
 /// Parse a `dispatch` action JSON payload with stable bridge error prefixes.
@@ -181,6 +187,8 @@ pub fn execute_action(
         BridgeAction::SortQueue { sort_by } => controller.sort_queue(sort_by),
         BridgeAction::ReverseQueue => controller.reverse_queue(),
         BridgeAction::DeduplicateQueue => controller.deduplicate_queue(),
+        BridgeAction::DeleteHistory { uri } => controller.delete_history(&uri),
+        BridgeAction::ClearHistory => controller.clear_history(),
     }
 }
 

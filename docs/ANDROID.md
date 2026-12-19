@@ -8,8 +8,9 @@ capability projection; W-A2 (this branch) adds the Android P2 media library
 (SAF-tree + local folder scan/grid/resume), persistent history, saved playlists
 with M3U import/export, favorites, global search and queue
 sort/reverse/deduplicate, with the parity projection updated honestly.
-Host Rust checks (36 tests), Gradle/JVM + Robolectric tests (100 debug / 97
-release; Compose focused-child and P2 screen UI tests are debug-only), Android
+Host Rust checks (37 tests), Gradle/JVM + Robolectric tests (107 debug / 103
+release; Compose focused-child, P2 screen and playlist-confirmation UI tests
+are debug-only), Android
 lint and unsigned debug APK assembly are locally verified on this branch; CI
 checks are watched on the W-A2 PR. Android
 device/JNI-on-device/Media3/SAF/MediaSession/subtitle rendering/library scan
@@ -27,8 +28,8 @@ The implementation stays inside `android/**`, `crates/lumina-backend-android/**`
 
 | Path | Contents | Status |
 | :--- | :--- | :--- |
-| `android/` | Kotlin + Jetpack Compose player shell with W-A1/W-A2 P2 additions: shared-catalog-generated i18n (`i18n/LuminaStrings.kt` + Gradle `generateSharedI18nCatalog` from `crates/lumina-ui/assets/i18n_catalog.tsv`), theme/accent tokens (`theme/LuminaThemeTokens.kt`, `ui/LuminaTheme.kt`), external subtitle parser/style/scanner/repository (`subtitle/**`), Media3 `SubtitleConfiguration` external track attach + `SubtitleView` styling, shortcut mapping/focus dispatcher (`input/ShortcutMapping.kt`), W0 capability/exemption models (`capability/CapabilityModels.kt`), persisted appearance/locale/subtitle style/library-view preferences, Settings/Queue/Player plus P2 Library/History/Saved/Favorites/Search screens (`ui/P2Screens.kt`, `ui/P2StateReducers.kt`), Keel-model-mirrored content DTOs/M3U codec/repository (`content/**`), SAF-tree/local-folder scanners + metadata probe, JVM + Robolectric tests under `src/test/` (debug-only Compose UI tests under `src/testDebug/`); retained `MainActivity`, `LuminaApp`, `PlayerScreen`, `PlayerViewModel`, `PlayerPreferences`, `player/Media3Host.kt`, basic `playback/LuminaMediaSessionService.kt`, JNI `LuminaBridge`/`BridgeManager`/`BridgeCodec`, SAF multi-document media picker + single-document subtitle picker + document-tree folder picker + M3U import/export pickers, URL dialog, transport/volume/speed/track/queue controls, fullscreen + orientation handling | **Locally verified** via `gradle test lint assembleDebug` (100 debug / 97 release JVM+Robolectric tests across 26/25 classes + lint + unsigned debug APK); P1/W-A1 were CI-verified on earlier PRs; device/JNI/SAF/rendering/persistence runtime **UNVERIFIED** |
-| `crates/lumina-backend-android/` | Pure-Rust Media3/ExoPlayer contract backend implementing `lumina_core::PlaybackBackend`: narrow shared `PlaybackCapabilities` override (`ExternalSubtitles`/`SubtitleStyle`), local `ExoPlayerCapabilities` JSON, wire DTOs + ops (`set_audio_track`, `set_subtitle_track`, `add_external_subtitle`, `update_subtitle_style`), `AddExternalSubtitle`/`UpdateSubtitleStyle` command translation, queue `SortQueue`/`ReverseQueue`/`DeduplicateQueue` bridge actions, W0 35-flag parity projection (now declaring `library_scan`, `library_resume`, `history`, `playlists`, `favorites`, `search` alongside `subtitle_basic_styling`/`themes`) + three fixed deny exemptions + 18 explicit degrade decisions (`parity.rs`), command mapping/degraded policy, load/stop generation sequencing, bridge projections + T4/W0 capability metadata, host tests | **Verified on Linux host** via `cargo test -p lumina-backend-android --locked` (36 tests) |
+| `android/` | Kotlin + Jetpack Compose player shell with W-A1/W-A2 P2 additions: shared-catalog-generated i18n (`i18n/LuminaStrings.kt` + Gradle `generateSharedI18nCatalog` from `crates/lumina-ui/assets/i18n_catalog.tsv`), theme/accent tokens (`theme/LuminaThemeTokens.kt`, `ui/LuminaTheme.kt`), external subtitle parser/style/scanner/repository (`subtitle/**`), Media3 `SubtitleConfiguration` external track attach + `SubtitleView` styling, shortcut mapping/focus dispatcher (`input/ShortcutMapping.kt`), W0 capability/exemption models (`capability/CapabilityModels.kt`), persisted appearance/locale/subtitle style/library-view preferences, Settings/Queue/Player plus P2 Library/History/Saved/Favorites/Search screens (`ui/P2Screens.kt`, `ui/P2StateReducers.kt`), Keel-model-mirrored content DTOs/M3U codec/repository (`content/**`), SAF-tree/local-folder scanners + metadata probe, JVM + Robolectric tests under `src/test/` (debug-only Compose UI tests under `src/testDebug/`); retained `MainActivity`, `LuminaApp`, `PlayerScreen`, `PlayerViewModel`, `PlayerPreferences`, `player/Media3Host.kt`, basic `playback/LuminaMediaSessionService.kt`, JNI `LuminaBridge`/`BridgeManager`/`BridgeCodec`, SAF multi-document media picker + single-document subtitle picker + document-tree folder picker + M3U import/export pickers, URL dialog, transport/volume/speed/track/queue controls, fullscreen + orientation handling | **Locally verified** via `gradle test lint assembleDebug` (107 debug / 103 release JVM+Robolectric tests across 31/29 classes + lint + unsigned debug APK); P1/W-A1 were CI-verified on earlier PRs; device/JNI/SAF/rendering/persistence runtime **UNVERIFIED** |
+| `crates/lumina-backend-android/` | Pure-Rust Media3/ExoPlayer contract backend implementing `lumina_core::PlaybackBackend`: narrow shared `PlaybackCapabilities` override (`ExternalSubtitles`/`SubtitleStyle`), local `ExoPlayerCapabilities` JSON, wire DTOs + ops (`set_audio_track`, `set_subtitle_track`, `add_external_subtitle`, `update_subtitle_style`), `AddExternalSubtitle`/`UpdateSubtitleStyle` command translation, queue `SortQueue`/`ReverseQueue`/`DeduplicateQueue` and history `DeleteHistory`/`ClearHistory` bridge actions, W0 35-flag parity projection (now declaring `library_scan`, `library_resume`, `history`, `playlists`, `favorites`, `search` alongside `subtitle_basic_styling`/`themes`) + three fixed deny exemptions + 18 explicit degrade decisions (`parity.rs`), command mapping/degraded policy, load/stop generation sequencing, bridge projections + T4/W0 capability metadata, host tests | **Verified on Linux host** via `cargo test -p lumina-backend-android --locked` (37 tests) |
 | `crates/lumina-android-bridge/` | `cdylib` JSON-over-JNI bridge exposing the controller + backend to Kotlin `LuminaBridge`; singleton `Mutex<Option<State>>`, `catch_unwind` on every FFI entry, `AppPaths`/`init_app_paths` injection, `MobileError` code mapping, additive shared capability JSON responses, closed-shutdown lifecycle | **Host `cargo check`/Clippy verified**; Android target/JNI-on-device runtime **UNVERIFIED** |
 | `packaging/android/` | `build.sh` (cargo-ndk + Gradle wrapper/system-`gradle` fallback, 16KB linker flag) and packaging/signing/Play/F-Droid/16KB notes | Script syntax/help/error paths verified; actual build **UNVERIFIED** |
 | `docs/ANDROID.md` | This platform document | — |
@@ -61,7 +62,7 @@ android/                                        # Kotlin/Compose Gradle project 
         model/PlayerModels.kt                    # snapshot/playlist/track/HostOp models + PlayerTime/playbackKey helpers
         content/P2Models.kt                      # Keel-mirrored P2 DTOs, resume rules, source/media classifiers, M3U codec, snake_case JSON
         content/LibraryScanner.kt                # local folder + SAF document-tree scanners, MediaMetadataRetriever probe seam
-        content/ContentRepository.kt             # atomic JSON app-storage library/history/playlists/favorites/search repository
+        content/ContentRepository.kt             # fsync+atomic-replace JSON app-storage library/history/playlists/favorites/search repository
         content/PlaybackProgressTracker.kt       # throttled snapshot -> history/resume update tracker
         player/Media3Host.kt                     # ExoPlayer owner, op executor, track discovery/selection, event reporter
         playback/LuminaMediaSessionService.kt    # Media3 MediaSessionService skeleton (shared ExoPlayer)
@@ -475,13 +476,19 @@ persistence-across-process-death runtime remains UNVERIFIED.**
 - **App storage (`content/ContentRepository.kt`)**: `P2ContentRepository`
   persists folders, scanned library entries, history, saved playlists,
   favorites and scan status atomically to
-  `filesDir/lumina/p2_content.json` (temp file + replace, corrupt/unreadable
-  storage degrades to empty state with an error string instead of crashing).
-  `ScanProgress` is transient/updated by explicit scan operations and is not
-  needed across restarts. Removing a folder removes only its membership/items
-  not covered by another folder; rescanning preserves playback positions,
-  last-played timestamps and favorite flags; removing a library item or folder
-  leaves independent history/favorites intact.
+  `filesDir/lumina/p2_content.json` (fsynced temp file in the same directory,
+  then atomic `Files.move` replace where supported with replace-existing
+  fallback that never deletes the previous document first; a failed replace
+  cleans the temp file, records `persistenceError`, and leaves the previous
+  document readable). Corrupt/unreadable storage degrades to an empty state
+  with an error string instead of crashing. `ScanProgress` is transient/updated
+  by explicit scan operations and is not needed across restarts. Removing a
+  folder removes only its membership/items not covered by another folder;
+  rescanning preserves playback positions, last-played timestamps and favorite
+  flags; removing a library item or folder leaves independent history/favorites
+  intact. The repository is constructed off the main thread on `Dispatchers.IO`,
+  all mutations run on IO, and playback progress is queued to a single
+  background writer so JSON serialization/lock waits never block the UI thread.
 - **Keel model mirroring**: `content/P2Models.kt` mirrors Keel's
   `models::{library,history}` DTOs with canonical snake_case JSON keys
   (`LibraryEntry`, `LibraryResumePoint`, `LibraryScanProgress`, `HistoryEntry`,
@@ -503,9 +510,16 @@ persistence-across-process-death runtime remains UNVERIFIED.**
   for the same storage key then loads at the saved position (Rust bridge test
   `android_bridge_resume_uses_core_rules_for_content_uri_sources` pins the
   content:// first-5s/last-10s resume behavior through `execute_action`).
-  `PlaybackProgressTracker` observes bridge snapshots, flushes on source switch,
-  play/pause/stop transitions and at ~5 s position deltas, and updates both
-  history (newest-first) and the matching library item's progress/completion
+  History/remove/clear actions dispatch core bridge `delete_history` /
+  `clear_history` in addition to updating the Android store, so the core SQLite
+  resume row is deleted/cleared consistently and reopening starts at 0; the
+  Android mirror also resets matching library progress/last-played state
+  (`delete_and_clear_history_actions_remove_core_sqlite_resume_rows` and
+  repository tests). `PlaybackProgressTracker` observes bridge snapshots via
+  the pure `observeSnapshot` conversion, flushes on source switch,
+  play/pause/stop transitions and at ~5 s position deltas, never emits during
+  repeated `loading`-at-zero observations, and updates both history
+  (newest-first) and the matching library item's progress/completion
   indicator. Opening content from the library uses the existing
   controller/Media3 path unchanged.
 
@@ -531,16 +545,25 @@ persistence-across-process-death runtime remains UNVERIFIED.**
 - **History**: newest-first list with progress/position/duration detail,
   text filter, remove entry and clear-history confirmation dialog; entries
   update from playback snapshots and support content:// URIs, local paths and
-  network URLs.
+  network URLs. Remove/clear updates both the Android store and core SQLite
+  playback history/resume rows.
 - **Saved playlists**: create, create-with-item, rename, delete, append,
   replace-with-queue (`replacePlaylistEntries`), remove item, reorder item
   (up/down), Play All, filter, M3U import via SAF `OpenDocument` and M3U export
-  via SAF `CreateDocument`; notices cover empty/duplicate/invalid names/M3U
-  failures. `M3uCodec` parses/formats BOM/CRLF `#EXTM3U`/`#EXTINF`, comments,
-  duplicate entries, absolute/URI/relative paths (repository `baseDir` support)
-  and round-trips durations/titles. Because a SAF-picked M3U has no exposed
-  filesystem base directory, relative entries remain relative on SAF import
-  (documented limitation; absolute paths, content:// and http(s) URIs work).
+  via SAF `CreateDocument`; destructive replace and delete actions are guarded
+  by `AlertDialog` confirmations (`PlaylistOverwriteTitle`/`PlaylistOverwriteHint`
+  + Save/Cancel and Remove/Clear/Cancel) and notices cover empty/duplicate/
+  invalid names/M3U failures. `M3uCodec` parses/formats CRLF `#EXTM3U`/`#EXTINF`,
+  comments, duplicate entries, absolute/URI/relative paths (repository
+  `baseDir` support) and round-trips durations/titles; raw-byte import decodes
+  UTF-8 BOM, UTF-16 LE/BE BOM, strict UTF-8 and GB18030/GBK fallback matching
+  core `decode_lyrics_bytes`. Because a SAF-picked M3U has no exposed
+  filesystem base directory, relative entries remain relative on SAF import,
+  and CUE range tags (`#EXTVLCOPT:start-time/stop-time`) are not represented in
+  the Keel P2 `PlaylistEntry` model; both limitations are documented and do not
+  change the `playlists` capability claim for saved-playlist CRUD/search/resume
+  and M3U titles/URIs/durations (absolute paths, content:// and http(s) URIs
+  work).
 - **Favorites**: toggle add/remove from library items (and sync the library
   row's favorite flag), filter list, Play All (opens the filtered entries),
   remove favorite and empty/no-match states.
@@ -568,9 +591,11 @@ persistence-across-process-death runtime remains UNVERIFIED.**
 - MediaStore collection scanning, storage permissions, smart/custom playlists,
   library tags/watched filters, audio/artist/album grouping, background folder
   watcher/incremental fingerprint rescan, thumbnails/poster art,
-  M3U write-back/relative-path resolution from SAF base dirs, and a separate
-  background metadata worker are not implemented in W-A2; unsupported sources
-  are explained and capability flags only claim the delivered P2 groups.
+  M3U write-back/relative-path resolution from SAF base dirs, M3U CUE range
+  tags (`#EXTVLCOPT:start-time/stop-time` not present in Keel `PlaylistEntry`),
+  and a separate background metadata worker are not implemented in W-A2;
+  unsupported sources are explained and capability flags only claim the
+  delivered P2 groups.
 - Background audio/mini player, full media-session queue/notification/PiP
   integration, full locale coverage for P1 `strings.xml`, subtitle sidecar
   discovery over SAF single-document media and P3 features remain staged
@@ -666,8 +691,9 @@ items are described in §4.1 and §4.2):
   explains the limitation), SAF single-document folder scanning, smart/custom
   playlists, library tags/watched state, audio artist/album grouping, background
   folder watcher/incremental fingerprints, poster/thumbnail extraction, separate
-  background metadata worker, and relative M3U resolution on SAF import (no
-  base-directory access).
+  background metadata worker, relative M3U resolution on SAF import (no
+  base-directory access), and M3U CUE range tags (`#EXTVLCOPT:start-time/
+  stop-time` absent from the Keel `PlaylistEntry` model).
 - **Picture-in-picture/mini-player, full media-session queue/notification
   integration, full P1 locale coverage and P3 non-exempt features** (audio DSP,
   video transforms/HDR, thumbnails, danmaku, profiles/chapters/bookmarks, sleep
@@ -740,7 +766,8 @@ Wire payloads (shared snake_case JSON shapes, `android:` prefixes in messages):
   `set_subtitle_track` (`track_id`), `resize_viewport` (clamped to 16384),
   `restore_saved_queue`, `sort_queue` (`sort_by`: `title_asc`/`title_desc`/
   `duration_asc`/`duration_desc`), `reverse_queue`, `deduplicate_queue`,
-  `set_hwdec`, `set_ab_loop`, `add_external_subtitle` (`path`).
+  `delete_history` (`uri`), `clear_history`, `set_hwdec`, `set_ab_loop`,
+  `add_external_subtitle` (`path`).
 - **Host ops:** `{seq, generation, op: "load"|"play"|"pause"|"stop"|"release"|
   "seek"|"set_volume"|"set_mute"|"set_speed"|"set_audio_track"|
   "set_subtitle_track"|"add_external_subtitle"|"update_subtitle_style", ...}`;
@@ -760,8 +787,9 @@ Wire payloads (shared snake_case JSON shapes, `android:` prefixes in messages):
   changes the declared parity feature list and supported degrade groups (§5).
 
 Host tests in `crates/lumina-backend-android/tests/` cover action/event JSON
-shapes (including W-A2 `sort_queue`/`reverse_queue`/`deduplicate_queue` and the
-content:// core-resume first-5s/last-10s bridge test), `BridgeEvent` mapping,
+shapes (including W-A2 `sort_queue`/`reverse_queue`/`deduplicate_queue`,
+`delete_history`/`clear_history`, the content:// core-resume first-5s/last-10s
+bridge test and reopening at 0 after delete/clear), `BridgeEvent` mapping,
 snapshot projection + shared capabilities, track-selection/external-subtitle/
 style ops, queue/viewport actions, T4/W0 capability metadata/sanitized UI
 snapshot shape, 35-flag parity projection, fixed exemptions and 18 degradation
@@ -958,34 +986,42 @@ and Helm's W2 scope addition:
 ### W-A2 P2 branch local verification (latest; device runtime UNVERIFIED)
 
 - [x] **Rust host tests:** `cargo test -p lumina-backend-android --locked` —
-  **36 tests passed** (2 parity unit + 22 backend contract + 6 bridge contract +
+  **37 tests passed** (2 parity unit + 22 backend contract + 7 bridge contract +
   6 wire contract; 0 failed), including new queue
-  `sort_queue`/`reverse_queue`/`deduplicate_queue` action parsing/execution,
+  `sort_queue`/`reverse_queue`/`deduplicate_queue` and history
+  `delete_history`/`clear_history` action parsing/execution,
   content:// core resume boundary coverage (5s start / 10s end margins) and
-  updated W0 35-flag parity projection (8 declared features, `media_library` and
-  `history_playlists_favorites_search` supported degrade groups, three fixed
-  exemptions and 18 decisions).
+  reopening-at-0 after delete/clear, and updated W0 35-flag parity projection
+  (8 declared features, `media_library` and `history_playlists_favorites_search`
+  supported degrade groups, three fixed exemptions and 18 decisions).
 - [x] **Rust check/lint/format:** `cargo check -p lumina-android-bridge --locked`,
   `cargo clippy -p lumina-backend-android -p lumina-android-bridge --all-targets
   --locked -- -D warnings` and `cargo fmt --all -- --check` passed on this host.
 - [x] **Gradle JVM + Robolectric tests/lint/assembleDebug:** from `android/`,
   `gradle test lint assembleDebug --no-daemon --console=plain` —
-  **BUILD SUCCESSFUL**; **26 debug classes / 100 tests** and **25 release
-  classes / 97 tests** passed with 0 failures (debug adds the two debug-only
-  Compose/Robolectric UI classes `PlayerShortcutRootRobolectricTest` and
-  `P2ScreensRobolectricTest` because `ui-test-manifest` is debug-only). Coverage
+  **BUILD SUCCESSFUL**; **31 debug classes / 107 tests** and **29 release
+  classes / 103 tests** passed with 0 failures (debug adds the debug-only
+  Compose/Robolectric UI classes `PlayerShortcutRootRobolectricTest`,
+  `P2ScreensRobolectricTest` and `P2PlaylistConfirmationRobolectricTest` because
+  `ui-test-manifest` is debug-only). Coverage
   includes Keel schema/JSON key alignment, model validation and resume/search
-  boundaries (`KeelP2ModelsTest`), source classification SAF/local/MediaStore/
-  network (`KeelP2ModelsTest`), local/SAF scanner recursion/hidden/depth/cycle/
+  boundaries plus UTF-8/UTF-16/GBK M3U decoding (`KeelP2ModelsTest`,
+  `M3uEncodingTest`), source classification SAF/local/MediaStore/
+  network, local/SAF scanner recursion/hidden/depth/cycle/
   failure handling (`LibraryScannerTest`), JSON repository persistence/rescan/
-  overlapping folders/history/playlists/favorites/search/persistence recovery
-  (`ContentRepositoryTest`), progress tracker throttling (`PlaybackProgressTrackerTest`),
-  Android context storage/scanner fallback (`AndroidLibrarySupportRobolectricTest`),
-  P2 reducers/selectors/navigation/catalog key coverage (`P2StateReducersTest`),
-  W-A2 capability projection/degrade parse (`CapabilityPayloadWA2Test`), queue
-  action/local-source codec (`BridgeCodecP2QueueTest`), and debug Compose
-  empty/resume/search screens (`P2ScreensRobolectricTest`). `lint` and unsigned
-  `assembleDebug` passed locally.
+  overlapping folders/history/playlists/favorites/search/corruption recovery and
+  atomic-replace failure injection/history-resume reset
+  (`ContentRepositoryTest`, `ContentRepositoryP2FixesTest`), progress tracker
+  throttling/loading-at-zero/snapshot conversion (`PlaybackProgressTrackerTest`,
+  `PlaybackProgressTrackerFixesTest`), Android context storage/scanner fallback
+  (`AndroidLibrarySupportRobolectricTest`), P2 reducers/selectors/navigation/
+  catalog key coverage (`P2StateReducersTest`), W-A2 capability projection/
+  degrade parse (`CapabilityPayloadWA2Test`), queue/local-source codec and
+  history action codec (`BridgeCodecP2QueueTest`, `BridgeCodecP2HistoryTest`),
+  and debug Compose empty/resume/search screens plus playlist replace/delete
+  confirmations (`P2ScreensRobolectricTest`,
+  `P2PlaylistConfirmationRobolectricTest`). `lint` and unsigned `assembleDebug`
+  passed locally.
 - [x] **Robolectric scope note:** tests ran on the JVM with Android framework
   shadows/real compiled resources; this is not an emulator/device run.
 - [ ] **CI on the W-A2 PR:** required `Android crates check`, `Android Gradle

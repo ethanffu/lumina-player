@@ -22,6 +22,7 @@ class PlaybackProgressTracker(
         val durationMs: Long,
         val status: String,
         val lastSavedPositionMs: Long,
+        val hasSaved: Boolean,
     ) {
         fun toUpdate(): PlaybackProgressUpdate = PlaybackProgressUpdate(
             uri = uri,
@@ -50,7 +51,7 @@ class PlaybackProgressTracker(
         val updates = ArrayList<PlaybackProgressUpdate>()
         val normalizedUri = uri?.trim().orEmpty()
         if (normalizedUri.isEmpty()) {
-            current?.let { updates.add(it.toUpdate()) }
+            current?.takeIf { it.hasSaved }?.let { updates.add(it.toUpdate()) }
             current = null
             return updates
         }
@@ -59,7 +60,7 @@ class PlaybackProgressTracker(
         val normalizedStatus = status.trim().lowercase()
         val previous = current
         if (previous != null && previous.uri != normalizedUri) {
-            updates.add(previous.toUpdate())
+            if (previous.hasSaved) updates.add(previous.toUpdate())
             current = null
         }
         val tracked = current
@@ -72,9 +73,10 @@ class PlaybackProgressTracker(
                 durationMs = safeDuration,
                 status = normalizedStatus,
                 lastSavedPositionMs = -1L,
+                hasSaved = false,
             )
             if (shouldRecord(normalizedStatus, safePosition)) {
-                current = fresh.copy(lastSavedPositionMs = safePosition)
+                current = fresh.copy(lastSavedPositionMs = safePosition, hasSaved = true)
                 updates.add(fresh.toUpdate())
             } else {
                 current = fresh
@@ -92,15 +94,39 @@ class PlaybackProgressTracker(
         val statusChanged = tracked.status != normalizedStatus
         val flushStatus = statusChanged &&
             (normalizedStatus == "playing" || normalizedStatus == "paused" || normalizedStatus == "stopped")
-        val intervalElapsed = tracked.lastSavedPositionMs < 0L ||
+        val intervalElapsed = tracked.hasSaved &&
             abs(safePosition - tracked.lastSavedPositionMs) >= saveIntervalMs
         if (flushStatus || intervalElapsed) {
-            current = updated.copy(lastSavedPositionMs = safePosition)
+            current = updated.copy(lastSavedPositionMs = safePosition, hasSaved = true)
             updates.add(updated.toUpdate())
         } else {
             current = updated
         }
         return updates
+    }
+
+    /**
+     * Pure conversion from bridge snapshot fields to tracker observations.
+     * Keeps sanitization/kind/title fallback and throttling testable on the JVM
+     * without Android or the ViewModel.
+     */
+    fun observeSnapshot(
+        key: String?,
+        title: String,
+        fallbackDisplayName: String,
+        existingKind: LibraryMediaKind?,
+        positionSeconds: Double,
+        durationSeconds: Double,
+        status: String,
+    ): List<PlaybackProgressUpdate> {
+        val effectiveTitle = title.trim().ifBlank { fallbackDisplayName.trim() }
+        val kind = MediaFileClassifier.classifyFileName(effectiveTitle)
+            ?: MediaFileClassifier.classifyFileName(key.orEmpty())
+            ?: existingKind
+            ?: LibraryMediaKind.OTHER
+        val positionMs = ((positionSeconds.takeIf { it.isFinite() && it > 0.0 } ?: 0.0) * 1000.0).toLong()
+        val durationMs = ((durationSeconds.takeIf { it.isFinite() && it > 0.0 } ?: 0.0) * 1000.0).toLong()
+        return observe(key, effectiveTitle, kind, positionMs, durationMs, status)
     }
 
     private fun shouldRecord(status: String, positionMs: Long): Boolean =

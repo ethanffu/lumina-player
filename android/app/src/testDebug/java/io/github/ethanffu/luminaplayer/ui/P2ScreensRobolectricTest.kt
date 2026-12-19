@@ -95,3 +95,63 @@ class P2ScreensRobolectricTest {
         composeRule.onNodeWithText("没有匹配结果").assertExists()
     }
 }
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class P2PlaylistConfirmationRobolectricTest {
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    @Test
+    fun playlistReplaceAndDeleteWaitForConfirmation() {
+        var replaced: String? = null
+        var deleted: String? = null
+        val playlist = io.github.ethanffu.luminaplayer.content.Playlist(
+            id = "playlist-1",
+            name = "Road List",
+            entries = emptyList(),
+            createdUnixMs = 1,
+            updatedUnixMs = 2,
+        )
+        val state = PlayerUiState(
+            content = P2ContentState(playlists = listOf(playlist)),
+            locale = LuminaLocale.EN,
+        )
+        composeRule.setContent {
+            LuminaPlayerTheme(ThemeMode.DARK, AccentPalette.SKY, LuminaLocale.EN) {
+                P2PlaylistsScreen(
+                    uiState = state,
+                    actions = P2Actions(
+                        onReplacePlaylistWithQueue = { replaced = it },
+                        onDeletePlaylist = { deleted = it },
+                    ),
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Replace Playlist").assertHasClickAction()
+        composeRule.onNodeWithText("Replace Playlist").performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        composeRule.runOnIdle {
+            org.junit.Assert.assertNull(replaced)
+        }
+        composeRule.onNodeWithText("A playlist with this name already exists. Saving will replace its items.").assertExists()
+        composeRule.onNodeWithText("Save Playlist").performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        composeRule.runOnIdle {
+            org.junit.Assert.assertEquals("playlist-1", replaced)
+        }
+
+        composeRule.onNodeWithText("Remove").assertHasClickAction()
+        composeRule.onNodeWithText("Remove").performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        composeRule.runOnIdle {
+            org.junit.Assert.assertNull(deleted)
+        }
+        composeRule.onNodeWithText("Clear").performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        composeRule.runOnIdle {
+            org.junit.Assert.assertEquals("playlist-1", deleted)
+        }
+    }
+}

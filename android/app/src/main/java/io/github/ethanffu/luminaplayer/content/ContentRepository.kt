@@ -2,6 +2,9 @@ package io.github.ethanffu.luminaplayer.content
 
 import android.content.Context
 import java.io.File
+import java.io.FileOutputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -171,11 +174,12 @@ data class PlaybackProgressUpdate(
  * JSON-backed app-storage repository for Android P2 content.
  *
  * History, saved playlists, favorites and the scanned media library are
- * persisted atomically in a single app-private JSON document (`lumina/p2_content.json`
- * under `filesDir`). Writes are synchronous and small; ViewModel callers invoke
- * mutations from a background coroutine when scanning/probing and keep UI state
- * synchronized through [state]. Corrupt/unreadable storage degrades to an empty
- * state instead of crashing the shell.
+ * persisted in a single app-private JSON document (`lumina/p2_content.json`
+ * under `filesDir`) via a fsynced temp file + atomic replace where supported.
+ * Writes are serialized under a lock; ViewModel callers invoke mutations on
+ * `Dispatchers.IO`/a single background writer and keep UI state synchronized
+ * through [state]. Corrupt/unreadable storage degrades to an empty state instead
+ * of crashing the shell.
  */
 class P2ContentRepository(
     private val storageFile: File,
@@ -191,6 +195,9 @@ class P2ContentRepository(
     @Volatile
     var persistenceError: String? = null
         private set
+
+    /** Replace hook (temp file, target file); tests may inject failures. */
+    internal var fileReplacer: (File, File) -> Unit = ::replaceFileAtomically
 
     private fun now(): Long = System.currentTimeMillis()
 
@@ -417,15 +424,37 @@ class P2ContentRepository(
     fun removeHistory(uriOrId: String): Boolean {
         synchronized(lock) {
             val state = _state.value
-            val filtered = state.history.filterNot { it.uri == uriOrId || it.id == uriOrId }
-            if (filtered.size == state.history.size) return false
-            updateState { it.copy(history = filtered) }
+            val removedEntries = state.history.filter {
+                it.uri == uriOrId || it.id == uriOrId
+            }
+            if (removedEntries.isEmpty()) return false
+            val removedUris = removedEntries.map { it.uri }.toSet()
+            val history = state.history.filterNot { it.uri == uriOrId || it.id == uriOrId }
+            // Mirror the removed core SQLite resume/history row: the Android
+            // library item must not keep showing/restoring stale progress.
+            val library = state.library.map { item ->
+                if (item.uri in removedUris) {
+                    item.copy(positionMs = 0L, lastPlayedUnixMs = 0L)
+                } else {
+                    item
+                }
+            }
+            updateState { it.copy(history = history, library = library) }
             return true
         }
     }
 
     fun clearHistory(): P2ContentState = synchronized(lock) {
-        updateState { it.copy(history = emptyList()) }
+        updateState { state ->
+            val library = state.library.map { item ->
+                if (item.positionMs != 0L || item.lastPlayedUnixMs != 0L) {
+                    item.copy(positionMs = 0L, lastPlayedUnixMs = 0L)
+                } else {
+                    item
+                }
+            }
+            state.copy(history = emptyList(), library = library)
+        }
     }
 
     fun recentInProgress(limit: Int = 4): List<HistoryEntry> {
@@ -890,15 +919,23 @@ class P2ContentRepository(
             state.favorites.forEach { favorites.put(KeelP2Json.favoriteToJson(it)) }
             root.put("favorites", favorites)
 
-            storageFile.parentFile?.mkdirs()
-            val temp = File(storageFile.parentFile, "${storageFile.name}.tmp")
-            temp.writeText(root.toString(), Charsets.UTF_8)
-            if (storageFile.exists()) storageFile.delete()
-            if (!temp.renameTo(storageFile)) {
-                temp.copyTo(storageFile, overwrite = true)
-                temp.delete()
+            val parent = storageFile.parentFile ?: File(".")
+            parent.mkdirs()
+            val temp = File(parent, "${storageFile.name}.tmp")
+            try {
+                writeFileWithSync(temp, root.toString().toByteArray(Charsets.UTF_8))
+                // Replace the existing target without deleting it first; the
+                // previous document stays readable if creation/move fails.
+                fileReplacer(temp, storageFile)
+                persistenceError = null
+            } catch (error: Throwable) {
+                try {
+                    if (temp.exists()) temp.delete()
+                } catch (_: Throwable) {
+                    // Best-effort temp cleanup; keep the original error below.
+                }
+                throw error
             }
-            persistenceError = null
         } catch (error: Throwable) {
             persistenceError = "failed to persist P2 content store: ${error.message ?: error.javaClass.simpleName}"
         }
@@ -910,6 +947,31 @@ class P2ContentRepository(
             val segment = withoutQuery.substringAfterLast('/').substringAfterLast(':')
             return segment.ifBlank { uri }
         }
+    }
+}
+
+private fun writeFileWithSync(file: File, bytes: ByteArray) {
+    FileOutputStream(file).use { output ->
+        output.write(bytes)
+        output.flush()
+        output.fd.sync()
+    }
+}
+
+private fun replaceFileAtomically(temp: File, target: File) {
+    val tempPath = temp.toPath()
+    val targetPath = target.toPath()
+    try {
+        Files.move(
+            tempPath,
+            targetPath,
+            StandardCopyOption.ATOMIC_MOVE,
+            StandardCopyOption.REPLACE_EXISTING,
+        )
+    } catch (_: Exception) {
+        // Filesystem may not support ATOMIC_MOVE; a replace-existing move still
+        // avoids deleting the previous document before the replacement exists.
+        Files.move(tempPath, targetPath, StandardCopyOption.REPLACE_EXISTING)
     }
 }
 

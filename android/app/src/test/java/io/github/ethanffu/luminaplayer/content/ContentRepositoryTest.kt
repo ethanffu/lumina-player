@@ -445,3 +445,116 @@ class ContentRepositoryTest {
         assertNull(recovered.persistenceError)
     }
 }
+
+class ContentRepositoryP2FixesTest {
+    @get:Rule
+    val temporaryFolder = TemporaryFolder()
+
+    private fun scanned(uri: String, title: String) = ScannedMedia(
+        uri = uri,
+        title = title,
+        kind = LibraryMediaKind.MOVIE,
+        sizeBytes = 10,
+        modifiedUnixMs = 1,
+        durationMs = 120_000,
+    )
+
+    @Test
+    fun removingOrClearingHistoryResetsAndroidLibraryResumeState() {
+        val repo = P2ContentRepository(File(temporaryFolder.root, "history/library.json"))
+        val folder = repo.addFolder("/lib", "Lib", LibrarySourceKind.LOCAL_PATH, nowMs = 1)!!
+        repo.applyScan(
+            folder.id,
+            listOf(scanned("/lib/a.mp4", "A"), scanned("/lib/b.mp4", "B")),
+            nowMs = 2,
+        )
+        repo.toggleFavorite("/lib/a.mp4", "A", nowMs = 3)
+        repo.recordPlayback(
+            PlaybackProgressUpdate("/lib/a.mp4", "A", LibraryMediaKind.MOVIE, 30_000, 120_000, "paused"),
+            nowMs = 100,
+        )
+        repo.recordPlayback(
+            PlaybackProgressUpdate("/lib/b.mp4", "B", LibraryMediaKind.MOVIE, 40_000, 120_000, "paused"),
+            nowMs = 200,
+        )
+        val entryA = repo.state.value.history.first { it.uri == "/lib/a.mp4" }
+        val entryB = repo.state.value.history.first { it.uri == "/lib/b.mp4" }
+
+        // Removing by history id resolves the URI and resets matching progress.
+        assertTrue(repo.removeHistory(entryA.id))
+        val afterRemove = repo.state.value
+        assertEquals(listOf("/lib/b.mp4"), afterRemove.history.map { it.uri })
+        val itemA = afterRemove.library.first { it.uri == "/lib/a.mp4" }
+        assertEquals(0L, itemA.positionMs)
+        assertEquals(0L, itemA.lastPlayedUnixMs)
+        assertFalse(itemA.isResumable())
+        assertTrue(itemA.favorite)
+        val itemB = afterRemove.library.first { it.uri == "/lib/b.mp4" }
+        assertEquals(40_000L, itemB.positionMs)
+        assertTrue(itemB.isResumable())
+
+        repo.clearHistory()
+        val afterClear = repo.state.value
+        assertTrue(afterClear.history.isEmpty())
+        assertTrue(afterClear.library.all { it.positionMs == 0L && it.lastPlayedUnixMs == 0L })
+        assertTrue(afterClear.library.none { it.isResumable() })
+        assertFalse(repo.removeHistory(entryB.id))
+
+        val reloaded = P2ContentRepository(File(temporaryFolder.root, "history/library.json"))
+        assertTrue(reloaded.state.value.history.isEmpty())
+        assertTrue(reloaded.state.value.library.all { it.positionMs == 0L })
+    }
+
+    @Test
+    fun persistenceKeepsPreviousDocumentUntilAtomicReplaceSucceeds() {
+        val file = File(temporaryFolder.root, "atomic/p2_content.json")
+        val repo = P2ContentRepository(file)
+        repo.addFolder("/first", "First", LibrarySourceKind.LOCAL_PATH, nowMs = 1)
+        assertTrue(file.isFile)
+        val firstDocument = file.readText(Charsets.UTF_8)
+        assertTrue(firstDocument.contains("/first"))
+
+        // Normal replacement writes temp then replaces while the old target exists.
+        val defaultReplacer = repo.fileReplacer
+        var sawExistingTarget = false
+        repo.fileReplacer = { temp, target ->
+            sawExistingTarget = target.isFile
+            assertTrue(temp.isFile)
+            defaultReplacer(temp, target)
+        }
+        repo.addFolder("/second", "Second", LibrarySourceKind.LOCAL_PATH, nowMs = 2)
+        assertTrue(sawExistingTarget)
+        assertNull(repo.persistenceError)
+        assertFalse(File(file.parentFile, "${file.name}.tmp").exists())
+        val afterSecond = file.readText(Charsets.UTF_8)
+        assertTrue(afterSecond.contains("/second"))
+        assertFalse(File(file.parentFile, "${file.name}.tmp").exists())
+        assertEquals(
+            listOf("/first", "/second"),
+            P2ContentRepository(file).state.value.folders.map { it.uri },
+        )
+
+        // Injected replacement failure leaves the previous document readable.
+        repo.fileReplacer = { _, _ -> throw java.io.IOException("injected replace failure") }
+        repo.addFolder("/third", "Third", LibrarySourceKind.LOCAL_PATH, nowMs = 3)
+        assertTrue(repo.persistenceError?.contains("injected replace failure") == true)
+        assertEquals(afterSecond, file.readText(Charsets.UTF_8))
+        assertFalse(File(file.parentFile, "${file.name}.tmp").exists())
+        val reloadedAfterFailure = P2ContentRepository(file)
+        assertEquals(
+            listOf("/first", "/second"),
+            reloadedAfterFailure.state.value.folders.map { it.uri },
+        )
+        assertNull(reloadedAfterFailure.persistenceError)
+
+        // Subsequent successful replacement persists the new state normally.
+        repo.fileReplacer = defaultReplacer
+        repo.addFolder("/fourth", "Fourth", LibrarySourceKind.LOCAL_PATH, nowMs = 4)
+        assertNull(repo.persistenceError)
+        assertEquals(
+            listOf("/first", "/second", "/third", "/fourth"),
+            P2ContentRepository(file).state.value.folders.map { it.uri },
+        )
+        assertFalse(File(file.parentFile, "${file.name}.tmp").exists())
+    }
+}

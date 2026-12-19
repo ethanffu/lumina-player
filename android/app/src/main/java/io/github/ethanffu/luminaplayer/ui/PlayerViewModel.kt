@@ -27,6 +27,7 @@ import io.github.ethanffu.luminaplayer.content.P2ContentRepository
 import io.github.ethanffu.luminaplayer.content.P2ContentResult
 import io.github.ethanffu.luminaplayer.content.P2ContentState
 import io.github.ethanffu.luminaplayer.content.PlaybackProgressTracker
+import io.github.ethanffu.luminaplayer.content.PlaybackProgressUpdate
 import io.github.ethanffu.luminaplayer.content.Playlist
 import io.github.ethanffu.luminaplayer.content.PlaylistEntry
 import io.github.ethanffu.luminaplayer.content.ScanUnsupportedReason
@@ -49,7 +50,9 @@ import io.github.ethanffu.luminaplayer.subtitle.SubtitleStylePreset
 import io.github.ethanffu.luminaplayer.theme.AccentPalette
 import io.github.ethanffu.luminaplayer.theme.ThemeMode
 import java.util.Locale
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -102,7 +105,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private val manager = BridgeManager.getInstance(application)
     private val preferences = PlayerPreferences(application)
     private val subtitleRepository = AndroidSubtitleRepository(application)
-    private val contentRepository = P2ContentRepository(application)
+    private val repositoryReady = CompletableDeferred<P2ContentRepository>()
+    private val progressUpdates =
+        Channel<List<Pair<PlaybackProgressUpdate, Long>>>(Channel.UNLIMITED)
     private val libraryScanner = AndroidLibraryScanner(application)
     private val progressTracker = PlaybackProgressTracker()
 
@@ -118,7 +123,6 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             languagePreference = initialLanguage,
             locale = resolveLuminaLocale(initialLanguage, Locale.getDefault().toLanguageTag()),
             subtitleStyle = preferences.subtitleStyle(),
-            content = contentRepository.state.value,
             libraryViewMode = preferences.libraryViewMode(),
         )
     )
@@ -131,8 +135,21 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     init {
         viewModelScope.launch {
-            contentRepository.state.collect { content ->
+            val repo = withContext(Dispatchers.IO) { P2ContentRepository(application) }
+            repositoryReady.complete(repo)
+            _uiState.update { P2StateReducers.onContentChanged(it, repo.state.value) }
+            repo.state.collect { content ->
                 _uiState.update { P2StateReducers.onContentChanged(it, content) }
+            }
+        }
+        // Single background writer preserves playback-progress order and keeps
+        // repository JSON writes/lock waits off the main thread.
+        viewModelScope.launch(Dispatchers.IO) {
+            val repo = repositoryReady.await()
+            for (batch in progressUpdates) {
+                for ((update, timestamp) in batch) {
+                    repo.recordPlayback(update, timestamp)
+                }
             }
         }
         manager.media3Host.onSubtitleStyleApplied = { style ->
@@ -184,39 +201,45 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private suspend fun <T> withRepository(block: (P2ContentRepository) -> T): T =
+        withContext(Dispatchers.IO) {
+            block(repositoryReady.await())
+        }
+
     private fun recordPlaybackSnapshot(snapshot: BridgeSnapshot) {
         val source = snapshot.source
         val key = source?.playbackKey()
         val status = snapshot.status
-        if (key == null) {
+        val updates = if (key == null) {
             if (status == "idle" || status == "stopped") {
-                val base = System.currentTimeMillis()
-                progressTracker.observe(
-                    uri = null,
+                progressTracker.observeSnapshot(
+                    key = null,
                     title = "",
-                    kind = LibraryMediaKind.OTHER,
-                    positionMs = 0L,
-                    durationMs = 0L,
+                    fallbackDisplayName = "",
+                    existingKind = null,
+                    positionSeconds = 0.0,
+                    durationSeconds = 0.0,
                     status = status,
-                ).forEachIndexed { index, update ->
-                    contentRepository.recordPlayback(update, base + index)
-                }
+                )
+            } else {
+                emptyList()
             }
-            return
+        } else {
+            progressTracker.observeSnapshot(
+                key = key,
+                title = snapshot.title,
+                fallbackDisplayName = source?.displayName().orEmpty(),
+                existingKind = _uiState.value.content.libraryItemByUri(key)?.kind,
+                positionSeconds = snapshot.position,
+                durationSeconds = snapshot.duration,
+                status = status,
+            )
         }
-        val title = snapshot.title.trim().ifBlank { source?.displayName().orEmpty() }
-        val existingKind = contentRepository.state.value.libraryItemByUri(key)?.kind
-        val kind = MediaFileClassifier.classifyFileName(title)
-            ?: MediaFileClassifier.classifyFileName(key)
-            ?: existingKind
-            ?: LibraryMediaKind.OTHER
-        val positionMs = ((snapshot.position.takeIf { it.isFinite() && it > 0.0 } ?: 0.0) * 1000.0).toLong()
-        val durationMs = ((snapshot.duration.takeIf { it.isFinite() && it > 0.0 } ?: 0.0) * 1000.0).toLong()
-        val updates = progressTracker.observe(key, title, kind, positionMs, durationMs, status)
+        if (updates.isEmpty()) return
         val base = System.currentTimeMillis()
-        updates.forEachIndexed { index, update ->
-            contentRepository.recordPlayback(update, base + index)
-        }
+        progressUpdates.trySend(
+            updates.mapIndexed { index, update -> update to (base + index) }
+        )
     }
 
     private fun applyStoredPreferences() {
@@ -639,9 +662,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         name: String,
     ) {
         viewModelScope.launch {
-            val folder = withContext(Dispatchers.IO) {
-                contentRepository.addFolder(uri, name, kind)
-            }
+            val folder = withRepository { it.addFolder(uri, name, kind) }
             if (folder == null) {
                 showNotice("FolderScanFailed", uri)
                 return@launch
@@ -651,40 +672,44 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private suspend fun scanFolderNow(folder: LibraryFolderRecord) {
-        contentRepository.markScanRunning()
+        withRepository { it.markScanRunning() }
         val result = withContext(Dispatchers.IO) {
             libraryScanner.scan(folder.uri, folder.sourceKind)
         }
         when (result) {
             is LibraryScanResult.Success -> {
-                val progress = withContext(Dispatchers.IO) {
-                    contentRepository.applyScan(folder.id, result.items, result.skippedFiles)
+                val progress = withRepository {
+                    it.applyScan(folder.id, result.items, result.skippedFiles)
                 }
                 showNotice("FolderScanFinished", progress.importedEntries.toString())
             }
             is LibraryScanResult.Failure -> {
-                withContext(Dispatchers.IO) { contentRepository.markScanFailed(result.message) }
+                withRepository { it.markScanFailed(result.message) }
                 showNotice("FolderScanFailed", result.message)
             }
         }
     }
 
     fun rescanFolder(folderId: String) {
-        val folder = contentRepository.state.value.folders.firstOrNull { it.id == folderId }
-        if (folder == null) {
-            showNotice("FolderScanFailed", folderId)
-            return
+        viewModelScope.launch {
+            val folder = withRepository {
+                it.state.value.folders.firstOrNull { folder -> folder.id == folderId }
+            }
+            if (folder == null) {
+                showNotice("FolderScanFailed", folderId)
+                return@launch
+            }
+            scanFolderNow(folder)
         }
-        viewModelScope.launch { scanFolderNow(folder) }
     }
 
     fun rescanAllFolders() {
-        val folders = contentRepository.state.value.folders
-        if (folders.isEmpty()) {
-            showNotice("LibraryNoFolders")
-            return
-        }
         viewModelScope.launch {
+            val folders = withRepository { it.state.value.folders }
+            if (folders.isEmpty()) {
+                showNotice("LibraryNoFolders")
+                return@launch
+            }
             for (folder in folders) {
                 scanFolderNow(folder)
             }
@@ -693,14 +718,14 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun removeLibraryFolder(folderId: String) {
         viewModelScope.launch {
-            val removed = withContext(Dispatchers.IO) { contentRepository.removeFolder(folderId) }
+            val removed = withRepository { it.removeFolder(folderId) }
             if (removed) showNotice("OsdLibraryFolderRemoved") else showNotice("FolderScanFailed", folderId)
         }
     }
 
     fun removeLibraryItem(idOrUri: String) {
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { contentRepository.removeLibraryItem(idOrUri) }
+            withRepository { it.removeLibraryItem(idOrUri) }
         }
     }
 
@@ -730,21 +755,21 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun playPlaylist(playlistId: String) {
-        val playlist = contentRepository.state.value.playlistById(playlistId)
-        if (playlist == null) {
-            showNotice("OsdPlaylistNotFound")
-            return
+        viewModelScope.launch {
+            val playlist = withRepository { it.state.value.playlistById(playlistId) }
+            if (playlist == null) {
+                showNotice("OsdPlaylistNotFound")
+                return@launch
+            }
+            playAllUris(playlist.entries.map { entry -> entry.uri })
         }
-        playAllUris(playlist.entries.map { it.uri })
     }
 
     fun toggleFavorite(uri: String, title: String) {
         val trimmed = uri.trim()
         if (trimmed.isEmpty()) return
         viewModelScope.launch {
-            val added = withContext(Dispatchers.IO) {
-                contentRepository.toggleFavorite(trimmed, title)
-            }
+            val added = withRepository { it.toggleFavorite(trimmed, title) }
             when (added) {
                 true -> showNotice("OsdFavoriteAdded")
                 false -> showNotice("OsdFavoriteRemoved")
@@ -763,54 +788,64 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun removeFavorite(uri: String) {
         viewModelScope.launch {
-            val removed = withContext(Dispatchers.IO) { contentRepository.removeFavorite(uri) }
+            val removed = withRepository { it.removeFavorite(uri) }
             if (removed) showNotice("OsdFavoriteRemoved")
         }
     }
 
     fun removeHistoryEntry(uriOrId: String) {
         viewModelScope.launch {
-            val removed = withContext(Dispatchers.IO) { contentRepository.removeHistory(uriOrId) }
+            val entry = _uiState.value.content.history.firstOrNull {
+                it.id == uriOrId || it.uri == uriOrId
+            } ?: withRepository { repo ->
+                repo.state.value.history.firstOrNull { it.id == uriOrId || it.uri == uriOrId }
+            }
+            val removed = withRepository { it.removeHistory(uriOrId) }
+            val coreUri = entry?.uri ?: uriOrId.takeIf {
+                it.isNotBlank() && !it.startsWith("history:")
+            }
+            if (!coreUri.isNullOrBlank()) {
+                manager.dispatch(BridgeCodec.deleteHistory(coreUri))
+            }
             if (removed) showNotice("P2RemoveFromHistory")
         }
     }
 
     fun clearHistory() {
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { contentRepository.clearHistory() }
+            withRepository { it.clearHistory() }
+            manager.dispatch(BridgeCodec.clearHistory())
             showNotice("P2ClearHistory")
         }
     }
 
     fun createPlaylist(name: String) {
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) { contentRepository.createPlaylist(name) }
+            val result = withRepository { it.createPlaylist(name) }
             handlePlaylistResult(result, "OsdPlaylistCreated", name, "OsdPlaylistCreateFailed", name)
         }
     }
 
     fun renamePlaylist(playlistId: String, newName: String) {
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                contentRepository.renamePlaylist(playlistId, newName)
-            }
+            val result = withRepository { it.renamePlaylist(playlistId, newName) }
             handlePlaylistResult(result, "OsdPlaylistRenamed", newName, "OsdPlaylistRenameFailed", newName)
         }
     }
 
     fun deletePlaylist(playlistId: String) {
         viewModelScope.launch {
-            val removed = withContext(Dispatchers.IO) { contentRepository.deletePlaylist(playlistId) }
+            val removed = withRepository { it.deletePlaylist(playlistId) }
             if (removed) showNotice("OsdPlaylistDeleted") else showNotice("OsdPlaylistNotFound")
         }
     }
 
     fun createPlaylistWithUri(name: String, uri: String) {
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                when (val created = contentRepository.createPlaylist(name)) {
+            val result = withRepository { repo ->
+                when (val created = repo.createPlaylist(name)) {
                     is P2ContentResult.Success -> {
-                        when (val added = contentRepository.addUriToPlaylist(created.value.id, uri)) {
+                        when (val added = repo.addUriToPlaylist(created.value.id, uri)) {
                             is P2ContentResult.Success -> added
                             is P2ContentResult.Failure -> added
                         }
@@ -824,27 +859,21 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun addToPlaylist(playlistId: String, uri: String) {
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                contentRepository.addUriToPlaylist(playlistId, uri)
-            }
+            val result = withRepository { it.addUriToPlaylist(playlistId, uri) }
             handlePlaylistResult(result, "OsdPlaylistItemAdded", null, "OsdPlaylistItemNotFound", null)
         }
     }
 
     fun removeFromPlaylist(playlistId: String, index: Int) {
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                contentRepository.removePlaylistEntry(playlistId, index)
-            }
+            val result = withRepository { it.removePlaylistEntry(playlistId, index) }
             handlePlaylistResult(result, "OsdPlaylistItemRemoved", null, "OsdPlaylistItemNotFound", null)
         }
     }
 
     fun movePlaylistEntry(playlistId: String, from: Int, to: Int) {
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                contentRepository.movePlaylistEntry(playlistId, from, to)
-            }
+            val result = withRepository { it.movePlaylistEntry(playlistId, from, to) }
             if (result is P2ContentResult.Failure) {
                 handlePlaylistResult(result, "OsdPlaylistItemAdded", null, "OsdPlaylistItemNotFound", null)
             }
@@ -858,12 +887,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                when (val created = contentRepository.createPlaylist(name)) {
+            val result = withRepository { repo ->
+                when (val created = repo.createPlaylist(name)) {
                     is P2ContentResult.Success -> {
                         var current = created.value
                         for (entry in entries) {
-                            val added = contentRepository.addPlaylistEntry(current.id, entry)
+                            val added = repo.addPlaylistEntry(current.id, entry)
                             if (added is P2ContentResult.Success) current = added.value
                         }
                         P2ContentResult.Success(current)
@@ -882,9 +911,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                contentRepository.replacePlaylistEntries(playlistId, entries)
-            }
+            val result = withRepository { it.replacePlaylistEntries(playlistId, entries) }
             handlePlaylistResult(result, "OsdPlaylistSaved", null, "OsdPlaylistUpdateFailed", playlistId)
         }
     }
@@ -916,10 +943,11 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val text = withContext(Dispatchers.IO) {
                 runCatching {
-                    getApplication<Application>().contentResolver.openInputStream(uri)
-                        ?.bufferedReader(Charsets.UTF_8)
-                        ?.use { it.readText() }
-                        ?: ""
+                    val bytes = getApplication<Application>().contentResolver
+                        .openInputStream(uri)
+                        ?.use { it.readBytes() }
+                        ?: ByteArray(0)
+                    if (bytes.isEmpty()) "" else M3uCodec.decodeBytes(bytes)
                 }.getOrDefault("")
             }
             if (text.isBlank()) {
@@ -930,8 +958,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             val playlistName = MediaFileClassifier.titleFromName(
                 displayName ?: "Imported playlist"
             )
-            val result = withContext(Dispatchers.IO) {
-                contentRepository.importM3u(playlistName, text, baseDir = null)
+            val result = withRepository {
+                it.importM3u(playlistName, text, baseDir = null)
             }
             when (result) {
                 is P2ContentResult.Success ->
@@ -950,9 +978,13 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun onM3uExportUriPicked(playlistId: String, uri: Uri) {
         viewModelScope.launch {
+            val content = withRepository { it.exportM3u(playlistId) }
+            if (content == null) {
+                showPlatformNotice(PlatformStringKey.M3U_EXPORT_FAILED)
+                return@launch
+            }
             val exported = withContext(Dispatchers.IO) {
                 runCatching {
-                    val content = contentRepository.exportM3u(playlistId) ?: return@runCatching false
                     val stream = getApplication<Application>().contentResolver
                         .openOutputStream(uri) ?: return@runCatching false
                     stream.use { output -> output.write(content.toByteArray(Charsets.UTF_8)) }
