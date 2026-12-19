@@ -272,6 +272,14 @@ public enum LibrarySortOption: String, CaseIterable, Codable, Sendable {
         case .recentlyAdded: return ""
         }
     }
+
+    /// Localized sort label combining the field and direction (for example
+    /// "Name · Ascending") so ascending/descending menu rows are distinct.
+    public func localizedLabel(locale: AppLocale) -> String {
+        let base = L10n.string(labelKey, locale: locale)
+        guard !sortDirectionKey.isEmpty else { return base }
+        return "\(base) · \(L10n.string(sortDirectionKey, locale: locale))"
+    }
 }
 
 public enum LibraryWatchedFilter: String, CaseIterable, Codable, Sendable {
@@ -528,6 +536,46 @@ public struct FavoriteEntry: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+/// Unfiltered favorites membership retained independently from the Favorites
+/// screen search filter so library hearts and toggle labels stay truthful.
+public struct FavoriteMembership: Equatable, Sendable {
+    public private(set) var uris: Set<String>
+
+    public init(uris: Set<String> = []) {
+        self.uris = uris
+    }
+
+    public mutating func replace(entries: [FavoriteEntry]) {
+        uris = Set(entries.map(\.uri))
+    }
+
+    public mutating func set(_ uri: String, favorite: Bool) {
+        if favorite {
+            uris.insert(uri)
+        } else {
+            uris.remove(uri)
+        }
+    }
+
+    public func contains(_ uri: String) -> Bool {
+        uris.contains(uri)
+    }
+
+    public var isEmpty: Bool { uris.isEmpty }
+}
+
+/// Local search filter for the Favorites screen (case-insensitive title/URI).
+public enum FavoritesFilter {
+    public static func filtered(_ entries: [FavoriteEntry], query: String) -> [FavoriteEntry] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty else { return entries }
+        return entries.filter { entry in
+            entry.title.localizedCaseInsensitiveContains(needle)
+                || entry.uri.localizedCaseInsensitiveContains(needle)
+        }
+    }
+}
+
 /// Canonical global-search categories in display order.
 public enum GlobalSearchCategory: String, CaseIterable, Codable, Hashable, Sendable {
     case queue
@@ -565,6 +613,7 @@ public struct GlobalSearchHit: Codable, Equatable, Identifiable, Sendable {
     public let subtitle: String
     public let source: MediaSource?
     public let playlistId: Int64?
+    public let playlistItemCount: Int?
     public let mediaKind: String?
     public let durationSecs: Double?
 
@@ -575,6 +624,7 @@ public struct GlobalSearchHit: Codable, Equatable, Identifiable, Sendable {
         subtitle: String = "",
         source: MediaSource? = nil,
         playlistId: Int64? = nil,
+        playlistItemCount: Int? = nil,
         mediaKind: String? = nil,
         durationSecs: Double? = nil
     ) {
@@ -584,6 +634,7 @@ public struct GlobalSearchHit: Codable, Equatable, Identifiable, Sendable {
         self.subtitle = subtitle
         self.source = source
         self.playlistId = playlistId
+        self.playlistItemCount = playlistItemCount
         self.mediaKind = mediaKind
         self.durationSecs = durationSecs
     }
@@ -596,6 +647,7 @@ public struct GlobalSearchHit: Codable, Equatable, Identifiable, Sendable {
         subtitle = try container.decodeIfPresent(String.self, forKey: .subtitle) ?? ""
         source = try container.decodeIfPresent(MediaSource.self, forKey: .source)
         playlistId = try container.decodeIfPresent(Int64.self, forKey: .playlistId)
+        playlistItemCount = try container.decodeIfPresent(Int.self, forKey: .playlistItemCount)
         mediaKind = try container.decodeIfPresent(String.self, forKey: .mediaKind)
         durationSecs = try container.decodeIfPresent(Double.self, forKey: .durationSecs)
     }
@@ -620,6 +672,34 @@ public struct GlobalSearchHit: Codable, Equatable, Identifiable, Sendable {
         category == .savedPlaylist && playlistId != nil
     }
 
+    /// Localized row detail text. Library/favorite rows use structured
+    /// `mediaKind` (Video/Audio keys) and saved-playlist rows use the
+    /// structured `playlistItemCount` (ItemCountOne/ItemCountMany) instead of
+    /// the core's English subtitle strings; queue/history details already carry
+    /// names or formatted durations.
+    public func localizedSubtitle(locale: AppLocale) -> String {
+        switch category {
+        case .savedPlaylist:
+            if let count = playlistItemCount {
+                let key = count == 1 ? "ItemCountOne" : "ItemCountMany"
+                return L10n.format(key, locale: locale, ["\(count)"])
+            }
+            return subtitle
+        case .library, .favorite:
+            let normalizedKind = mediaKind?.lowercased()
+                ?? (subtitle == "Audio" ? "audio" : (subtitle == "Video" ? "video" : nil))
+            if normalizedKind == "audio" {
+                return L10n.string("Audio", locale: locale)
+            }
+            if normalizedKind == "video" {
+                return L10n.string("Video", locale: locale)
+            }
+            return subtitle
+        case .queue, .history:
+            return subtitle
+        }
+    }
+
     private enum CodingKeys: String, CodingKey {
         case kind
         case title
@@ -627,6 +707,7 @@ public struct GlobalSearchHit: Codable, Equatable, Identifiable, Sendable {
         case subtitle
         case source
         case playlistId = "playlist_id"
+        case playlistItemCount = "playlist_item_count"
         case mediaKind = "media_kind"
         case durationSecs = "duration_secs"
     }
@@ -718,5 +799,51 @@ public enum DurationFormatter {
             return String(format: "%d:%02d:%02d", hours, minutes, secs)
         }
         return String(format: "%d:%02d", minutes, secs)
+    }
+}
+
+
+/// Sanitized AVFoundation probe values used by the bounded background metadata
+/// probe. Non-finite/non-positive durations and dimensions become `nil` so
+/// `JSONEncoder` never rejects the bridge request (and valid dimensions are not
+/// dropped because of an indefinite duration).
+public struct VideoProbeResult: Equatable, Sendable {
+    public let durationSecs: Double?
+    public let width: Int?
+    public let height: Int?
+
+    public init(durationSecs: Double? = nil, width: Int? = nil, height: Int? = nil) {
+        self.durationSecs = durationSecs
+        self.width = width
+        self.height = height
+    }
+
+    public var isEmpty: Bool {
+        durationSecs == nil && width == nil && height == nil
+    }
+}
+
+public enum MetadataProbeSanitizer {
+    public static func sanitizeDuration(_ seconds: Double?) -> Double? {
+        guard let seconds, seconds.isFinite, seconds > 0 else { return nil }
+        return seconds
+    }
+
+    public static func sanitizeDimension(_ value: Double?) -> Int? {
+        guard let value, value.isFinite, value > 0 else { return nil }
+        let rounded = Int(value.rounded())
+        return rounded > 0 ? rounded : nil
+    }
+
+    public static func result(
+        durationSecs: Double?,
+        width: Double?,
+        height: Double?
+    ) -> VideoProbeResult {
+        VideoProbeResult(
+            durationSecs: sanitizeDuration(durationSecs),
+            width: sanitizeDimension(width),
+            height: sanitizeDimension(height)
+        )
     }
 }

@@ -51,7 +51,7 @@ struct HistoryView: View {
             isPresented: $showClearConfirmation,
             titleVisibility: .visible
         ) {
-            Button(model.t("IOSDelete"), role: .destructive) {
+            Button(model.t("Delete"), role: .destructive) {
                 model.clearHistory()
             }
             Button(model.t("Cancel"), role: .cancel) {}
@@ -67,7 +67,7 @@ struct HistoryView: View {
             titleVisibility: .visible,
             presenting: entryPendingDelete
         ) { entry in
-            Button(model.t("IOSDelete"), role: .destructive) {
+            Button(model.t("Delete"), role: .destructive) {
                 model.deleteHistoryEntry(entry)
                 entryPendingDelete = nil
             }
@@ -119,7 +119,7 @@ struct HistoryView: View {
                             Button(role: .destructive) {
                                 entryPendingDelete = entry
                             } label: {
-                                Label(model.t("IOSDelete"), systemImage: "trash")
+                                Label(model.t("Delete"), systemImage: "trash")
                             }
                         }
                 }

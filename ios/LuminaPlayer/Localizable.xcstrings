@@ -417,6 +417,22 @@
         }
       }
     },
+    "AddCurrent": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add Current"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添加当前项"
+          }
+        }
+      }
+    },
     "All": {
       "localizations": {
         "en": {
@@ -717,6 +733,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "字幕…"
+          }
+        }
+      }
+    },
+    "Delete": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除"
           }
         }
       }
@@ -1393,22 +1425,6 @@
         }
       }
     },
-    "IOSAddCurrentToPlaylist": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Add Current"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "添加当前项"
-          }
-        }
-      }
-    },
     "IOSAddFilesToQueue": {
       "localizations": {
         "en": {
@@ -1661,22 +1677,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "清空队列"
-          }
-        }
-      }
-    },
-    "IOSDelete": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Delete"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "删除"
           }
         }
       }
@@ -2145,6 +2145,54 @@
         }
       }
     },
+    "ImportComplete": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Imported media into the library folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将媒体导入媒体库文件夹"
+          }
+        }
+      }
+    },
+    "ImportFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to import media into the library folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导入媒体到媒体库文件夹失败"
+          }
+        }
+      }
+    },
+    "ImportMedia": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import Media…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导入媒体…"
+          }
+        }
+      }
+    },
     "InfoAudioTracks": {
       "localizations": {
         "en": {
@@ -2509,6 +2557,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "下一首"
+          }
+        }
+      }
+    },
+    "NoCurrentMedia": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open media first"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先打开媒体"
           }
         }
       }
@@ -4193,6 +4257,22 @@
         }
       }
     },
+    "PlaylistImportFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to import playlist"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导入播放列表失败"
+          }
+        }
+      }
+    },
     "PlaylistNameEmpty": {
       "localizations": {
         "en": {
@@ -4653,6 +4733,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "保存队列"
+          }
+        }
+      }
+    },
+    "ScanFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Library scan failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "媒体库扫描失败"
           }
         }
       }
@@ -6141,6 +6237,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "未知"
+          }
+        }
+      }
+    },
+    "UnsupportedM3u": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose an .m3u or .m3u8 playlist"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请选择 .m3u 或 .m3u8 播放列表"
           }
         }
       }

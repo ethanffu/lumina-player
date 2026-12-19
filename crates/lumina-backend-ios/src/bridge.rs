@@ -737,7 +737,13 @@ fn execute_content_action(
         },
         BridgeAction::GlobalSearch { query } => {
             let hits = controller.global_search(&query);
-            let result = GlobalSearchResultDto::from_hits(&query, &hits);
+            let mut result = GlobalSearchResultDto::from_hits(&query, &hits);
+            let counts: std::collections::HashMap<i64, u32> = controller
+                .saved_playlists()
+                .into_iter()
+                .map(|playlist| (playlist.id, playlist.item_count))
+                .collect();
+            result.enrich_saved_playlist_counts(&counts);
             BridgeActionOutcome {
                 search: Some(result),
                 ..Default::default()
@@ -1375,6 +1381,19 @@ fn osd_kind_and_text(message: &OsdMessage) -> (String, String) {
         | OsdMessage::PlaylistUpdateFailed(_)
         | OsdMessage::PlaylistDeleteFailed(_)
         | OsdMessage::PlaylistReadFailed { .. }
+        | OsdMessage::InvalidPlaylistName
+        | OsdMessage::PlaylistAlreadyExists(_)
+        | OsdMessage::PlaylistNameUnavailable
+        | OsdMessage::PlaylistItemNotFound
+        | OsdMessage::PlaylistNotFound
+        | OsdMessage::PlaylistRenameFailed(_)
+        | OsdMessage::PlaylistNoEntries(_)
+        | OsdMessage::SmartPlaylistNameEmpty
+        | OsdMessage::SmartPlaylistAlreadyExists(_)
+        | OsdMessage::SmartPlaylistInvalidLimit
+        | OsdMessage::SmartPlaylistInvalidDurationRange
+        | OsdMessage::SmartPlaylistInvalidAddedWithin
+        | OsdMessage::SmartPlaylistNotFound
         | OsdMessage::SmartPlaylistCreateFailed(_)
         | OsdMessage::SmartPlaylistUpdateFailed(_)
         | OsdMessage::WatchStatsResetFailed(_)

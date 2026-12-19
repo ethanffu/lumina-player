@@ -5,6 +5,10 @@ import SwiftUI
 struct FavoritesView: View {
     @Environment(AppModel.self) private var model
 
+    private var filteredFavorites: [FavoriteEntry] {
+        FavoritesFilter.filtered(model.favorites, query: model.favoriteQuery)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             if let error = model.errorMessage, !error.isEmpty {
@@ -31,7 +35,7 @@ struct FavoritesView: View {
                 } label: {
                     Label(model.t("PlayAll"), systemImage: "play.fill")
                 }
-                .disabled(model.favorites.isEmpty)
+                .disabled(filteredFavorites.isEmpty)
                 .pointerFeedback()
             }
         }
@@ -45,10 +49,7 @@ struct FavoritesView: View {
             model.t("SearchFavoritesPlaceholder"),
             text: Binding(
                 get: { model.favoriteQuery },
-                set: { newValue in
-                    model.favoriteQuery = newValue
-                    model.refreshFavorites()
-                }
+                set: { model.favoriteQuery = $0 }
             )
         )
         .textInputAutocapitalization(.never)
@@ -63,22 +64,20 @@ struct FavoritesView: View {
     @ViewBuilder
     private var favoritesContent: some View {
         if model.favorites.isEmpty {
-            if model.favoriteQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                ContentUnavailableView {
-                    Label(model.t("FavoritesEmpty"), systemImage: "heart")
-                } description: {
-                    Text(model.t("FavoritesEmptyHint"))
-                }
-            } else {
-                ContentUnavailableView {
-                    Label(model.t("FavoritesNoMatches"), systemImage: "heart.slash")
-                } description: {
-                    Text(model.t("FavoritesNoMatchesHint"))
-                }
+            ContentUnavailableView {
+                Label(model.t("FavoritesEmpty"), systemImage: "heart")
+            } description: {
+                Text(model.t("FavoritesEmptyHint"))
+            }
+        } else if filteredFavorites.isEmpty {
+            ContentUnavailableView {
+                Label(model.t("FavoritesNoMatches"), systemImage: "heart.slash")
+            } description: {
+                Text(model.t("FavoritesNoMatchesHint"))
             }
         } else {
             List {
-                ForEach(model.favorites) { entry in
+                ForEach(filteredFavorites) { entry in
                     HStack(spacing: 12) {
                         Image(systemName: entry.mediaKind == "audio" ? "music.note" : "film")
                             .foregroundStyle(model.accentColor)

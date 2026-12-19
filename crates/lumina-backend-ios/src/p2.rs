@@ -435,6 +435,8 @@ pub struct GlobalSearchHitDto {
     pub subtitle: String,
     pub source: Option<lumina_core::MediaSource>,
     pub playlist_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playlist_item_count: Option<u32>,
     pub media_kind: Option<MediaKind>,
     pub duration_secs: Option<f64>,
 }
@@ -448,6 +450,7 @@ impl GlobalSearchHitDto {
             subtitle: hit.subtitle.clone(),
             source: hit.source.clone(),
             playlist_id: hit.playlist_id,
+            playlist_item_count: None,
             media_kind: hit.media_kind,
             duration_secs: hit.duration_secs,
         }
@@ -542,6 +545,21 @@ impl GlobalSearchResultDto {
             query: query.to_string(),
             groups,
             total,
+        }
+    }
+
+    /// Attach structured saved-playlist item counts so the iOS shell can
+    /// localize search subtitles (ItemCountOne/ItemCountMany) instead of
+    /// showing the core's English N items subtitle.
+    pub fn enrich_saved_playlist_counts(&mut self, counts: &std::collections::HashMap<i64, u32>) {
+        for group in &mut self.groups {
+            if group.kind == GlobalSearchKind::SavedPlaylist.as_str() {
+                for hit in &mut group.hits {
+                    if let Some(playlist_id) = hit.playlist_id {
+                        hit.playlist_item_count = counts.get(&playlist_id).copied();
+                    }
+                }
+            }
         }
     }
 }
@@ -806,6 +824,7 @@ mod tests {
             subtitle: "1 items".to_string(),
             source: None,
             playlist_id: Some(3),
+            playlist_item_count: Some(1),
             media_kind: None,
             duration_secs: None,
         };

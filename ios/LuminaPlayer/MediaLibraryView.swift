@@ -185,15 +185,19 @@ struct MediaLibraryView: View {
                                 model.librarySort = option
                                 model.refreshLibrary()
                             } label: {
+                                let label = option.localizedLabel(locale: model.appLocale)
                                 if model.librarySort == option {
-                                    Label(model.t(option.labelKey), systemImage: "checkmark")
+                                    Label(label, systemImage: "checkmark")
                                 } else {
-                                    Text(model.t(option.labelKey))
+                                    Text(label)
                                 }
                             }
                         }
                     } label: {
-                        Label(model.t(model.librarySort.labelKey), systemImage: "arrow.up.arrow.down")
+                        Label(
+                            model.librarySort.localizedLabel(locale: model.appLocale),
+                            systemImage: "arrow.up.arrow.down"
+                        )
                     }
                     .pointerFeedback()
 
@@ -315,38 +319,38 @@ struct MediaLibraryView: View {
     }
 
     private func gridCell(_ item: LibraryMediaItem) -> some View {
-        Button {
-            model.playLibraryItem(item)
-        } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                MediaArtworkPlaceholder(item: item, accent: model.accentColor)
-                    .overlay(alignment: .topTrailing) {
-                        FavoriteHeartButton(isFavorite: model.isFavorite(uri: item.uri)) {
-                            model.toggleLibraryFavorite(item)
-                        }
-                        .padding(4)
-                    }
-                Text(item.title)
-                    .font(.footnote)
-                    .foregroundStyle(.primary)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
-                HStack(spacing: 4) {
-                    Image(systemName: item.isAudio ? "music.note" : "film")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    P2DurationText(seconds: item.durationSecs)
-                    Spacer()
-                    if item.watched {
-                        Image(systemName: "checkmark.circle.fill")
+        ZStack(alignment: .topTrailing) {
+            Button {
+                model.playLibraryItem(item)
+            } label: {
+                VStack(alignment: .leading, spacing: 6) {
+                    MediaArtworkPlaceholder(item: item, accent: model.accentColor)
+                    Text(item.title)
+                        .font(.footnote)
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                    HStack(spacing: 4) {
+                        Image(systemName: item.isAudio ? "music.note" : "film")
                             .font(.caption2)
-                            .foregroundStyle(model.accentColor)
+                            .foregroundStyle(.secondary)
+                        P2DurationText(seconds: item.durationSecs)
+                        Spacer()
+                        if item.watched {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.caption2)
+                                .foregroundStyle(model.accentColor)
+                        }
                     }
                 }
+                .contentShape(Rectangle())
             }
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            FavoriteHeartButton(isFavorite: item.favorite) {
+                model.toggleLibraryFavorite(item)
+            }
+            .padding(4)
         }
-        .buttonStyle(.plain)
         .contextMenu {
             Button {
                 model.playLibraryItem(item)
@@ -362,8 +366,8 @@ struct MediaLibraryView: View {
                 model.toggleLibraryFavorite(item)
             } label: {
                 Label(
-                    model.t(model.isFavorite(uri: item.uri) ? "RemoveFromFavorites" : "AddToFavorites"),
-                    systemImage: model.isFavorite(uri: item.uri) ? "heart.slash" : "heart"
+                    model.t(item.favorite ? "RemoveFromFavorites" : "AddToFavorites"),
+                    systemImage: item.favorite ? "heart.slash" : "heart"
                 )
             }
         }
@@ -403,7 +407,7 @@ struct MediaLibraryView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    FavoriteHeartButton(isFavorite: model.isFavorite(uri: item.uri)) {
+                    FavoriteHeartButton(isFavorite: item.favorite) {
                         model.toggleLibraryFavorite(item)
                     }
                 }
