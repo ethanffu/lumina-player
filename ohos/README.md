@@ -39,9 +39,11 @@ JSON-over-NAPI contract.
   `dark/element/color.json`, and OHOS-only Simplified Chinese strings in
   `zh_CN/element/string.json` (plus `locale_probe` used to resolve
   `language=system` to English/Simplified Chinese). P2 theme tokens and P2
-  label/control translations are keyed by the merged Prism shared token/catalog
-  ids in `common/ThemeTokens.ets` and `common/Localization.ets`; P1 resource
-  strings keep the OHOS system resource selection. App identity strings stay in
+  label/control translations live in `common/ThemeTokens.ets` and
+  `common/Localization.ets`: Prism catalog stable ids are used wherever the
+  shared catalog has them, and OHOS-only additions are explicitly `ohos.*`
+  namespaced pending Prism catalog additions via Helm. P1 resource strings keep
+  the OHOS system resource selection. App identity strings stay in
   `AppScope/resources/base/element/string.json`.
 - App identity (`AppScope/app.json5`): bundle name `io.github.ethanffu.luminaplayer`,
   label `Lumina Player`, version name `0.1.0`, version code `1`. Placeholder icons
@@ -78,7 +80,7 @@ ohos/
         zh_CN/element/string.json          # OHOS-only Simplified Chinese UI strings
       ets/
         common/PlayerSettings.ets          # Preferences wrapper (volume/muted/speed/repeat/last URL), failure-tolerant
-        common/Localization.ets            # P2 Prism i18n key-id catalog (English + 简体中文)
+        common/Localization.ets            # P2 Prism i18n ids + ohos.* local keys (English + 简体中文)
         common/ThemeTokens.ets             # P2 Prism accent/surface token values
         entryability/EntryAbility.ets      # dirs + bridge.init, main window size listener, lifecycle hooks, bridge.shutdown
         pages/Index.ets                    # Adaptive GridRow/GridCol P1/P2 player UI, URL/local open, queue, tracks, subtitles, theme/locale, shortcuts, exemptions
@@ -190,11 +192,11 @@ artifact location (directory ignored by git).
   `resize_viewport`; `XComponent` surface callbacks re-bind `surfaceId` and report
   `set_surface` to the bridge.
 - P1 colors/strings come from OHOS resources (base/dark/`zh_CN`) under OS
-  appearance/locale selection; P2 theme accent/surface values and P2 labels/
-  controls use the shared Prism token ids and i18n key ids via
-  `common/ThemeTokens.ets` and `common/Localization.ets` with in-app
-  appearance/locale overrides persisted through the bridge. The shared
-  `lumina-ui` catalog/token assets remain Prism-owned.
+  appearance/locale selection; P2 theme accents use exact Prism token ARGB
+  values, P2 labels/controls use Prism catalog stable ids where available (with
+  documented `ohos.*` local additions), and in-app appearance/locale overrides
+  persist through the bridge. The shared `lumina-ui` catalog/token assets remain
+  Prism-owned.
 
 ### Settings persistence
 
@@ -225,13 +227,18 @@ artifact location (directory ignored by git).
   candidates (`uri`, `display_name`, `language`, `format`, `size_bytes`,
   `match_score`, deterministic sidecar order, preferred-language score boost),
   emits a `subtitles_discovered` bridge event, and projects them in
-  `snapshot().subtitle_candidates`. Network URIs and file descriptors have no
-  scannable directory and return an empty candidate list instead of failing.
-  The shell auto-discovers sidecars after local `open_source`/`open_url` and
-  auto-loads the first candidate (shared `auto_load` defaults true; no P2 UI
-  toggle yet); the picker copies
-  explicit subtitle files into `<filesDir>/subtitles/` and loads them by path
-  (files copied by the document picker into `media/` lose sidecar adjacency).
+  `snapshot().subtitle_candidates`. Only `.srt`/`.vtt`/`.ass`/`.ssa` sidecars
+  accepted by the shared parser are listed/loaded (MicroDVD `.sub` is rejected
+  consistently by bridge validation, backend registration and the picker).
+  Network URIs and file descriptors have no scannable directory and return an
+  empty candidate list instead of failing. The shell auto-discovers sidecars
+  after local `open_source`/`open_url` and auto-loads the first candidate only
+  when the persisted shared `SubtitleConfig::auto_load` (projected additively as
+  `snapshot().subtitle_auto_load`) is true; no P2 UI toggle for `auto_load` yet.
+  The picker copies explicit subtitle files into `<filesDir>/subtitles/` and
+  loads them by path (files copied by the document picker into `media/` lose
+  sidecar adjacency); unsupported picker extensions show a dedicated localized
+  format error instead of a discovery hint.
 - **Parsing and selection**: `add_external_subtitle {path}` registers a synthetic
   external track (`EXTERNAL_SUBTITLE_TRACK_ID_BASE = 1_000_000`), deselects the
   native AVPlayer embedded subtitle track, and publishes `TracksUpdated` with the
@@ -242,12 +249,13 @@ artifact location (directory ignored by git).
   `snapshot().active_subtitle_cue` plus `subtitle_cue_changed` events.
 - **Basic styling**: `set_subtitle_style` accepts either a canonical preset
   (`default`/`large`/`high_contrast`) or a platform-neutral `SubtitleStyle`
-  (`font_scale_percent`, `text_color_rgb`, `background_opacity_percent`,
-  `outline_enabled`, additive `outline_size`/`outline_color_rgb`, `bold`,
-  `italic`, `alignment`, `vertical_margin_percent`) mirrored from the merged
-  mobile contract. It maps onto shared `SubtitleConfig` (scale, pos, color,
-  border_size/color, bg_opacity, bold) and persists via `PlaybackController::
-  update_config` to `config.toml`. `set_subtitle_visibility`,
+  (`font_scale_percent` 50..=250 to match shared config clamping,
+  `text_color_rgb`, `background_opacity_percent`, `outline_enabled`, additive
+  `outline_size`/`outline_color_rgb`, `bold`, `italic`, `alignment`,
+  `vertical_margin_percent`) mirrored from the merged mobile contract. It maps
+  onto shared `SubtitleConfig` (scale, pos, color, border_size/color, bg_opacity,
+  bold) and persists via `PlaybackController::update_config` to `config.toml`.
+  `set_subtitle_visibility`,
   `set_subtitle_delay` and `set_subtitle_codepage` route to core config/state and
   reload the parsed document; the backend advertises
   `external_subtitles`/`subtitle_style`/`subtitle_visibility`/`subtitle_delay`/
@@ -283,47 +291,63 @@ artifact location (directory ignored by git).
   `p2Capabilities.themesLocale` alias are declared true only because this path
   exists.
 - `common/ThemeTokens.ets` matches the Prism shared `theme_tokens.tsv` accent
-  token ids (`accent.<name>.base/solid/solid_hover/soft_bg/border`) and uses
-  light/dark surface values for explicit Dark/Light; `language=system` keeps
-  OHOS resource selection for P1 colors/strings. `common/Localization.ets` keys
-  P2 labels/controls by Prism shared i18n catalog stable ids (for example
-  `P2ThemeLocale`, `P2SubtitleDiscovery`, `P2KeyboardShortcuts`, `ActionPlayPause`,
-  `AccentViolet`, `SettingsSubtitleScale`, and the `Exempt*` degrade keys) with
-  English and `简体中文` values from the shared catalog; switching language
-  updates P2 sections/controls immediately and `system` resolves through the
-  `locale_probe` OHOS resource (`base=en`, `zh_CN=zh_cn`). P1 resource strings
-  remain selected by the OS locale (in-app switching fully covers the P2 theme/
-  locale, subtitle, shortcut and exemption surfaces; migrating every P1 resource
-  string to the shared catalog is a follow-up through Prism/Beacon). Adaptive
-  phone/tablet/2-in-1 layout, safe areas and fullscreen/orientation behavior are
-  unchanged. Live visual contrast, font metrics, OS dark/light resource
-  recomposition and immediate locale refresh are device-UNVERIFIED.
+  token ids using exact ARGB values (`accent.<name>.base/solid/solid_hover/
+  soft_bg/border`, including solid alpha `0xE6` and soft/border `0x38`/`0x8C`;
+  sky `softBg` is `#3860B1FB`). Explicit Dark/Light surfaces use OHOS overrides:
+  `DARK_SURFACE.card` is the exact `surface.dark.menu_bg` ARGB token
+  (`#D9121217`) and `LIGHT_SURFACE.card` is a documented opaque `#FFFFFF` override
+  (Prism light menu token is a translucent HUD surface); `language=system` keeps
+  OHOS resource selection for P1 colors/strings. `common/Localization.ets` uses
+  Prism shared i18n catalog stable ids for every key that exists there (for
+  example `P2ThemeLocale`, `P2SubtitleDiscovery`, `P2KeyboardShortcuts`,
+  `ActionPlayPause`, `AccentViolet`, `SettingsSubtitleScale`, `On`/`Off`, and the
+  `Exempt*` degrade keys) with matching English and `简体中文` values; the few
+  OHOS-only additions not yet in the Prism catalog are explicitly namespaced
+  `ohos.*` (subtitle use/active/apply/unsupported-format, shortcuts show/hide,
+  focus-next, platform limitations) and are pending a Prism catalog addition via
+  Helm. Switching language updates P2 sections/controls immediately and
+  `system` resolves through the `locale_probe` OHOS resource (`base=en`,
+  `zh_CN=zh_cn`). P1 resource strings remain selected by the OS locale (in-app
+  switching fully covers the P2 theme/locale, subtitle, shortcut and exemption
+  surfaces; migrating every P1 resource string to the shared catalog is a
+  follow-up through Prism/Beacon). Adaptive phone/tablet/2-in-1 layout, safe
+  areas and fullscreen/orientation behavior are unchanged. Live visual contrast,
+  font metrics, OS dark/light resource recomposition and immediate locale
+  refresh are device-UNVERIFIED.
 
 ### Keyboard, pointer and remote shortcuts
 
-- The bridge exposes discoverable shortcut definitions in `snapshot().shortcuts`
-  (`id`, `chord`, `action`, Prism `label_key`) and a `shortcut {id}` action that
-  maps controller shortcuts to `PlaybackController` operations (play/pause, stop,
-  seek ±10s/±30s, volume ±10, mute, speed ±0.25/reset, next/previous, cycle
-  subtitle/audio, toggle subtitle visibility, cycle repeat). Window/navigation
-  shortcut ids (`toggle_fullscreen`, `exit_fullscreen`, `rotate_orientation`,
-  `focus_next`, `focus_previous`) are validated by the bridge and executed by the
-  ArkTS shell; unknown ids fail with `invalid_action:`.
+- The bridge exposes 18 discoverable shortcut definitions in
+  `snapshot().shortcuts` (`id`, `chord`, `action`, Prism `label_key` or a
+  documented `ohos.*` local key) and a `shortcut {id}` action that maps
+  controller shortcuts to `PlaybackController` operations: play/pause, seek
+  ±5s (matching Prism `ActionSeekBackward`/`ActionSeekForward` labels), volume
+  ±10, mute, speed ±0.25/reset, next/previous, cycle subtitle/audio and toggle
+  subtitle visibility. Window/navigation shortcut ids (`toggle_fullscreen`,
+  `exit_fullscreen`, `rotate_orientation`, `focus_next`) are validated by the
+  bridge and executed by the ArkTS shell; unknown ids fail with
+  `invalid_action:`. Modifier-dependent chords (shift+space/left/right/r/tab,
+  stop, large seek, cycle repeat, previous focus) are intentionally not
+  advertised because ArkTS key events are consumed without modifier-state
+  resolution; every advertised id has a direct shell mapping and a synced
+  fallback row locked by a host contract test.
 - `Index.ets` root handles ArkUI `onKeyEvent` (`KeyType.Down`) for external
   keyboards and remotes using key text plus numeric key-code fallbacks: Space/
-  Enter/media-play → play/pause; arrows/D-pad Left/Right/Up/Down → seek/volume;
-  M mute; F fullscreen; Escape/Back exits transient help or fullscreen; R
-  orientation; N/P next/previous; V/U/A subtitle/visibility/audio; [ ] speed;
-  Tab/Shift+Tab cycles focus across primary controls via
-  `UIContext.getFocusController().requestFocus`; media-key codes map to play/
-  next/previous/volume. Existing buttons and seek slider remain pointer controls.
-  The Shortcuts panel lists all definitions (tap a row to invoke it) and can be
-  collapsed; state is mirrored from the bridge when present with a local
-  fallback list so old bridges still show help. Exact HarmonyOS key codes/keyText
-  values for third-party keyboards, TV/remote D-pads, media keys, focus
-  traversal, IME/TextInput isolation and pointer/trackpad gestures are
-  device-UNVERIFIED; the app only consumes ArkUI key events (no raw key injection
-  or system media-key privilege).
+  Enter/media-play → play/pause; arrows/D-pad Left/Right/Up/Down → seek ±5s/
+  volume ±10; M mute; F fullscreen; Escape/Back exits transient help or
+  fullscreen; R orientation; N/P next/previous; V/U/A subtitle/visibility/audio;
+  [ ] speed; Backspace speed reset; Tab cycles focus across primary controls via
+  `UIContext.getFocusController().requestFocus`. Recognized keys call
+  `event.stopPropagation()` so they are consumed; shortcuts are ignored while a
+  URL/color `TextInput` is focused (`onFocus`/`onBlur` tracking) or while the
+  document picker is active. Existing buttons and seek slider remain pointer
+  controls. The Shortcuts panel lists all definitions (tap a row to invoke it)
+  and can be collapsed; state is mirrored from the bridge when present with a
+  synced local fallback list so old bridges still show help. Exact HarmonyOS key
+  codes/keyText values for third-party keyboards, TV/remote D-pads, media keys,
+  focus traversal, root-vs-input focus bubbling, IME/TextInput isolation and
+  pointer/trackpad gestures are device-UNVERIFIED; the app only consumes ArkUI
+  key events (no raw key injection or system media-key privilege).
 
 ### Capability honesty and exemption degradation
 
@@ -373,9 +397,10 @@ artifact location (directory ignored by git).
   serde-free pure data and the OHOS overlay needs the additive `outline_size`
   field; their enum identifiers/preset values are locked to the mobile-core
   models by unit tests. Prism token/catalog ids are consumed as data from the
-  shared TSV assets (mirrored in `ThemeTokens.ets`/`Localization.ets` with
-  token/key ids cited in comments) and no shared UI files are modified. This PR
-  edits no root manifest, `Cargo.lock`, shared crate, workflow or shared doc.
+  shared TSV assets (mirrored in `ThemeTokens.ets`/`Localization.ets`; only
+  `ohos.*`-namespaced local additions are outside the shared catalog) and no
+  shared UI files are modified. This PR edits no root manifest, `Cargo.lock`,
+  shared crate, workflow or shared doc.
 
 ## Multi-form declarations and adaptive layout
 
@@ -467,9 +492,10 @@ P2 verification performed in this environment (Windows host, Rust 1.100.1; no
 - `cargo clippy -p lumina-backend-ohos -p lumina-ohos-bridge --all-targets -- -D warnings`:
   exit 0 (only workspace pre-existing `lumina-mobile-core` missing `[lints]` manifest warning).
 - `cargo test -p lumina-backend-ohos -p lumina-ohos-bridge --locked`: exit 0;
-  3 backend unit tests + 25 backend contract tests + 10 bridge contract tests +
+  3 backend unit tests + 27 backend contract tests + 10 bridge contract tests +
   9 wire contract tests passed (the NAPI bridge cdylib has `test = false`, so its
-  coverage is compile/Clippy via `--all-targets`).
+  coverage is compile/Clippy via `--all-targets`; pure `BridgeEventAssembler`
+  event assembly helpers used by the NAPI layer are covered by backend tests).
 - `cargo check -p lumina-ohos-bridge --all-targets`: exit 0 (host check; no OHOS
   cross-target installed).
 - `cargo check --locked --target aarch64-unknown-linux-ohos -p lumina-core -p
@@ -595,7 +621,8 @@ catch and surface errors via log/message/prompt without crashing.
     relative or `..` path fail with `invalid_action:`)
   - `{"action":"set_subtitle_style","preset":"default"|"large"|"high_contrast"}` or
     `{"action":"set_subtitle_style","style":<SubtitleStyle>}` — exactly one of
-    preset/style; validates ranges and persists shared `SubtitleConfig`
+    preset/style; validates ranges (font scale 50..=250) and persists shared
+    `SubtitleConfig`
   - `{"action":"set_subtitle_visibility","visible":<bool>}`
   - `{"action":"set_subtitle_delay","delay_secs":<finite n>}`
   - `{"action":"set_subtitle_codepage","codepage":"auto"|<encoding label>}`
@@ -660,9 +687,9 @@ Subtitle/path inputs accept absolute sandbox paths or local `file://` URIs only.
 `hwdec_in_use`, `viewport: {width, height}`,
 `playlist: {items: [{title, source, duration}], cursor, repeat}`, plus additive
 `last_error`, `surface_id`, `surface_bound`, `appearance` (shared
-`AppearanceConfig`), `subtitle_delay`, `subtitle_codepage`, `subtitle_style`
-(platform-neutral basic style including additive `outline_size`),
-`active_subtitle_cue: {text, start_secs, end_secs}|null`,
+`AppearanceConfig`), `subtitle_delay`, `subtitle_codepage`, `subtitle_auto_load`,
+`subtitle_style` (platform-neutral basic style including additive
+`outline_size`), `active_subtitle_cue: {text, start_secs, end_secs}|null`,
 `subtitle_candidates: [{uri, display_name, language, format, size_bytes,
 match_score}]`, `shortcuts: [{id, chord, action, label_key}]`, and additive
 `parityCapabilities`/`p2Capabilities`/`platformCapabilities`/`exemptions` copies.
@@ -801,14 +828,16 @@ match_score}]`, `shortcuts: [{id, chord, action, label_key}]`, and additive
   timer side effects, and shared UI i18n.
 - P2 device runtime is UNVERIFIED: sidecar discovery/import/copy into sandbox and
   preferences/config directory behavior; lumina-core SRT/VTT/ASS parsing edge cases
-  (GBK/CJK encodings) on device; ArkUI Text subtitle overlay rendering, alpha hex
-  colors, border outline approximation, CJK font metrics, positioning/scale over
-  the XComponent surface and 250ms snapshot cue latency; embedded AVPlayer subtitle
-  tracks cannot be styled/hidden by the app; in-app theme switching visual
-  contrast/surface recomposition and immediate zh_CN label refresh (P1 resource
-  strings still follow OS locale); `UIContext.getFocusController().requestFocus`
-  availability/behavior; ArkUI `onKeyEvent` delivery/keyText/keyCode values for
-  external keyboards, remotes, D-pads and media keys, and IME/TextInput isolation;
+  (GBK/CJK encodings) on device; ArkUI Text subtitle overlay rendering, exact
+  #AARRGGBB accent colors, border outline approximation, CJK font metrics,
+  positioning/scale over the XComponent surface and 250ms snapshot cue latency;
+  embedded AVPlayer subtitle tracks cannot be styled/hidden by the app; in-app
+  theme switching visual contrast/surface recomposition and immediate zh_CN label
+  refresh (P1 resource strings still follow OS locale);
+  `UIContext.getFocusController().requestFocus` availability/behavior; ArkUI
+  `onKeyEvent` delivery/keyText/keyCode values for external keyboards, remotes,
+  D-pads and media keys, `event.stopPropagation()` behavior, and TextInput/picker
+  focus isolation (root key bubbling from focused inputs is device-unverified);
   `config.toml` persistence/reload through the bridge on device; full ArkTS
   compilation and unsigned HAP packaging of the P2 changes (CI-only on this host).
 - P3/exemption scope: GLSL/mpv filters, yt-dlp resolution, ffmpeg CLI export/

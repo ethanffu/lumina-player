@@ -31,11 +31,12 @@ pub use avplayer::{
 pub use backend::{AvPlayerBackend, EXTERNAL_SUBTITLE_TRACK_ID_BASE};
 pub use bridge::{
     BridgeAction, BridgeCapabilitiesResponse, BridgeCapabilityMetadata, BridgeEvent,
-    BridgeEventsResponse, BridgeExemptions, BridgePlaylist, BridgePlaylistItem,
-    BridgeShortcutDefinition, BridgeSnapshot, ExemptionStatus, MAX_VIEWPORT_DIMENSION,
-    P2PlatformCapabilitiesProjection, ParityCapabilitiesProjection, PlatformCapabilitiesProjection,
-    SubtitleCueTracker, execute_action, execute_action_with_backend, ohos_shortcut, ohos_shortcuts,
-    parse_av_player_event, parse_bridge_action, validate_bridge_action,
+    BridgeEventAssembler, BridgeEventsResponse, BridgeExemptions, BridgePlaylist,
+    BridgePlaylistItem, BridgeShortcutDefinition, BridgeSnapshot, ExemptionStatus,
+    MAX_VIEWPORT_DIMENSION, P2PlatformCapabilitiesProjection, ParityCapabilitiesProjection,
+    PlatformCapabilitiesProjection, SubtitleCueTracker, execute_action,
+    execute_action_with_backend, ohos_shortcut, ohos_shortcuts, parse_av_player_event,
+    parse_bridge_action, validate_bridge_action,
 };
 pub use subtitles::{
     ExternalSubtitleCandidate, SubtitleAlignment, SubtitleCue, SubtitleDiscoveryResult,

@@ -1,8 +1,13 @@
 /**
- * In-app localization keyed by the Prism shared i18n catalog stable key ids
- * (`crates/lumina-ui/assets/i18n_catalog.tsv`). English and 简体中文 strings
- * match the shared catalog so the OHOS P2 labels/controls use the same key ids
- * as every other platform.
+ * In-app localization for OHOS P2 labels/controls.
+ *
+ * Keys whose ids exist in the Prism shared i18n catalog
+ * (`crates/lumina-ui/assets/i18n_catalog.tsv`) use those exact stable key ids
+ * and matching English/简体中文 strings. OHOS-only additions that are not yet in
+ * the Prism catalog are explicitly namespaced with the `ohos.` prefix (see the
+ * bottom of the switch) and are pending a Prism catalog addition via Helm;
+ * `advertised_shortcuts_have_prism_or_local_labels_and_shell_mappings` locks
+ * this boundary.
  */
 export class L10n {
   private static pick(language: string, english: string, chinese: string): string {
@@ -181,30 +186,31 @@ export class L10n {
       case 'ExemptTranscriptExtractionUnavailable':
         return L10n.pick(language, 'Embedded transcript extraction is unavailable on this platform', '此平台无法提取内嵌字幕文本');
 
-      case 'SubtitleUse':
-        return L10n.pick(language, 'Use', '使用');
       case 'SubtitleDelay':
         return L10n.pick(language, 'Subtitle Delay', '字幕延迟');
-      case 'SubtitleActive':
-        return L10n.pick(language, 'Active subtitle', '当前字幕');
-      case 'SubtitleApplyStyle':
-        return L10n.pick(language, 'Apply subtitle style', '应用字幕样式');
-      case 'ShortcutsShow':
-        return L10n.pick(language, 'Show shortcuts', '显示快捷键');
-      case 'ShortcutsHide':
-        return L10n.pick(language, 'Hide shortcuts', '隐藏快捷键');
-      case 'ToggleOn':
+      case 'On':
         return L10n.pick(language, 'On', '开启');
-      case 'ToggleOff':
+      case 'Off':
         return L10n.pick(language, 'Off', '关闭');
-      case 'UnavailableFeatures':
-        return L10n.pick(language, 'Platform limitations', '平台限制');
 
-      // Local focus-navigation help labels (non-Prism fallback ids).
-      case 'ShortcutFocusNext':
+      // OHOS-local keys not present in the Prism catalog yet (requested via
+      // Helm -> Prism); keep the `ohos.` namespace to avoid catalog drift.
+      case 'ohos.subtitle.use':
+        return L10n.pick(language, 'Use', '使用');
+      case 'ohos.subtitle.active':
+        return L10n.pick(language, 'Active subtitle', '当前字幕');
+      case 'ohos.subtitle.applyStyle':
+        return L10n.pick(language, 'Apply subtitle style', '应用字幕样式');
+      case 'ohos.subtitle.unsupportedFormat':
+        return L10n.pick(language, 'Unsupported subtitle format (use .srt, .vtt, .ass or .ssa)', '不支持的字幕格式（请使用 .srt、.vtt、.ass 或 .ssa）');
+      case 'ohos.shortcuts.show':
+        return L10n.pick(language, 'Show shortcuts', '显示快捷键');
+      case 'ohos.shortcuts.hide':
+        return L10n.pick(language, 'Hide shortcuts', '隐藏快捷键');
+      case 'ohos.shortcut.focusNext':
         return L10n.pick(language, 'Focus Next Control', '聚焦下一个控件');
-      case 'ShortcutFocusPrevious':
-        return L10n.pick(language, 'Focus Previous Control', '聚焦上一个控件');
+      case 'ohos.platform.limitations':
+        return L10n.pick(language, 'Platform limitations', '平台限制');
       default:
         return fallback;
     }

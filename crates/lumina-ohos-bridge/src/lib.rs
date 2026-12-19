@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use crossbeam_channel::Receiver;
 use lumina_backend_ohos::{
     AvPlayerBackend, AvPlayerCapabilities, BridgeCapabilitiesResponse, BridgeCapabilityMetadata,
-    BridgeEvent, BridgeEventsResponse, BridgeSnapshot, SubtitleCue, SubtitleCueTracker,
+    BridgeEvent, BridgeEventAssembler, BridgeEventsResponse, BridgeSnapshot, SubtitleCue,
     SubtitleStyle, execute_action_with_backend, parse_av_player_event, parse_bridge_action,
     validate_bridge_action,
 };
@@ -83,14 +83,15 @@ struct BridgeState {
     controller: PlaybackController,
     event_rx: Receiver<PlaybackEvent>,
     paths: AppPaths,
-    cue_tracker: SubtitleCueTracker,
+    event_assembler: BridgeEventAssembler,
 }
 
 impl BridgeState {
     fn pump_backend_events(&mut self, events: &mut Vec<BridgeEvent>) {
         while let Ok(event) = self.event_rx.try_recv() {
             let controller_events = self.controller.handle_backend_event(event);
-            events.extend(controller_events.into_iter().map(BridgeEvent::from));
+            self.event_assembler
+                .push_controller_events(events, controller_events);
         }
     }
 
@@ -102,9 +103,7 @@ impl BridgeState {
         let observed = cue
             .as_ref()
             .map(|(text, start, end)| (text.as_str(), *start, *end));
-        if let Some(event) = self.cue_tracker.observe(observed) {
-            events.push(event);
-        }
+        self.event_assembler.observe_cue(events, observed);
     }
 }
 
@@ -275,7 +274,7 @@ fn init_inner(options_json: &str) -> napi_ohos::Result<String> {
         controller,
         event_rx,
         paths,
-        cue_tracker: SubtitleCueTracker::default(),
+        event_assembler: BridgeEventAssembler::default(),
     }));
     serialize(&init_response())
 }
@@ -351,6 +350,7 @@ pub fn snapshot() -> napi_ohos::Result<String> {
             &config.appearance,
             subtitle_style,
             &config.subtitles.codepage,
+            config.subtitles.auto_load,
             active_subtitle_cue,
             subtitle_candidates,
         );
@@ -375,16 +375,18 @@ pub fn dispatch(action_json: String) -> napi_ohos::Result<String> {
         validate_bridge_action(&action, &capabilities).map_err(Error::from_reason)?;
         let state = &mut send_state.0;
         let backend = state.backend.clone();
-        let mut events: Vec<BridgeEvent> =
-            execute_action_with_backend(&mut state.controller, &backend, action)
-                .into_iter()
-                .map(BridgeEvent::from)
-                .collect();
+        let mut events: Vec<BridgeEvent> = Vec::new();
+        let controller_events =
+            execute_action_with_backend(&mut state.controller, &backend, action);
+        state
+            .event_assembler
+            .push_controller_events(&mut events, controller_events);
         state.pump_backend_events(&mut events);
         if discover {
-            events.push(BridgeEvent::SubtitlesDiscovered {
-                candidates: state.backend.subtitle_candidates().candidates,
-            });
+            let candidates = state.backend.subtitle_candidates().candidates;
+            state
+                .event_assembler
+                .push_discovery(&mut events, candidates);
         }
         state.observe_subtitle_cue(&mut events);
         serialize(&BridgeEventsResponse::new(events))
@@ -436,9 +438,10 @@ pub fn on_av_player_event(event_json: String) -> napi_ohos::Result<String> {
         state.pump_backend_events(&mut events);
         let translated = state.backend.handle_host_event(event);
         for playback_event in translated {
-            for controller_event in state.controller.handle_backend_event(playback_event) {
-                events.push(BridgeEvent::from(controller_event));
-            }
+            let controller_events = state.controller.handle_backend_event(playback_event);
+            state
+                .event_assembler
+                .push_controller_events(&mut events, controller_events);
         }
         state.observe_subtitle_cue(&mut events);
         serialize(&BridgeEventsResponse::new(events))

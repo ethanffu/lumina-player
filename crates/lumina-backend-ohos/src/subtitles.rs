@@ -244,7 +244,7 @@ impl SubtitleStyle {
         };
         Self {
             font_family: config.font.clone(),
-            font_scale_percent: (f64::from(config.scale) * 100.0).clamp(50.0, 300.0),
+            font_scale_percent: (f64::from(config.scale) * 100.0).clamp(50.0, 250.0),
             text_color_rgb: parse_hex_rgb(&config.color, 0x00FF_FFFF),
             background_color_rgb: 0x0000_0000,
             background_opacity_percent: (f64::from(config.bg_opacity) * 100.0).clamp(0.0, 100.0),
@@ -285,10 +285,12 @@ impl SubtitleStyle {
 
     /// Validate ranges and 24-bit RGB bounds.
     pub fn validate(&self) -> Result<(), String> {
+        // Shared `SubtitleConfig` clamps scale to 0.5..=2.5 (50%..=250%), so
+        // reject higher values instead of silently clamping after validation.
         if !self.font_scale_percent.is_finite()
-            || !(50.0..=300.0).contains(&self.font_scale_percent)
+            || !(50.0..=250.0).contains(&self.font_scale_percent)
         {
-            return Err("ohos: subtitle font_scale_percent must be between 50 and 300".to_string());
+            return Err("ohos: subtitle font_scale_percent must be between 50 and 250".to_string());
         }
         if !self.background_opacity_percent.is_finite()
             || !(0.0..=100.0).contains(&self.background_opacity_percent)
@@ -385,9 +387,22 @@ impl FromStr for SubtitleStylePreset {
     }
 }
 
-/// True when the path has a supported external subtitle extension.
+/// True when the path has an external subtitle extension accepted by the
+/// shared `lumina-core` parser (`.srt`, `.vtt`, `.ass`, `.ssa`).
+///
+/// The mobile model also enumerates MicroDVD `.sub` for wire compatibility,
+/// but `lumina-core` does not parse it, so OHOS rejects it consistently in
+/// validation, backend registration and the document-picker UI.
 pub fn is_supported_subtitle_path(path: &Path) -> bool {
-    SubtitleFormat::from_path(path).is_some_and(|format| format != SubtitleFormat::Other)
+    SubtitleFormat::from_path(path).is_some_and(|format| {
+        matches!(
+            format,
+            SubtitleFormat::Srt
+                | SubtitleFormat::WebVtt
+                | SubtitleFormat::Ass
+                | SubtitleFormat::Ssa
+        )
+    })
 }
 
 /// Resolve and validate a sandbox path or local `file://` URI supplied by the
@@ -509,7 +524,10 @@ pub fn discover_for_media(
         .map(|lang| lang.trim().to_ascii_lowercase())
         .filter(|lang| !lang.is_empty())
         .collect();
-    let mut paths = discover_external_subtitles(media_path);
+    let mut paths: Vec<PathBuf> = discover_external_subtitles(media_path)
+        .into_iter()
+        .filter(|path| is_supported_subtitle_path(path))
+        .collect();
     let mut scanned_directories = u32::from(media_path.parent().is_some_and(Path::is_dir));
     for extra in extra_search_paths {
         if !extra.is_dir() {
@@ -715,6 +733,23 @@ mod tests {
         invalid = style.clone();
         invalid.text_color_rgb = 0x0100_0000;
         assert!(invalid.validate().is_err());
+
+        // Boundary: shared SubtitleConfig clamps scale to 250%, so 250 passes
+        // and 251/300 are rejected instead of silently clamped after save.
+        let mut boundary = style.clone();
+        boundary.font_scale_percent = 250.0;
+        assert!(boundary.validate().is_ok());
+        boundary.font_scale_percent = 251.0;
+        assert!(boundary.validate().is_err());
+        boundary.font_scale_percent = 300.0;
+        assert!(boundary.validate().is_err());
+
+        assert!(is_supported_subtitle_path(Path::new("a.srt")));
+        assert!(is_supported_subtitle_path(Path::new("a.VTT")));
+        assert!(is_supported_subtitle_path(Path::new("a.ass")));
+        assert!(is_supported_subtitle_path(Path::new("a.ssa")));
+        assert!(!is_supported_subtitle_path(Path::new("a.sub")));
+        assert!(!is_supported_subtitle_path(Path::new("a.txt")));
     }
 
     #[test]

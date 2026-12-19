@@ -156,7 +156,7 @@ impl Inner {
     fn register_external_subtitle(&mut self, path: PathBuf) -> Result<i64, CoreError> {
         if !is_supported_subtitle_path(&path) {
             return Err(CoreError::InvalidInput(format!(
-                "ohos: unsupported subtitle format for '{}' (supported: srt, ass, ssa, vtt)",
+                "ohos: unsupported subtitle format for '{}' (supported: srt, vtt, ass, ssa)",
                 path.display()
             )));
         }

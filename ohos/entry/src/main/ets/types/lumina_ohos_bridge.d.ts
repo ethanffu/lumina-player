@@ -57,6 +57,7 @@ declare module 'liblumina_ohos_bridge.so' {
      * last_error, surface_id, surface_bound, plus additive P2 fields:
      * appearance (shared AppearanceConfig: language, theme_mode, accent_color,
      * hud_opacity, hud_auto_hide_secs, ...), subtitle_delay, subtitle_codepage,
+     * subtitle_auto_load,
      * subtitle_style (font_family, font_scale_percent, text_color_rgb,
      * background_color_rgb, background_opacity_percent, outline_color_rgb,
      * outline_enabled, outline_size, bold, italic, alignment,

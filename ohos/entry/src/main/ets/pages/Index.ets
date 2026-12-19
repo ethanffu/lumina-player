@@ -175,6 +175,7 @@ interface BridgeSnapshot {
   subtitle_visible?: boolean;
   subtitle_delay?: number;
   subtitle_codepage?: string;
+  subtitle_auto_load?: boolean;
   subtitle_style?: BridgeSubtitleStyle;
   active_subtitle_cue?: BridgeSubtitleCue | null;
   subtitle_candidates?: BridgeSubtitleCandidate[];
@@ -278,6 +279,9 @@ const FALLBACK_SHORTCUTS: BridgeShortcutDefinition[] = [
   { id: 'volume_up', chord: 'up', action: 'set_volume', label_key: 'ActionVolumeUp' },
   { id: 'volume_down', chord: 'down', action: 'set_volume', label_key: 'ActionVolumeDown' },
   { id: 'mute', chord: 'm', action: 'set_muted', label_key: 'ActionMute' },
+  { id: 'speed_down', chord: '[', action: 'set_speed', label_key: 'ActionSpeedDown' },
+  { id: 'speed_up', chord: ']', action: 'set_speed', label_key: 'ActionSpeedUp' },
+  { id: 'speed_reset', chord: 'backspace', action: 'set_speed', label_key: 'ActionSpeedReset' },
   { id: 'toggle_fullscreen', chord: 'f', action: 'toggle_fullscreen', label_key: 'ActionFullscreen' },
   { id: 'exit_fullscreen', chord: 'escape/back', action: 'exit_fullscreen', label_key: 'ActionExitFullscreen' },
   { id: 'rotate_orientation', chord: 'r', action: 'rotate_orientation', label_key: 'Rotate' },
@@ -286,8 +290,7 @@ const FALLBACK_SHORTCUTS: BridgeShortcutDefinition[] = [
   { id: 'cycle_subtitle', chord: 'v', action: 'cycle_subtitle_track', label_key: 'ActionCycleSubtitle' },
   { id: 'toggle_subtitles', chord: 'u', action: 'toggle_subtitle_visibility', label_key: 'ActionToggleSubVisibility' },
   { id: 'cycle_audio', chord: 'a', action: 'cycle_audio_track', label_key: 'ActionCycleAudio' },
-  { id: 'focus_next', chord: 'tab', action: 'focus_next', label_key: 'ShortcutFocusNext' },
-  { id: 'focus_previous', chord: 'shift+tab', action: 'focus_previous', label_key: 'ShortcutFocusPrevious' }
+  { id: 'focus_next', chord: 'tab', action: 'focus_next', label_key: 'ohos.shortcut.focusNext' }
 ];
 
 const FOCUS_IDS: string[] = [
@@ -356,6 +359,8 @@ struct Index {
   private p2ThemesLocale: boolean = false;
   private p2Shortcuts: boolean = false;
   private subtitleStyleDirty: boolean = false;
+  private textInputFocused: boolean = false;
+  private pickerActive: boolean = false;
 
   @State isWideLayout: boolean = false;
   @State status: string = 'idle';
@@ -719,7 +724,7 @@ struct Index {
 
   private applySubtitleStyleFromSnapshot(style: BridgeSubtitleStyle): void {
     if (style.font_scale_percent !== undefined && Number.isFinite(style.font_scale_percent)) {
-      this.subtitleScalePercent = Math.min(300, Math.max(50, Math.round(style.font_scale_percent)));
+      this.subtitleScalePercent = Math.min(250, Math.max(50, Math.round(style.font_scale_percent)));
     }
     if (style.text_color_rgb !== undefined && Number.isFinite(style.text_color_rgb)) {
       this.subtitleColorHex = this.rgbToHex(style.text_color_rgb);
@@ -792,6 +797,9 @@ struct Index {
 
   private shortcutIdForEvent(keyText: string, keyCode: number): string {
     const text: string = keyText.toLowerCase();
+    if (text === 'backspace' || keyCode === 2055) {
+      return 'speed_reset';
+    }
     if (text === ' ' || text === 'space' || text === 'spacebar' || keyCode === 2050 || keyCode === 85 || keyCode === 10) {
       return 'play_pause';
     }
@@ -850,12 +858,18 @@ struct Index {
     if (event.type !== KeyType.Down || !this.shortcutsSupported) {
       return;
     }
+    // Ignore shortcuts while a text input or the document picker owns focus so
+    // typing a URL/subtitle hex color never triggers player actions.
+    if (this.textInputFocused || this.pickerActive) {
+      return;
+    }
     const keyText: string = event.keyText !== undefined ? event.keyText : '';
     const keyCode: number = typeof event.keyCode === 'number' ? event.keyCode : 0;
     const id: string = this.shortcutIdForEvent(keyText, keyCode);
     if (id.length === 0) {
       return;
     }
+    event.stopPropagation();
     this.handleShortcutId(id);
   }
 
@@ -880,10 +894,6 @@ struct Index {
     }
     if (id === 'focus_next') {
       this.moveFocus(1);
-      return;
-    }
-    if (id === 'focus_previous') {
-      this.moveFocus(-1);
       return;
     }
     this.dispatchShortcut(id);
@@ -1350,6 +1360,7 @@ struct Index {
         }
       }
       this.subtitleVisible = snap.subtitle_visible !== false;
+      this.subtitleAutoLoad = snap.subtitle_auto_load !== false;
       const delay = snap.subtitle_delay;
       if (delay !== undefined && Number.isFinite(delay)) {
         this.subtitleDelaySecs = delay;
@@ -1696,6 +1707,7 @@ struct Index {
   }
 
   private async pickAndImportSubtitle(): Promise<void> {
+    this.pickerActive = true;
     try {
       const context = this.getAbilityContext();
       if (context === undefined) {
@@ -1712,8 +1724,8 @@ struct Index {
       const uri: string = uris[0];
       const fileName: string = this.safeFileName(uri).toLowerCase();
       if (!(fileName.endsWith('.srt') || fileName.endsWith('.vtt') || fileName.endsWith('.ass') || fileName.endsWith('.ssa'))) {
-        this.setMessage(this.l10n('P2SubtitleDiscoveryHint', 'Find sidecar and online subtitles for the current media')
-          + ' (.srt/.vtt/.ass/.ssa)', true);
+        this.setMessage(this.l10n('ohos.subtitle.unsupportedFormat',
+          'Unsupported subtitle format (use .srt, .vtt, .ass or .ssa)'), true);
         return;
       }
       const subtitleDir: string = context.filesDir + '/subtitles';
@@ -1745,6 +1757,8 @@ struct Index {
       const e = err as BusinessError;
       const prefix: string = this.getString($r('app.string.msg_import_failed'), 'Failed to copy selected file into the app sandbox');
       this.setMessage(prefix + ': ' + this.errorMessage(e), true);
+    } finally {
+      this.pickerActive = false;
     }
   }
 
@@ -1800,6 +1814,7 @@ struct Index {
   }
 
   private async pickAndImportMedia(enqueue: boolean): Promise<void> {
+    this.pickerActive = true;
     try {
       const context = this.getAbilityContext();
       if (context === undefined) {
@@ -1855,6 +1870,8 @@ struct Index {
       const e = err as BusinessError;
       const prefix: string = this.getString($r('app.string.msg_import_failed'), 'Failed to copy selected file into the app sandbox');
       this.setMessage(prefix + ': ' + this.errorMessage(e), true);
+    } finally {
+      this.pickerActive = false;
     }
   }
 
@@ -2115,6 +2132,12 @@ struct Index {
         .fontSize(14)
         .fontColor(this.primaryTextColor())
         .backgroundColor(this.cardBackgroundColor())
+        .onFocus(() => {
+          this.textInputFocused = true;
+        })
+        .onBlur(() => {
+          this.textInputFocused = false;
+        })
         .onChange((value: string) => {
           this.urlInput = value;
         })
@@ -2473,7 +2496,7 @@ struct Index {
       }.width('100%')
 
       if (this.activeSubtitlePath.length > 0) {
-        Text(this.l10n('SubtitleActive', 'Active subtitle') + ': ' + this.activeSubtitlePath)
+        Text(this.l10n('ohos.subtitle.active', 'Active subtitle') + ': ' + this.activeSubtitlePath)
           .fontSize(12)
           .fontColor(this.secondaryTextColor())
           .maxLines(1)
@@ -2513,7 +2536,7 @@ struct Index {
               }
               .layoutWeight(1)
               .alignItems(HorizontalAlign.Start)
-              Button(this.l10n('SubtitleUse', 'Use'))
+              Button(this.l10n('ohos.subtitle.use', 'Use'))
                 .fontSize(11)
                 .enabled(this.subtitleDiscoverySupported)
                 .onClick(() => {
@@ -2542,7 +2565,7 @@ struct Index {
             .fontSize(12)
             .fontColor(this.accentSolid())
         }.width('100%')
-        Slider({ value: this.subtitleScalePercent, min: 50, max: 300, step: 5 })
+        Slider({ value: this.subtitleScalePercent, min: 50, max: 250, step: 5 })
           .width('100%')
           .onChange((value: number, mode: SliderChangeMode) => {
             void mode;
@@ -2579,6 +2602,12 @@ struct Index {
             .fontColor(this.primaryTextColor())
             .backgroundColor(this.cardBackgroundColor())
             .layoutWeight(1)
+            .onFocus(() => {
+              this.textInputFocused = true;
+            })
+            .onBlur(() => {
+              this.textInputFocused = false;
+            })
             .onChange((value: string) => {
               this.subtitleColorHex = value;
               this.subtitleStyleDirty = true;
@@ -2599,6 +2628,12 @@ struct Index {
             .fontColor(this.primaryTextColor())
             .backgroundColor(this.cardBackgroundColor())
             .width(90)
+            .onFocus(() => {
+              this.textInputFocused = true;
+            })
+            .onBlur(() => {
+              this.textInputFocused = false;
+            })
             .onChange((value: string) => {
               this.subtitleOutlineColorHex = value;
               this.subtitleStyleDirty = true;
@@ -2633,8 +2668,8 @@ struct Index {
             }
           })
         Button(this.l10n('SettingsSubtitleBold', 'Bold text') + ': ' + (this.subtitleBold
-          ? this.l10n('ToggleOn', 'On')
-          : this.l10n('ToggleOff', 'Off')))
+          ? this.l10n('On', 'On')
+          : this.l10n('Off', 'Off')))
           .fontSize(11)
           .width('100%')
           .backgroundColor(this.subtitleBold ? this.accentSolid() : this.cardBackgroundColor())
@@ -2643,7 +2678,7 @@ struct Index {
             this.subtitleBold = !this.subtitleBold;
             this.subtitleStyleDirty = true;
           })
-        Button(this.l10n('SubtitleApplyStyle', 'Apply subtitle style'))
+        Button(this.l10n('ohos.subtitle.applyStyle', 'Apply subtitle style'))
           .fontSize(12)
           .width('100%')
           .backgroundColor(this.accentSolid())
@@ -2677,8 +2712,8 @@ struct Index {
           .fontColor(this.primaryTextColor())
           .layoutWeight(1)
         Button(this.shortcutsHelpVisible
-          ? this.l10n('ShortcutsHide', 'Hide shortcuts')
-          : this.l10n('ShortcutsShow', 'Show shortcuts'))
+          ? this.l10n('ohos.shortcuts.hide', 'Hide shortcuts')
+          : this.l10n('ohos.shortcuts.show', 'Show shortcuts'))
           .fontSize(11)
           .enabled(this.shortcutsSupported)
           .onClick(() => {
@@ -2733,7 +2768,7 @@ struct Index {
   @Builder
   exemptionsSection() {
     Column({ space: 6 }) {
-      Text(this.l10n('UnavailableFeatures', 'Platform limitations'))
+      Text(this.l10n('ohos.platform.limitations', 'Platform limitations'))
         .fontSize(15)
         .fontWeight(FontWeight.Bold)
         .fontColor(this.primaryTextColor())

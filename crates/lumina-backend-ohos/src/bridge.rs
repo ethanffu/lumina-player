@@ -253,7 +253,7 @@ pub fn validate_bridge_action(
             let path = resolve_sandbox_path(path).map_err(invalid)?;
             if !is_supported_subtitle_path(&path) {
                 return Err(invalid(format!(
-                    "unsupported subtitle format for '{}' (supported: srt, ass, ssa, vtt)",
+                    "unsupported subtitle format for '{}' (supported: srt, vtt, ass, ssa)",
                     path.display()
                 )));
             }
@@ -498,10 +498,15 @@ fn shortcut(id: &str, chord: &str, action: &str, label_key: &str) -> BridgeShort
 }
 
 /// Discoverable keyboard/pointer/remote shortcut help definitions.
+///
+/// Every entry uses an unmodified key/chord that the ArkTS `shortcutIdForEvent`
+/// handler maps directly (no modifier state is required), or is a window/
+/// navigation action handled by the shell. `label_key` values are Prism shared
+/// catalog ids where available; missing labels use the documented OHOS-local
+/// `ohos.*` namespace.
 pub fn ohos_shortcuts() -> Vec<BridgeShortcutDefinition> {
     vec![
         shortcut("play_pause", "space", "toggle_pause", "ActionPlayPause"),
-        shortcut("stop", "shift+space", "stop", "ActionQuit"),
         shortcut(
             "seek_backward",
             "left",
@@ -513,18 +518,6 @@ pub fn ohos_shortcuts() -> Vec<BridgeShortcutDefinition> {
             "right",
             "seek_relative",
             "ActionSeekForward",
-        ),
-        shortcut(
-            "seek_backward_large",
-            "shift+left",
-            "seek_relative",
-            "ActionSeekBackwardLarge",
-        ),
-        shortcut(
-            "seek_forward_large",
-            "shift+right",
-            "seek_relative",
-            "ActionSeekForwardLarge",
         ),
         shortcut("volume_up", "up", "set_volume", "ActionVolumeUp"),
         shortcut("volume_down", "down", "set_volume", "ActionVolumeDown"),
@@ -560,19 +553,7 @@ pub fn ohos_shortcuts() -> Vec<BridgeShortcutDefinition> {
             "ActionToggleSubVisibility",
         ),
         shortcut("cycle_audio", "a", "cycle_audio_track", "ActionCycleAudio"),
-        shortcut(
-            "cycle_repeat",
-            "shift+r",
-            "cycle_repeat_mode",
-            "ActionCycleProfile",
-        ),
-        shortcut("focus_next", "tab", "focus_next", "P2KeyboardShortcuts"),
-        shortcut(
-            "focus_previous",
-            "shift+tab",
-            "focus_previous",
-            "P2KeyboardShortcuts",
-        ),
+        shortcut("focus_next", "tab", "focus_next", "ohos.shortcut.focusNext"),
     ]
 }
 
@@ -584,11 +565,9 @@ pub fn ohos_shortcut(id: &str) -> Option<BridgeShortcutDefinition> {
 fn execute_shortcut(controller: &mut PlaybackController, id: &str) -> Vec<ControllerEvent> {
     match id {
         "play_pause" => controller.toggle_pause(),
-        "stop" => controller.stop(),
-        "seek_backward" => controller.seek_relative(-10.0),
-        "seek_forward" => controller.seek_relative(10.0),
-        "seek_backward_large" => controller.seek_relative(-30.0),
-        "seek_forward_large" => controller.seek_relative(30.0),
+        // Matches Prism `ActionSeekBackward`/`ActionSeekForward` labels (5s).
+        "seek_backward" => controller.seek_relative(-5.0),
+        "seek_forward" => controller.seek_relative(5.0),
         "volume_up" => {
             let max = controller.capabilities().volume_max;
             let next = (controller.snapshot().volume + 10.0).clamp(0.0, max);
@@ -617,7 +596,6 @@ fn execute_shortcut(controller: &mut PlaybackController, id: &str) -> Vec<Contro
         "cycle_subtitle" => controller.cycle_subtitle_track(),
         "toggle_subtitles" => controller.toggle_subtitle_visibility(),
         "cycle_audio" => controller.cycle_audio_track(),
-        "cycle_repeat" => controller.cycle_repeat_mode(),
         // Window/navigation shortcuts are handled by the ArkTS shell.
         _ => Vec::new(),
     }
@@ -694,6 +672,46 @@ impl SubtitleCueTracker {
                 end_secs: None,
             },
         })
+    }
+}
+
+/// Pure bridge event assembly used by the NAPI layer on every dispatch,
+/// poll/event translation and discovery command.
+#[derive(Debug, Default)]
+pub struct BridgeEventAssembler {
+    cue_tracker: SubtitleCueTracker,
+}
+
+impl BridgeEventAssembler {
+    /// Reset transient cue state.
+    pub fn reset(&mut self) {
+        self.cue_tracker.reset();
+    }
+
+    /// Append mapped controller events in order.
+    pub fn push_controller_events(
+        &mut self,
+        events: &mut Vec<BridgeEvent>,
+        controller_events: impl IntoIterator<Item = ControllerEvent>,
+    ) {
+        events.extend(controller_events.into_iter().map(BridgeEvent::from));
+    }
+
+    /// Append the `SubtitlesDiscovered` event with the cached candidates.
+    pub fn push_discovery(
+        &mut self,
+        events: &mut Vec<BridgeEvent>,
+        candidates: Vec<ExternalSubtitleCandidate>,
+    ) {
+        events.push(BridgeEvent::SubtitlesDiscovered { candidates });
+    }
+
+    /// Observe the active cue and append a `SubtitleCueChanged` event only when
+    /// the cue text/timing transitioned (including clearing a previous cue).
+    pub fn observe_cue(&mut self, events: &mut Vec<BridgeEvent>, cue: Option<(&str, f64, f64)>) {
+        if let Some(event) = self.cue_tracker.observe(cue) {
+            events.push(event);
+        }
     }
 }
 
@@ -844,6 +862,10 @@ pub struct BridgeSnapshot {
     /// External subtitle codepage override (`auto` or encoding label).
     #[serde(default)]
     pub subtitle_codepage: String,
+    /// Shared `SubtitleConfig::auto_load` preference used by the shell to gate
+    /// automatic first-sidecar loading after local media opens.
+    #[serde(default = "default_subtitle_auto_load")]
+    pub subtitle_auto_load: bool,
     /// Basic subtitle style normalized for the ArkTS overlay renderer.
     #[serde(default)]
     pub subtitle_style: SubtitleStyle,
@@ -870,6 +892,10 @@ pub struct BridgeSnapshot {
     pub exemptions: BridgeExemptions,
 }
 
+fn default_subtitle_auto_load() -> bool {
+    true
+}
+
 impl BridgeSnapshot {
     /// Project core controller state into the bridge DTO.
     pub fn project(snapshot: &PlayerSnapshot, playlist: &Playlist, viewport: ViewportSize) -> Self {
@@ -892,6 +918,7 @@ impl BridgeSnapshot {
             &AppearanceConfig::default(),
             SubtitleStyle::from_config(&default_config),
             &default_config.codepage,
+            default_config.auto_load,
             None,
             Vec::new(),
         )
@@ -908,6 +935,7 @@ impl BridgeSnapshot {
         appearance: &AppearanceConfig,
         subtitle_style: SubtitleStyle,
         subtitle_codepage: &str,
+        subtitle_auto_load: bool,
         active_subtitle_cue: Option<SubtitleCue>,
         subtitle_candidates: Vec<ExternalSubtitleCandidate>,
     ) -> Self {
@@ -963,6 +991,7 @@ impl BridgeSnapshot {
             appearance: appearance.clone(),
             subtitle_delay: snapshot.subtitle_delay,
             subtitle_codepage: subtitle_codepage.to_string(),
+            subtitle_auto_load,
             subtitle_style,
             active_subtitle_cue,
             subtitle_candidates,

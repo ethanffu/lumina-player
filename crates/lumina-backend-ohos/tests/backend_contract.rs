@@ -4,8 +4,9 @@ use std::sync::Arc;
 use crossbeam_channel::{Receiver, TryRecvError};
 use lumina_backend_ohos::{
     AvPlayerBackend, AvPlayerCapabilities, AvPlayerEvent, AvPlayerEventKind, AvPlayerOpKind,
-    AvPlayerState, BridgeAction, BridgeCapabilitiesResponse, BridgeCapabilityMetadata,
-    BridgeSnapshot, CommandKind, OHOS_API_VERSION, ParityCapabilitiesProjection, SpeedRange,
+    AvPlayerState, BridgeAction, BridgeCapabilitiesResponse, BridgeCapabilityMetadata, BridgeEvent,
+    BridgeEventAssembler, BridgeEventsResponse, BridgeSnapshot, CommandKind,
+    ExternalSubtitleCandidate, OHOS_API_VERSION, ParityCapabilitiesProjection, SpeedRange,
     SubtitleCue, SubtitleCueTracker, SubtitleFormat, SubtitleStyle, UiCapabilityProjection,
     ViewportSize, execute_action, execute_action_with_backend, ohos_shortcut, ohos_shortcuts,
     parse_bridge_action, validate_bridge_action,
@@ -1865,13 +1866,26 @@ fn subtitle_and_appearance_actions_persist_shared_config_and_snapshot() {
     assert_eq!(persisted.subtitles.border_size, 3.0);
     assert_eq!(persisted.subtitles.color, "#FFFF00");
 
-    // Invalid style payloads fail cleanly.
+    // Invalid style payloads fail cleanly, including 300% (shared config caps
+    // scale at 250%).
     let invalid = parse_bridge_action(
         r#"{"action":"set_subtitle_style","style":{"font_scale_percent":999.0}}"#,
     )
     .unwrap();
     let err = validate_bridge_action(&invalid, &AvPlayerCapabilities::ohos_v1()).unwrap_err();
     assert!(err.starts_with("invalid_action:"), "{err}");
+    let over_cap = parse_bridge_action(
+        r#"{"action":"set_subtitle_style","style":{"font_scale_percent":300.0}}"#,
+    )
+    .unwrap();
+    let err = validate_bridge_action(&over_cap, &AvPlayerCapabilities::ohos_v1()).unwrap_err();
+    assert!(err.starts_with("invalid_action:"), "{err}");
+    assert!(err.contains("250"), "{err}");
+    let at_cap = parse_bridge_action(
+        r#"{"action":"set_subtitle_style","style":{"font_scale_percent":250.0}}"#,
+    )
+    .unwrap();
+    assert!(validate_bridge_action(&at_cap, &AvPlayerCapabilities::ohos_v1()).is_ok());
     let missing = parse_bridge_action(r#"{"action":"set_subtitle_style"}"#).unwrap();
     assert!(validate_bridge_action(&missing, &AvPlayerCapabilities::ohos_v1()).is_err());
 
@@ -1901,11 +1915,13 @@ fn subtitle_and_appearance_actions_persist_shared_config_and_snapshot() {
         &controller.config().appearance,
         SubtitleStyle::from_config(&controller.config().subtitles),
         &controller.config().subtitles.codepage,
+        controller.config().subtitles.auto_load,
         None,
         Vec::new(),
     );
     let value = serde_json::to_value(&snapshot).unwrap();
     assert_eq!(value["appearance"]["language"], "zh_cn");
+    assert_eq!(value["subtitle_auto_load"], true);
     assert_eq!(value["appearance"]["theme_mode"], "dark");
     assert_eq!(value["appearance"]["accent_color"], "violet");
     assert_eq!(value["subtitle_style"]["bold"], serde_json::json!(true));
@@ -1914,6 +1930,32 @@ fn subtitle_and_appearance_actions_persist_shared_config_and_snapshot() {
             .as_array()
             .is_some_and(|items| !items.is_empty())
     );
+
+    // Shared auto_load=false is projected additively so the shell can gate
+    // automatic sidecar loading on the persisted config value.
+    let mut auto_config = Config::default();
+    auto_config.subtitles.auto_load = false;
+    let backend2 = Arc::new(AvPlayerBackend::new());
+    let backend_trait2: Arc<dyn PlaybackBackend> = backend2.clone();
+    let controller2 = PlaybackController::new(
+        backend_trait2,
+        LibraryDb::open_in_memory().unwrap(),
+        auto_config,
+    );
+    let snapshot2 = BridgeSnapshot::project_full(
+        controller2.snapshot(),
+        controller2.playlist(),
+        backend2.viewport(),
+        None,
+        &controller2.config().appearance,
+        SubtitleStyle::from_config(&controller2.config().subtitles),
+        &controller2.config().subtitles.codepage,
+        controller2.config().subtitles.auto_load,
+        None,
+        Vec::new(),
+    );
+    let value2 = serde_json::to_value(&snapshot2).unwrap();
+    assert_eq!(value2["subtitle_auto_load"], false);
 }
 
 #[test]
@@ -1996,7 +2038,7 @@ fn shortcuts_map_to_controller_actions_and_validate_unknown_ids() {
     }
     let seek = parse_bridge_action(r#"{"action":"shortcut","id":"seek_forward"}"#).unwrap();
     let _ = execute_action(&mut controller, seek);
-    assert!(controller.snapshot().position >= 10.0);
+    assert!((controller.snapshot().position - 5.0).abs() < 0.01);
 }
 
 #[test]
@@ -2074,11 +2116,19 @@ fn external_subtitle_discovery_parse_style_and_cue_tracking() {
             .all(|candidate| candidate.display_name != "unrelated.srt")
     );
 
-    // Bridge action validation rejects unsupported formats/missing files.
+    // Bridge action validation rejects unsupported formats/missing files,
+    // including `.sub` (not parsed by lumina-core).
     let unsupported =
         parse_bridge_action(r#"{"action":"add_external_subtitle","path":"/tmp/movie.txt"}"#)
             .unwrap();
     assert!(validate_bridge_action(&unsupported, &AvPlayerCapabilities::ohos_v1()).is_err());
+    let sub = dir.path().join("movie.sub");
+    std::fs::write(&sub, "{100}{200}ignored").unwrap();
+    let sub_action = BridgeAction::AddExternalSubtitle {
+        path: sub.to_string_lossy().into_owned(),
+    };
+    let err = validate_bridge_action(&sub_action, &AvPlayerCapabilities::ohos_v1()).unwrap_err();
+    assert!(err.contains("supported: srt, vtt, ass, ssa"), "{err}");
 
     let config_path = dir.path().join("config.toml");
     let backend = Arc::new(AvPlayerBackend::new());
@@ -2169,6 +2219,7 @@ fn external_subtitle_discovery_parse_style_and_cue_tracking() {
             &controller.config().appearance,
             SubtitleStyle::from_config(&controller.config().subtitles),
             &controller.config().subtitles.codepage,
+            controller.config().subtitles.auto_load,
             active_cue,
             backend.subtitle_candidates().candidates,
         );
@@ -2226,4 +2277,190 @@ fn external_subtitle_discovery_parse_style_and_cue_tracking() {
             "end_secs": null
         })
     );
+}
+
+#[test]
+fn advertised_shortcuts_have_prism_or_local_labels_and_shell_mappings() {
+    use std::collections::HashSet;
+
+    let catalog = include_str!("../../../crates/lumina-ui/assets/i18n_catalog.tsv");
+    let catalog_keys: HashSet<&str> = catalog
+        .lines()
+        .filter(|line| !line.starts_with('#') && !line.trim().is_empty())
+        .filter_map(|line| line.split('\t').next())
+        .collect();
+    let localization = include_str!("../../../ohos/entry/src/main/ets/common/Localization.ets");
+    let index_ets = include_str!("../../../ohos/entry/src/main/ets/pages/Index.ets");
+
+    // Every Prism id used by Localization.ets must exist in the shared catalog;
+    // OHOS-local additions must be explicitly namespaced with `ohos.`.
+    for line in localization.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("case '")
+            && let Some(key) = rest.split('\'').next()
+        {
+            assert!(
+                catalog_keys.contains(key) || key.starts_with("ohos."),
+                "Localization.ets key '{key}' is neither in the Prism catalog nor ohos.*"
+            );
+        }
+    }
+
+    let mapping_start = index_ets
+        .find("private shortcutIdForEvent")
+        .expect("shell shortcutIdForEvent exists");
+    let mapping_end = index_ets[mapping_start..]
+        .find("private handleKeyEvent")
+        .expect("shell handleKeyEvent follows shortcutIdForEvent")
+        + mapping_start;
+    let mapping_body = &index_ets[mapping_start..mapping_end];
+
+    // Every advertised shortcut must have a valid Prism/local label, a direct
+    // shell key mapping (`return '<id>';` + chord token literal), and a matching
+    // local fallback row.
+    for item in ohos_shortcuts() {
+        let prism_label = catalog_keys.contains(item.label_key.as_str());
+        let local_label = item.label_key.starts_with("ohos.")
+            && localization.contains(&format!("case '{}':", item.label_key));
+        assert!(
+            prism_label || local_label,
+            "shortcut {} has invalid label_key '{}'",
+            item.id,
+            item.label_key
+        );
+        assert!(
+            mapping_body.contains(&format!("return '{}';", item.id)),
+            "shell key handler is missing a mapping for advertised shortcut {}",
+            item.id
+        );
+        for chord_alias in item.chord.split('/') {
+            assert!(
+                mapping_body.contains(&format!("'{chord_alias}'")),
+                "shell key handler is missing chord token '{chord_alias}' for shortcut {}",
+                item.id
+            );
+        }
+        let expected_fallback = format!(
+            "{{ id: '{}', chord: '{}', action: '{}', label_key: '{}' }}",
+            item.id, item.chord, item.action, item.label_key
+        );
+        assert!(
+            index_ets.contains(&expected_fallback),
+            "FALLBACK_SHORTCUTS is out of sync for {}: expected {expected_fallback}",
+            item.id
+        );
+    }
+
+    // Focus/input isolation and event consumption are locked in the shell.
+    assert!(index_ets.contains("if (this.textInputFocused || this.pickerActive)"));
+    assert!(index_ets.contains("event.stopPropagation();"));
+    assert!(index_ets.contains(".onFocus(() => {"));
+    assert!(index_ets.contains(".onBlur(() => {"));
+
+    // Prism's seek labels are 5s; the bridge must execute the same step.
+    assert_eq!(
+        ohos_shortcut("seek_backward").unwrap().label_key,
+        "ActionSeekBackward"
+    );
+    assert_eq!(
+        ohos_shortcut("seek_forward").unwrap().label_key,
+        "ActionSeekForward"
+    );
+    assert_eq!(ohos_shortcut("stop"), None);
+    assert_eq!(ohos_shortcut("seek_backward_large"), None);
+    assert_eq!(ohos_shortcut("seek_forward_large"), None);
+    assert_eq!(ohos_shortcut("focus_previous"), None);
+    // Reachable entries include backspace and tab mappings.
+    assert!(index_ets.contains("return 'speed_reset';"));
+    assert!(index_ets.contains("return 'focus_next';"));
+
+    // Theme tokens use exact ARGB accent tokens (sky soft_bg typo fixed) and
+    // the dark card matches the Prism menu token; light card is opaque.
+    let theme_tokens = include_str!("../../../ohos/entry/src/main/ets/common/ThemeTokens.ets");
+    for token in [
+        "#3860B1FB",
+        "#E61D79CD",
+        "#E66B22C9",
+        "#E627C478",
+        "#E6CD911D",
+        "#E6C5265F",
+        "#E6C94A22",
+        "#D9121217",
+        "#FFFFFF",
+    ] {
+        assert!(theme_tokens.contains(token), "ThemeTokens missing {token}");
+    }
+    assert!(!theme_tokens.contains("#3896B1FB"));
+}
+
+#[test]
+fn bridge_event_assembler_orders_controller_discovery_and_cue_events() {
+    let mut assembler = BridgeEventAssembler::default();
+    let mut events = Vec::new();
+    assembler.push_controller_events(
+        &mut events,
+        vec![
+            ControllerEvent::StateChanged,
+            ControllerEvent::Osd(OsdMessage::Volume(50.0)),
+        ],
+    );
+    let candidate = ExternalSubtitleCandidate {
+        uri: "/sandbox/movie.en.srt".to_string(),
+        display_name: "movie.en.srt".to_string(),
+        language: "en".to_string(),
+        format: SubtitleFormat::Srt,
+        size_bytes: 42,
+        match_score: 90,
+    };
+    assembler.push_discovery(&mut events, vec![candidate.clone()]);
+    assembler.observe_cue(&mut events, Some(("Hello", 1.0, 2.0)));
+    // Unchanged cue must not duplicate an event.
+    assembler.observe_cue(&mut events, Some(("Hello", 1.0, 2.0)));
+    assembler.observe_cue(&mut events, None);
+
+    assert_eq!(events.len(), 5);
+    assert_eq!(events[0], BridgeEvent::StateChanged);
+    assert_eq!(
+        events[1],
+        BridgeEvent::Osd {
+            kind: "volume".to_string(),
+            text: "Volume 50%".to_string()
+        }
+    );
+    assert_eq!(
+        events[2],
+        BridgeEvent::SubtitlesDiscovered {
+            candidates: vec![candidate]
+        }
+    );
+    assert_eq!(
+        events[3],
+        BridgeEvent::SubtitleCueChanged {
+            text: Some("Hello".to_string()),
+            start_secs: Some(1.0),
+            end_secs: Some(2.0)
+        }
+    );
+    assert_eq!(
+        events[4],
+        BridgeEvent::SubtitleCueChanged {
+            text: None,
+            start_secs: None,
+            end_secs: None
+        }
+    );
+
+    let envelope = BridgeEventsResponse::new(events);
+    let value = serde_json::to_value(&envelope).unwrap();
+    assert_eq!(value["events"][1]["event"], "osd");
+    assert_eq!(value["events"][2]["event"], "subtitles_discovered");
+    assert_eq!(value["events"][2]["candidates"][0]["format"], "srt");
+    assert_eq!(value["events"][3]["event"], "subtitle_cue_changed");
+    assert_eq!(value["events"][4]["text"], serde_json::Value::Null);
+
+    // Reset makes the next cue emit a fresh event even with identical text.
+    assembler.reset();
+    let mut after = Vec::new();
+    assembler.observe_cue(&mut after, Some(("Next", 0.5, 1.0)));
+    assert_eq!(after.len(), 1);
 }
