@@ -55,6 +55,38 @@ Keel-owned mobile shared-core crate for **Lumina Player** (Item 100, W1 T1/T2).
   mapping the seven parity-matrix core-experience groups to shared helpers,
   platform equivalents for Skiff/Sextant/Lantern, degradation rules and
   unverified Linux-host assumptions.
+- `src/models/**` — English-documented pure-data mobile P2/P3 domain models
+  (all `Default` + `validate()`): library entries/scan/resume
+  (`models::library`), history/playlists/favorites/search (`models::history`),
+  external subtitle discovery and basic styling sets
+  (`models::subtitles`), playback profiles and smart chapter skip
+  (`models::profiles`), bookmarks (`models::bookmarks`), watch stats/sleep
+  timer/continue watching (`models::watch`) and danmaku config
+  (`models::danmaku`). No I/O, runtime, GPUI, libmpv or `lumina-core` coupling.
+- `src/p2p3_capabilities.rs` — additive P2/P3 capability reporting:
+  `UiParityFeature` / `UiParityCapabilities` mirror Compass's 35 shared
+  `ParityFeature` snake_case identifiers locally (std-only, no `lumina-core`
+  dependency) as the single canonical mobile P2/P3 model, defaulting all flags
+  off/false and preserving unknown/future strings on parse. The six legacy
+  `UiP2PlatformCapabilities` booleans remain derived additive aliases with the
+  exact conjunction mapping documented in the contract. `UiMobileFeatureGroup`
+  maps all 18 P2/P3 parity groups to the canonical flags (with P2/P3 tiers);
+  `UiP2P3CapabilityView` combines the existing core snapshot with the canonical
+  parity model without changing existing P2 behavior. `UiExemptFeature` fixes
+  exactly the three owner-approved exemptions (GLSL/mpv-only filters, yt-dlp,
+  ffmpeg CLI-dependent features) as separate deny flags, never part of the 35
+  and never declarable supported, with reasons; `UiMobileShell`,
+  `UiDegradeAction`, `UiDegradePolicy` and `UiDegradeDecision` report explicit
+  per-shell `disable`/`hide`/`explain` degradation.
+- `src/ffi_contract.rs`, `src/wire_json.rs` — serde-free typed FFI wire DTOs and
+  helpers (`UiMobileCapabilitiesWire`, `UiWireNaming`, `encode_degrade_decisions`,
+  canonical 35-feature/legacy-P2/exemption key tables) with a crate-private
+  minimal JSON reader/writer for legacy-payload fallback and round-trip tests.
+- `docs/mobile-p2p3-ffi-contract.md` and `docs/mobile-p2p3-ffi-schema.json` —
+  English FFI contract and JSON Schema draft 2020-12 definitions for the
+  Kotlin/Swift/ArkTS shell boundary covering the new models, additive
+  capability fields, fixed exemptions, degradation decisions, per-bridge
+  camelCase/snake_case expectations and legacy fallback rules.
 
 The only external dependency is `parking_lot = "0.12"` (matches the workspace
 pin) for `FrameExchange`. There are no GPUI, libmpv, `lumina-core` or serde
