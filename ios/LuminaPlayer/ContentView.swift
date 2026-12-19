@@ -24,11 +24,7 @@ struct ContentView: View {
         .tint(model.accentColor)
         .preferredColorScheme(model.preferredColorScheme)
         .environment(\.locale, Locale(identifier: model.appLocale.localeIdentifier))
-        .background(
-            ShortcutKeyBridge(model: model)
-                .frame(width: 1, height: 1)
-                .allowsHitTesting(false)
-        )
+        .shortcutKeyBridge(model: model)
     }
 
     private func localizedTitle(_ section: AppSection) -> String {

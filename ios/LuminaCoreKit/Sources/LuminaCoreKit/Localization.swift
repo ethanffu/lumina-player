@@ -1,8 +1,9 @@
 // Generated from crates/lumina-ui/assets/i18n_catalog.tsv
 // Schema: lumina-ui.i18n-catalog.v1 (stable Prism Key ids; en + zh_cn).
 // The iOS-only entries are additive fallback labels for controls that have no
-// Prism catalog key (Settings chrome and ±10s seek labels); Prism entries keep
-// their exact key ids and copy. Do not add a build-time dependency on lumina-ui.
+// Prism catalog key (Settings/Library/bridge chrome and ±10s seek labels); Prism
+// entries keep their exact key ids and copy. Do not add a build-time dependency
+// on lumina-ui.
 
 import Foundation
 
@@ -189,6 +190,12 @@ public enum L10n {
         "OsdNoMediaLoaded": LocalizedEntry(en: "No media loaded", zhCn: "尚未加载媒体"),
         "AutoLabel": LocalizedEntry(en: "Auto", zhCn: "自动"),
         "AudioEqualizer": LocalizedEntry(en: "Audio Equalizer", zhCn: "音频均衡器"),
+        "OpenUrlTitle": LocalizedEntry(en: "Open URL", zhCn: "打开链接"),
+        "OpenUrlSubtitle": LocalizedEntry(en: "Play a network stream or URL", zhCn: "播放网络流或链接"),
+        "OpenUrlHint": LocalizedEntry(en: "Enter a network stream URL (http, https, rtsp, rtmp, mms…).", zhCn: "输入网络流地址（http、https、rtsp、rtmp、mms…）。"),
+        "OpenUrlPlaceholder": LocalizedEntry(en: "https://example.com/stream.m3u8", zhCn: "https://example.com/stream.m3u8"),
+        "TrackFallback": LocalizedEntry(en: "Track {0}", zhCn: "曲目 {0}"),
+        "Add": LocalizedEntry(en: "Add", zhCn: "添加"),
         "SettingsBridge": LocalizedEntry(en: "Bridge", zhCn: "桥接"),
         "SettingsDetail": LocalizedEntry(en: "Detail", zhCn: "详情"),
         "SettingsCapabilities": LocalizedEntry(en: "Capabilities", zhCn: "能力"),
@@ -220,6 +227,7 @@ public enum L10n {
         "SettingsPlatformValue": LocalizedEntry(en: "iOS / iPadOS 18.0+", zhCn: "iOS / iPadOS 18.0+"),
         "SettingsSubtitleOutline": LocalizedEntry(en: "Outline", zhCn: "描边"),
         "SettingsSubtitleOverlayNote": LocalizedEntry(en: "Custom styling applies to external sidecar documents; embedded tracks use AVFoundation rendering.", zhCn: "自定义样式适用于外挂字幕文档；内嵌字幕由 AVFoundation 渲染。"),
+        "SettingsSubtitleRangeNote": LocalizedEntry(en: "iOS caps font scale at 250% and background opacity at 85% to match config.toml persistence.", zhCn: "iOS 将字体缩放限制为 250%，背景不透明度限制为 85%，以与 config.toml 持久化保持一致。"),
         "ExemptSectionTitle": LocalizedEntry(en: "Unavailable / Exempt", zhCn: "不可用 / 豁免"),
         "PlayerSubtitleStyleButton": LocalizedEntry(en: "Subtitle appearance", zhCn: "字幕外观"),
         "PlayerTracks": LocalizedEntry(en: "Tracks", zhCn: "轨道"),
@@ -233,6 +241,37 @@ public enum L10n {
         "SettingsLanguageLabel": LocalizedEntry(en: "Language", zhCn: "语言"),
         "SubtitlesTitle": LocalizedEntry(en: "Subtitles", zhCn: "字幕"),
         "CancelLabel": LocalizedEntry(en: "Cancel", zhCn: "取消"),
+        "IOSBridgeNotInitialized": LocalizedEntry(en: "Bridge not initialized", zhCn: "桥接尚未初始化"),
+        "IOSBridgeInitFailed": LocalizedEntry(en: "Bridge init failed", zhCn: "桥接初始化失败"),
+        "IOSBridgeLinked": LocalizedEntry(en: "Bridge {0} linked", zhCn: "已连接桥接 {0}"),
+        "IOSBridgeLinkedDetail": LocalizedEntry(en: "Rust static library linked via C ABI", zhCn: "已通过 C ABI 链接 Rust 静态库"),
+        "IOSBridgeUnavailableVersion": LocalizedEntry(en: "Bridge {0} unavailable", zhCn: "桥接 {0} 不可用"),
+        "IOSBridgeCapabilitiesFailed": LocalizedEntry(en: "Capabilities could not be loaded", zhCn: "无法加载能力信息"),
+        "IOSBridgeUnavailable": LocalizedEntry(en: "Bridge unavailable", zhCn: "桥接不可用"),
+        "IOSBridgeVersionError": LocalizedEntry(en: "{0}: {1}", zhCn: "{0}：{1}"),
+        "IOSOpenFiles": LocalizedEntry(en: "Open Files", zhCn: "打开文件"),
+        "IOSAddFilesToQueue": LocalizedEntry(en: "Add Files to Queue", zhCn: "添加文件到队列"),
+        "IOSAddUrlToQueue": LocalizedEntry(en: "Add URL to Queue", zhCn: "添加链接到队列"),
+        "IOSClearQueue": LocalizedEntry(en: "Clear Queue", zhCn: "清空队列"),
+        "IOSNoMediaInQueue": LocalizedEntry(en: "No Media in Queue", zhCn: "队列中没有媒体"),
+        "IOSOpenLocalOrUrlHint": LocalizedEntry(en: "Open local files or add a direct http(s)/HLS URL to start playing.", zhCn: "打开本地文件或添加直链 http(s)/HLS URL 开始播放。"),
+        "IOSFileDescriptor": LocalizedEntry(en: "File descriptor {0}", zhCn: "文件描述符 {0}"),
+        "IOSDirectUrlSection": LocalizedEntry(en: "Direct URL / HLS", zhCn: "直链 / HLS"),
+        "IOSAddToQueue": LocalizedEntry(en: "Add to Queue", zhCn: "添加到队列"),
+        "IOSAddUrlTitle": LocalizedEntry(en: "Add URL", zhCn: "添加链接"),
+        "IOSUrlRequired": LocalizedEntry(en: "Enter a URL to open.", zhCn: "请输入要打开的链接。"),
+        "IOSInvalidHttpUrl": LocalizedEntry(en: "Enter a valid http(s) URL (for example https://example.com/stream.m3u8).", zhCn: "请输入有效的 http(s) 链接（例如 https://example.com/stream.m3u8）。"),
+        "IOSNetworkUnsupported": LocalizedEntry(en: "Network playback is not supported on this build.", zhCn: "此版本不支持网络播放。"),
+        "IOSNoFilesSelected": LocalizedEntry(en: "No files were selected.", zhCn: "未选择任何文件。"),
+        "IOSAddedQueueItems": LocalizedEntry(en: "Added {0} item(s) to the queue", zhCn: "已将 {0} 个项目添加到队列"),
+        "IOSAddedUrlToQueue": LocalizedEntry(en: "Added URL to the queue", zhCn: "已将链接添加到队列"),
+        "IOSQueueCleared": LocalizedEntry(en: "Queue cleared", zhCn: "队列已清空"),
+        "IOSSubtitleFolderAccessDenied": LocalizedEntry(en: "Subtitle folder access was denied. Choose the folder explicitly or load a subtitle file…", zhCn: "无法访问字幕文件夹。请明确选择文件夹或加载字幕文件…"),
+        "IOSSubtitleFolderInvalid": LocalizedEntry(en: "The selected subtitle location is not a folder.", zhCn: "所选字幕位置不是文件夹。"),
+        "IOSSubtitleNeedsFolderAccess": LocalizedEntry(en: "This sidecar is outside the active security scope. Choose its folder or load the subtitle file…", zhCn: "此外挂字幕不在当前安全作用域内。请选择其文件夹或加载字幕文件…"),
+        "IOSChooseSubtitleFolder": LocalizedEntry(en: "Choose Folder for Sidecars…", zhCn: "选择外挂字幕文件夹…"),
+        "IOSSubtitleSearchFolders": LocalizedEntry(en: "Scoped subtitle folders", zhCn: "已授权的字幕文件夹"),
+        "IOSSubtitleFolderPickHint": LocalizedEntry(en: "For media picked from Files, choose its folder to discover sidecars; explicit file import always works.", zhCn: "对于从“文件”选择的媒体，请选择其所在文件夹以发现同目录字幕；始终可以直接导入字幕文件。"),
     ]
 
     public static var allKeys: [String] { catalog.keys.sorted() }

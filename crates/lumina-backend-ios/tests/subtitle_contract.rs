@@ -3,8 +3,9 @@ use std::sync::Arc;
 
 use lumina_backend_ios::{
     ActiveSubtitleCueDto, AppearanceSnapshotDto, BridgeAction, BridgeEvent, BridgeSnapshot,
-    IosBackend, IosEvent, IosEventKind, IosOpKind, SubtitleAlignmentDto, SubtitleOverlayError,
-    SubtitleStyleDto, execute_action, execute_host_action, parse_bridge_action,
+    IosBackend, IosEvent, IosEventKind, IosOpKind, SubtitleAlignmentDto,
+    SubtitleDiscoveryResultDto, SubtitleOverlayError, SubtitleStyleDto, execute_action,
+    execute_host_action, parse_bridge_action,
 };
 use lumina_core::{
     Config, Language, LibraryDb, MediaSource, PlaybackBackend, PlaybackController, SubtitleConfig,
@@ -65,6 +66,15 @@ fn subtitle_discovery_matches_sidecars_extra_paths_and_mobile_dto_shape() {
     assert_eq!(result.candidates.len(), 4);
     let json = serde_json::to_value(&result).unwrap();
     assert_eq!(json["scanned_directories"], 2);
+    assert!(json.get("directory_access_denied").is_none());
+    let denied = SubtitleDiscoveryResultDto {
+        directory_access_denied: true,
+        ..SubtitleDiscoveryResultDto::default()
+    };
+    assert_eq!(
+        serde_json::to_value(&denied).unwrap()["directory_access_denied"],
+        true
+    );
     let candidates = json["candidates"].as_array().unwrap();
     assert!(candidates.iter().all(|candidate| {
         candidate.get("uri").is_some()

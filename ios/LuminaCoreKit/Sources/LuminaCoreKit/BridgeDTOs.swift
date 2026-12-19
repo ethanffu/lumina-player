@@ -525,8 +525,10 @@ public struct SubtitleStyle: Codable, Equatable, Sendable {
     /// alignment from the vertical margin (matching the Rust bridge mapping).
     public func clamped() -> SubtitleStyle {
         var copy = self
-        copy.fontScalePercent = SubtitleStyle.finite(copy.fontScalePercent, fallback: 100.0, range: 50.0...300.0)
-        copy.backgroundOpacityPercent = SubtitleStyle.finite(copy.backgroundOpacityPercent, fallback: 50.0, range: 0.0...100.0)
+        // iOS clamps to the persisted core SubtitleConfig caps (scale 0.5..=2.5,
+        // bg_opacity 0.0..=0.85) so values survive relaunch without reverting.
+        copy.fontScalePercent = SubtitleStyle.finite(copy.fontScalePercent, fallback: 100.0, range: 50.0...250.0)
+        copy.backgroundOpacityPercent = SubtitleStyle.finite(copy.backgroundOpacityPercent, fallback: 50.0, range: 0.0...85.0)
         copy.verticalMarginPercent = SubtitleStyle.finite(copy.verticalMarginPercent, fallback: 5.0, range: 0.0...50.0)
         copy.textColorRgb &= 0x00FF_FFFF
         copy.backgroundColorRgb &= 0x00FF_FFFF
@@ -613,16 +615,22 @@ public struct ExternalSubtitleCandidate: Codable, Equatable, Identifiable, Senda
 public struct SubtitleDiscoveryResult: Codable, Equatable, Sendable {
     public let candidates: [ExternalSubtitleCandidate]
     public let scannedDirectories: Int
+    /// True when a media/extra search directory existed but could not be
+    /// enumerated due to denied filesystem access; the shell should direct the
+    /// user to explicit file/folder import.
+    public let directoryAccessDenied: Bool
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         candidates = try container.decodeIfPresent([ExternalSubtitleCandidate].self, forKey: .candidates) ?? []
         scannedDirectories = try container.decodeIfPresent(Int.self, forKey: .scannedDirectories) ?? 0
+        directoryAccessDenied = try container.decodeIfPresent(Bool.self, forKey: .directoryAccessDenied) ?? false
     }
 
     private enum CodingKeys: String, CodingKey {
         case candidates
         case scannedDirectories = "scanned_directories"
+        case directoryAccessDenied = "directory_access_denied"
     }
 }
 

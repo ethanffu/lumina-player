@@ -3,21 +3,39 @@ import LuminaCoreKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Sidecar subtitle picker: discovers subtitles for the loaded media, selects a
-/// candidate or external file, or disables the overlay.
+private enum SubtitleImportTarget {
+    case file
+    case folder
+}
+
+/// Sidecar subtitle picker: discovers subtitles for the loaded media (using
+/// actively retained security-scoped search folders for document-picker
+/// media), selects a candidate or external file, picks a sidecar folder,
+/// or disables the overlay.
 struct SubtitlePickerView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var showImporter = false
+    @State private var importTarget: SubtitleImportTarget = .file
 
     private var subtitleTypes: [UTType] {
         let types = ["srt", "vtt", "ass", "ssa"].compactMap { UTType(filenameExtension: $0) }
         return types.isEmpty ? [.plainText] : types
     }
 
+    private var importerTypes: [UTType] {
+        importTarget == .folder ? [.folder] : subtitleTypes
+    }
+
     var body: some View {
         NavigationStack {
             List {
+                if let error = model.errorMessage, !error.isEmpty {
+                    Section {
+                        Text(error)
+                            .foregroundStyle(.red)
+                    }
+                }
                 if !model.supportsExternalSubtitles {
                     Section {
                         Text(model.t("PlayerSubtitleOverlayUnavailable"))
@@ -26,7 +44,7 @@ struct SubtitlePickerView: View {
                 } else {
                     Section {
                         Button {
-                            model.selectExternalSubtitle(nil)
+                            _ = model.selectExternalSubtitle(nil)
                             dismiss()
                         } label: {
                             HStack {
@@ -43,8 +61,9 @@ struct SubtitlePickerView: View {
 
                         ForEach(model.subtitleCandidates) { candidate in
                             Button {
-                                model.selectExternalSubtitle(candidate)
-                                dismiss()
+                                if model.selectExternalSubtitle(candidate) {
+                                    dismiss()
+                                }
                             } label: {
                                 HStack(spacing: 10) {
                                     VStack(alignment: .leading, spacing: 2) {
@@ -85,9 +104,17 @@ struct SubtitlePickerView: View {
 
                     Section {
                         Button {
+                            importTarget = .file
                             showImporter = true
                         } label: {
                             Label(model.t("LoadExternalSubtitle"), systemImage: "folder")
+                        }
+                        .pointerFeedback()
+                        Button {
+                            importTarget = .folder
+                            showImporter = true
+                        } label: {
+                            Label(model.t("IOSChooseSubtitleFolder"), systemImage: "folder.badge.plus")
                         }
                         .pointerFeedback()
                         if let active = model.activeExternalSubtitlePath, !active.isEmpty {
@@ -96,6 +123,16 @@ struct SubtitlePickerView: View {
                                 Spacer()
                                 Text(URL(fileURLWithPath: active).lastPathComponent)
                                     .foregroundStyle(.secondary)
+                            }
+                        }
+                        if !model.subtitleSearchFolderNames.isEmpty {
+                            HStack {
+                                Text(model.t("IOSSubtitleSearchFolders"))
+                                Spacer()
+                                Text(model.subtitleSearchFolderNames.joined(separator: ", "))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.trailing)
                             }
                         }
                     }
@@ -119,19 +156,24 @@ struct SubtitlePickerView: View {
             }
             .fileImporter(
                 isPresented: $showImporter,
-                allowedContentTypes: subtitleTypes,
+                allowedContentTypes: importerTypes,
                 allowsMultipleSelection: false
             ) { result in
                 switch result {
                 case .success(let urls):
                     if let url = urls.first {
-                        model.importSubtitleFile(url)
-                        dismiss()
+                        if importTarget == .folder {
+                            model.addSubtitleSearchFolder(url)
+                        } else {
+                            model.importSubtitleFile(url)
+                            dismiss()
+                        }
                     }
                 case .failure(let error):
                     model.errorMessage = error.localizedDescription
                 }
             }
         }
+        .shortcutKeyBridge(model: model)
     }
 }

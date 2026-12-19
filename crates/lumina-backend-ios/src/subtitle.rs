@@ -96,21 +96,35 @@ impl FromStr for SubtitleAlignmentDto {
     }
 }
 
+/// Maximum iOS font scale percentage persisted through core `SubtitleConfig`
+/// (`scale` is clamped to `0.5..=2.5`).
+pub const IOS_SUBTITLE_MAX_FONT_SCALE_PERCENT: f64 = 250.0;
+
+/// Maximum iOS background box opacity percentage persisted through core
+/// `SubtitleConfig` (`bg_opacity` is clamped to `0.0..=0.85`).
+pub const IOS_SUBTITLE_MAX_BG_OPACITY_PERCENT: f64 = 85.0;
+
 /// Basic platform-neutral subtitle style set serialized with the shared
 /// `lumina-mobile-core` schema keys (`font_scale_percent`,
 /// `text_color_rgb`, `background_opacity_percent`, `outline_enabled`, ...).
+///
+/// iOS clamps the advertised DTO/UI ranges to the core `SubtitleConfig`
+/// persistence caps (scale `50..=250`, background opacity `0..=85`) so values
+/// survive config.toml round-trips without reverting on relaunch.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SubtitleStyleDto {
     /// Optional font family name; empty = platform default.
     pub font_family: String,
-    /// Font scale percentage relative to platform default (`50..=300`).
+    /// Font scale percentage relative to platform default (`50..=250` on iOS,
+    /// matching the persisted core `SubtitleConfig.scale` cap).
     pub font_scale_percent: f64,
     /// Primary text color as 24-bit RGB.
     pub text_color_rgb: u32,
     /// Background box color as 24-bit RGB.
     pub background_color_rgb: u32,
-    /// Background box opacity percentage (`0..=100`).
+    /// Background box opacity percentage (`0..=85` on iOS, matching the
+    /// persisted core `SubtitleConfig.bg_opacity` cap).
     pub background_opacity_percent: f64,
     /// Outline color as 24-bit RGB.
     pub outline_color_rgb: u32,
@@ -176,11 +190,17 @@ impl SubtitleStyleDto {
         if !self.font_scale_percent.is_finite() {
             self.font_scale_percent = defaults.font_scale_percent;
         }
-        self.font_scale_percent = round2(self.font_scale_percent.clamp(50.0, 300.0));
+        self.font_scale_percent = round2(
+            self.font_scale_percent
+                .clamp(50.0, IOS_SUBTITLE_MAX_FONT_SCALE_PERCENT),
+        );
         if !self.background_opacity_percent.is_finite() {
             self.background_opacity_percent = defaults.background_opacity_percent;
         }
-        self.background_opacity_percent = round2(self.background_opacity_percent.clamp(0.0, 100.0));
+        self.background_opacity_percent = round2(
+            self.background_opacity_percent
+                .clamp(0.0, IOS_SUBTITLE_MAX_BG_OPACITY_PERCENT),
+        );
         if !self.vertical_margin_percent.is_finite() {
             self.vertical_margin_percent = defaults.vertical_margin_percent;
         }
@@ -198,13 +218,16 @@ impl SubtitleStyleDto {
         let margin = round2(((100.0 - f64::from(config.pos.min(100))) / 2.0).clamp(0.0, 50.0));
         Self {
             font_family: config.font.trim().to_string(),
-            font_scale_percent: round2((f64::from(config.scale) * 100.0).clamp(50.0, 300.0)),
+            font_scale_percent: round2(
+                (f64::from(config.scale) * 100.0).clamp(50.0, IOS_SUBTITLE_MAX_FONT_SCALE_PERCENT),
+            ),
             text_color_rgb: parse_hex_rgb(&config.color).unwrap_or(0x00FF_FFFF),
             // The shared core SubtitleConfig has no background RGB field; the
             // iOS overlay keeps the mobile contract default black box color.
             background_color_rgb: 0x0000_0000,
             background_opacity_percent: round2(
-                (f64::from(config.bg_opacity) * 100.0).clamp(0.0, 100.0),
+                (f64::from(config.bg_opacity) * 100.0)
+                    .clamp(0.0, IOS_SUBTITLE_MAX_BG_OPACITY_PERCENT),
             ),
             outline_color_rgb: parse_hex_rgb(&config.border_color).unwrap_or(0x0000_0000),
             outline_enabled: config.border_size > 0.0,
@@ -275,6 +298,10 @@ impl ExternalSubtitleCandidateDto {
     }
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// Result of external subtitle discovery.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct SubtitleDiscoveryResultDto {
@@ -282,6 +309,12 @@ pub struct SubtitleDiscoveryResultDto {
     pub candidates: Vec<ExternalSubtitleCandidateDto>,
     #[serde(default)]
     pub scanned_directories: u32,
+    /// True when at least one media/extra search directory existed but could
+    /// not be enumerated due to denied filesystem access (for example a
+    /// document-picker file-only security scope on iOS). Swift surfaces a
+    /// localized warning directing users to explicit file/folder import.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub directory_access_denied: bool,
 }
 
 impl SubtitleDiscoveryResultDto {
@@ -293,6 +326,7 @@ impl SubtitleDiscoveryResultDto {
                 .map(ExternalSubtitleCandidateDto::from_model)
                 .collect(),
             scanned_directories: result.scanned_directories,
+            directory_access_denied: false,
         }
     }
 }
@@ -451,19 +485,26 @@ impl SubtitleOverlayState {
             .collect();
 
         let mut scanned_directories = 0u32;
+        let mut directory_access_denied = false;
         let mut seen: HashSet<String> = HashSet::new();
         let mut models: Vec<ExternalSubtitleCandidate> = Vec::new();
 
         if !media_uri.trim().is_empty() {
-            if media_path.parent().is_some_and(|parent| {
+            if let Some(parent) = media_path.parent() {
                 let dir = if parent.as_os_str().is_empty() {
                     Path::new(".")
                 } else {
                     parent
                 };
-                dir.is_dir()
-            }) {
-                scanned_directories += 1;
+                if dir.is_dir() {
+                    scanned_directories += 1;
+                    if std::fs::read_dir(dir)
+                        .err()
+                        .is_some_and(|err| err.kind() == std::io::ErrorKind::PermissionDenied)
+                    {
+                        directory_access_denied = true;
+                    }
+                }
             }
             for path in discover_external_subtitles(&media_path) {
                 if let Some(candidate) =
@@ -482,17 +523,21 @@ impl SubtitleOverlayState {
             let extra_path = path_from_uri(raw_extra);
             if extra_path.is_dir() {
                 scanned_directories += 1;
-                let mut paths: Vec<PathBuf> = std::fs::read_dir(&extra_path)
-                    .map(|entries| {
-                        entries
-                            .flatten()
-                            .map(|entry| entry.path())
-                            .filter(|path| {
-                                path.is_file() && CoreSubtitleFormat::from_path(path).is_some()
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let mut paths: Vec<PathBuf> = match std::fs::read_dir(&extra_path) {
+                    Ok(entries) => entries
+                        .flatten()
+                        .map(|entry| entry.path())
+                        .filter(|path| {
+                            path.is_file() && CoreSubtitleFormat::from_path(path).is_some()
+                        })
+                        .collect(),
+                    Err(err) => {
+                        if err.kind() == std::io::ErrorKind::PermissionDenied {
+                            directory_access_denied = true;
+                        }
+                        Vec::new()
+                    }
+                };
                 paths.sort_by(|a, b| a.to_string_lossy().cmp(&b.to_string_lossy()));
                 for path in paths {
                     if let Some(candidate) =
@@ -516,7 +561,8 @@ impl SubtitleOverlayState {
             candidates: models,
             scanned_directories,
         };
-        let dto = SubtitleDiscoveryResultDto::from_model(result);
+        let mut dto = SubtitleDiscoveryResultDto::from_model(result);
+        dto.directory_access_denied = directory_access_denied;
         self.candidates = dto.candidates.clone();
         dto
     }
@@ -816,10 +862,36 @@ mod tests {
         .clamped();
         assert_eq!(style.font_scale_percent, 100.0);
         assert_eq!(style.text_color_rgb, 0x00FF_FFFF);
-        assert_eq!(style.background_opacity_percent, 100.0);
+        assert_eq!(style.background_opacity_percent, 85.0);
         assert_eq!(style.outline_color_rgb, 0x00FF_FFFF);
         assert_eq!(style.vertical_margin_percent, 50.0);
         assert_eq!(style.alignment, SubtitleAlignmentDto::Top);
+    }
+
+    #[test]
+    fn style_dto_clamps_to_ios_persisted_config_caps() {
+        let style = SubtitleStyleDto {
+            font_scale_percent: 300.0,
+            background_opacity_percent: 100.0,
+            ..SubtitleStyleDto::default()
+        }
+        .clamped();
+        assert_eq!(
+            style.font_scale_percent,
+            IOS_SUBTITLE_MAX_FONT_SCALE_PERCENT
+        );
+        assert_eq!(
+            style.background_opacity_percent,
+            IOS_SUBTITLE_MAX_BG_OPACITY_PERCENT
+        );
+        let mut config = SubtitleConfig::default();
+        style.apply_to_core_config(&mut config);
+        config.validate();
+        assert_eq!(config.scale, 2.5);
+        assert_eq!(config.bg_opacity, 0.85);
+        let round_tripped = SubtitleStyleDto::from_core_config(&config);
+        assert_eq!(round_tripped.font_scale_percent, 250.0);
+        assert_eq!(round_tripped.background_opacity_percent, 85.0);
     }
 
     #[test]

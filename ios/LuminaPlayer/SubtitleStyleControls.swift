@@ -19,7 +19,7 @@ struct SubtitleStyleControls: View {
                             .foregroundStyle(.secondary)
                             .monospacedDigit()
                     }
-                    Slider(value: scaleBinding, in: 50...300, step: 5)
+                    Slider(value: scaleBinding, in: 50...250, step: 5)
                 }
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
@@ -50,7 +50,7 @@ struct SubtitleStyleControls: View {
                             .foregroundStyle(.secondary)
                             .monospacedDigit()
                     }
-                    Slider(value: backgroundOpacityBinding, in: 0...100, step: 5)
+                    Slider(value: backgroundOpacityBinding, in: 0...85, step: 5)
                 }
                 Toggle(isOn: boldBinding) {
                     Text(model.t("SettingsSubtitleBold"))
@@ -67,6 +67,7 @@ struct SubtitleStyleControls: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(model.t("P2SubtitleStylingHint"))
                     Text(model.t("SettingsSubtitleOverlayNote"))
+                    Text(model.t("SettingsSubtitleRangeNote"))
                 }
             }
         } else {

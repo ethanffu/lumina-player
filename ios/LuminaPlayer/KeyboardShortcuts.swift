@@ -12,17 +12,29 @@ final class ShortcutViewController: UIViewController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        becomeFirstResponder()
+        if !(UIResponder.currentFirstResponder() is UITextInput) {
+            becomeFirstResponder()
+        }
     }
 
     override var keyCommands: [UIKeyCommand]? {
-        ShortcutMapping.bindings.map { binding in
+        // Filter before command registration: while a text input is focused,
+        // return no commands so typing/space/backspace/letters never leak to
+        // playback shortcuts.
+        if UIResponder.currentFirstResponder() is UITextInput {
+            return []
+        }
+        return ShortcutMapping.bindings.map { binding in
             let command = UIKeyCommand(
                 input: ShortcutMapping.uiKeyInput(for: binding.key),
                 modifierFlags: uiModifierFlags(binding.modifiers),
                 action: #selector(handleKeyCommand(_:))
             )
-            command.wantsPriorityOverSystemBehavior = true
+            // Only navigation/seek/escape/space need priority over system
+            // behavior; printable letters/backspace yield more readily.
+            if ["left", "right", "up", "down", "escape", "space"].contains(binding.key) {
+                command.wantsPriorityOverSystemBehavior = true
+            }
             return command
         }
     }
@@ -98,6 +110,19 @@ struct ShortcutKeyBridge: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ uiViewController: ShortcutViewController, context: Context) {}
+}
+
+extension View {
+    /// Attach an isolated hardware-key responder to the current presentation
+    /// (root, fullscreen cover or sheet). Each presentation controller needs
+    /// its own responder chain participant for UIKeyCommand delivery.
+    func shortcutKeyBridge(model: AppModel) -> some View {
+        background(
+            ShortcutKeyBridge(model: model)
+                .frame(width: 1, height: 1)
+                .allowsHitTesting(false)
+        )
+    }
 }
 
 /// SwiftUI Commands menu mirror of the shortcut table for iPadOS menu-bar

@@ -594,3 +594,292 @@ fn advertised_capabilities_match_swift_host_handlers() {
     assert!(model.contains("setAppearance"));
     assert!(model.contains("discoverExternalSubtitles"));
 }
+
+fn extract_swift_string_literal<'a>(line: &'a str, marker: &str) -> Option<&'a str> {
+    let start = line.find(marker)? + marker.len();
+    let rest = &line[start..];
+    let mut escaped = false;
+    let mut end = None;
+    for (index, ch) in rest.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' {
+            escaped = true;
+            continue;
+        }
+        if ch == '"' {
+            end = Some(index);
+            break;
+        }
+    }
+    end.map(|end| &rest[..end])
+}
+
+fn has_user_visible_literal_text(literal: &str) -> bool {
+    let mut outside = String::new();
+    let mut chars = literal.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' && chars.peek() == Some(&'(') {
+            chars.next();
+            let mut depth = 1usize;
+            while let Some(inner) = chars.next() {
+                match inner {
+                    '(' => depth += 1,
+                    ')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    '\\' if chars.peek() == Some(&'"') => {
+                        chars.next();
+                    }
+                    _ => {}
+                }
+            }
+        } else {
+            outside.push(ch);
+        }
+    }
+    outside.chars().any(|ch| ch.is_ascii_alphabetic())
+}
+
+/// Static coverage guard for P2 localization: localized views may only use
+/// catalog lookups for user-visible copy, AppModel may not assign raw English
+/// literal errors/notices, and every `t`/`tf` key plus the String Catalog must
+/// stay in sync with the generated `L10n` table.
+#[test]
+fn ios_user_visible_literals_are_localized_and_catalog_synced() {
+    let localization = read_repo_file("ios/LuminaCoreKit/Sources/LuminaCoreKit/Localization.swift");
+    let mut catalog_keys = std::collections::BTreeSet::new();
+    for line in localization.lines() {
+        if let Some(rest) = line.trim().strip_prefix('"')
+            && let Some((key, _)) = rest.split_once("\": LocalizedEntry(")
+        {
+            catalog_keys.insert(key.to_string());
+        }
+    }
+    assert!(
+        catalog_keys.len() > 200,
+        "expected generated L10n catalog entries, found {}",
+        catalog_keys.len()
+    );
+    let xcstrings = read_repo_file("ios/LuminaPlayer/Localizable.xcstrings");
+    let parsed: serde_json::Value = serde_json::from_str(&xcstrings)
+        .unwrap_or_else(|err| panic!("Localizable.xcstrings must be valid JSON: {err}"));
+    let string_keys: std::collections::BTreeSet<String> = parsed["strings"]
+        .as_object()
+        .expect("xcstrings must contain a strings object")
+        .keys()
+        .cloned()
+        .collect();
+    let missing_from_catalog: Vec<_> = string_keys.difference(&catalog_keys).cloned().collect();
+    let missing_from_xcstrings: Vec<_> = catalog_keys.difference(&string_keys).cloned().collect();
+    assert!(
+        missing_from_catalog.is_empty(),
+        "xcstrings keys missing from L10n: {missing_from_catalog:?}"
+    );
+    assert!(
+        missing_from_xcstrings.is_empty(),
+        "L10n keys missing from Localizable.xcstrings: {missing_from_xcstrings:?}"
+    );
+
+    let ui_files = [
+        "ios/LuminaPlayer/LibraryView.swift",
+        "ios/LuminaPlayer/PlayerView.swift",
+        "ios/LuminaPlayer/SettingsView.swift",
+        "ios/LuminaPlayer/ContentView.swift",
+        "ios/LuminaPlayer/SubtitlePickerView.swift",
+        "ios/LuminaPlayer/SubtitleStyleControls.swift",
+        "ios/LuminaPlayer/Player/SubtitleOverlayView.swift",
+        "ios/LuminaPlayer/KeyboardShortcuts.swift",
+        "ios/LuminaPlayer/Theme.swift",
+    ];
+    let markers = [
+        "Text(\"",
+        "Label(\"",
+        "Button(\"",
+        "navigationTitle(\"",
+        "Section(\"",
+        "TextField(\"",
+        "accessibilityLabel(Text(\"",
+        "Picker(\"",
+        "Toggle(\"",
+        "ColorPicker(\"",
+        ".alert(\"",
+        "confirmationDialog(\"",
+    ];
+    let mut violations = Vec::new();
+    for file in ui_files {
+        let source = read_repo_file(file);
+        for (line_index, line) in source.lines().enumerate() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("//") {
+                continue;
+            }
+            for marker in markers {
+                if let Some(literal) = extract_swift_string_literal(trimmed, marker)
+                    && has_user_visible_literal_text(literal)
+                {
+                    violations.push(format!(
+                        "{file}:{} hardcoded literal '{literal}' after {marker}",
+                        line_index + 1
+                    ));
+                }
+            }
+            if (trimmed.contains("validationText")
+                || trimmed.contains("errorMessage")
+                || trimmed.contains("noticeText"))
+                && let Some(literal) = extract_swift_string_literal(trimmed, "?? \"")
+                && has_user_visible_literal_text(literal)
+            {
+                violations.push(format!(
+                    "{file}:{} hardcoded fallback literal '{literal}'",
+                    line_index + 1
+                ));
+            }
+            // Every model.t("Key") / model.tf("Key", ...) reference must exist
+            // in the generated catalog.
+            for prefix in ["model.t(\"", "model.tf(\""] {
+                if let Some(key) = extract_swift_string_literal(trimmed, prefix)
+                    && !key.is_empty()
+                    && !key.contains("\\(")
+                    && !catalog_keys.contains(key)
+                {
+                    violations.push(format!(
+                        "{file}:{} missing localization key '{key}'",
+                        line_index + 1
+                    ));
+                }
+            }
+        }
+    }
+
+    let app_model = read_repo_file("ios/LuminaPlayer/AppModel.swift");
+    let assignment_markers = [
+        "errorMessage = \"",
+        "noticeText = \"",
+        "bridgeStatusText = \"",
+        "bridgeDetailText = \"",
+        "validationText = \"",
+    ];
+    for (line_index, line) in app_model.lines().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("//") {
+            continue;
+        }
+        for marker in assignment_markers {
+            if let Some(literal) = extract_swift_string_literal(trimmed, marker)
+                && has_user_visible_literal_text(literal)
+            {
+                violations.push(format!(
+                    "ios/LuminaPlayer/AppModel.swift:{} hardcoded assignment '{literal}'",
+                    line_index + 1
+                ));
+            }
+        }
+        if (trimmed.contains("errorMessage") || trimmed.contains("noticeText"))
+            && let Some(literal) = extract_swift_string_literal(trimmed, "?? \"")
+            && has_user_visible_literal_text(literal)
+        {
+            violations.push(format!(
+                "ios/LuminaPlayer/AppModel.swift:{} hardcoded fallback literal '{literal}'",
+                line_index + 1
+            ));
+        }
+        for prefix in ["t(\"", "tf(\""] {
+            if let Some(key) = extract_swift_string_literal(trimmed, prefix)
+                && !key.is_empty()
+                && !key.contains("\\(")
+                && !catalog_keys.contains(key)
+            {
+                violations.push(format!(
+                    "ios/LuminaPlayer/AppModel.swift:{} missing localization key '{key}'",
+                    line_index + 1
+                ));
+            }
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "localization coverage violations:\n{}",
+        violations.join("\n")
+    );
+}
+
+/// Guards the P2 review fixes that are easy to regress in Swift source without
+/// an Apple compiler on the work host.
+#[test]
+fn ios_p2_review_guards_are_wired() {
+    let model = read_repo_file("ios/LuminaPlayer/AppModel.swift");
+    for marker in [
+        "extraSearchPaths: extraSearchPaths",
+        "directoryAccessDenied",
+        "startAccessingSecurityScopedResource",
+        "stopAccessingSecurityScopedResource",
+        "addSubtitleSearchFolder",
+        "resolveScopedSubtitleURL(for:",
+        "isSubtitleStyleSheetPresented",
+        "isURLSheetPresented",
+        "IOSSubtitleFolderAccessDenied",
+        "IOSSubtitleNeedsFolderAccess",
+    ] {
+        assert!(model.contains(marker), "AppModel missing {marker}");
+    }
+    assert!(model.contains("subtitleSearchFolders"));
+
+    let keyboard = read_repo_file("ios/LuminaPlayer/KeyboardShortcuts.swift");
+    assert!(keyboard.contains(
+        "if UIResponder.currentFirstResponder() is UITextInput {\n            return []"
+    ));
+    assert!(keyboard.contains("func shortcutKeyBridge(model: AppModel)"));
+    for marker in ["left", "right", "up", "down", "escape", "space"] {
+        assert!(
+            keyboard.contains(&format!("\"{marker}\"")),
+            "KeyboardShortcuts missing {marker}"
+        );
+    }
+    for file in [
+        "ios/LuminaPlayer/ContentView.swift",
+        "ios/LuminaPlayer/PlayerView.swift",
+        "ios/LuminaPlayer/LibraryView.swift",
+        "ios/LuminaPlayer/SubtitlePickerView.swift",
+    ] {
+        let source = read_repo_file(file);
+        assert!(
+            source.contains(".shortcutKeyBridge(model: model)"),
+            "{file} must attach the shortcut responder"
+        );
+    }
+    let picker = read_repo_file("ios/LuminaPlayer/SubtitlePickerView.swift");
+    assert!(picker.contains("addSubtitleSearchFolder(url)"));
+    assert!(picker.contains("IOSChooseSubtitleFolder"));
+    assert!(picker.contains("allowedContentTypes: importerTypes"));
+    let controls = read_repo_file("ios/LuminaPlayer/SubtitleStyleControls.swift");
+    assert!(controls.contains("in: 50...250"));
+    assert!(controls.contains("in: 0...85"));
+    let library = read_repo_file("ios/LuminaPlayer/LibraryView.swift");
+    for marker in [
+        "model.t(\"Library\")",
+        "model.t(\"IOSOpenFiles\")",
+        "model.isURLSheetPresented",
+        "model.t(\"IOSInvalidHttpUrl\")",
+    ] {
+        assert!(library.contains(marker), "LibraryView missing {marker}");
+    }
+    let docs = read_repo_file("docs/IOS.md");
+    for marker in [
+        "250%",
+        "85%",
+        "security-scoped",
+        "directory_access_denied",
+        "returns no commands",
+        "no\n  macOS-only focus-section API",
+    ] {
+        assert!(docs.contains(marker), "docs/IOS.md missing {marker}");
+    }
+    assert!(!docs.contains("logical focus sections"));
+    assert!(!docs.contains("focusSection"));
+}

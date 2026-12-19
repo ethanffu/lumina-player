@@ -1006,3 +1006,62 @@ fn subtitle_discovery_overlay_style_and_appearance_persist_through_c_abi() {
     assert_eq!(snapshot["appearance"]["accent_color"], "violet");
     reset();
 }
+
+#[test]
+fn subtitle_style_boundary_clamps_and_persists_across_reinit() {
+    let _lock = test_lock();
+    reset();
+    let temp = fresh_temp();
+    let init_response = init(temp);
+    assert_eq!(init_response["ok"], true);
+
+    let action = json!({
+        "action": "set_subtitle_style",
+        "style": {
+            "font_family": "Helvetica",
+            "font_scale_percent": 300.0,
+            "text_color_rgb": 16772608,
+            "background_color_rgb": 0,
+            "background_opacity_percent": 100.0,
+            "outline_color_rgb": 1193046,
+            "outline_enabled": true,
+            "bold": true,
+            "italic": false,
+            "alignment": "middle",
+            "vertical_margin_percent": 50.0
+        }
+    });
+    let response = call_with_arg(lumina_ios_dispatch, &action.to_string());
+    assert!(response["events"].is_array());
+    assert!(
+        !response["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| { event["event"] == "osd" && event["kind"] == "warning" })
+    );
+
+    let snapshot = unsafe { take_json(lumina_ios_snapshot()) };
+    assert_eq!(snapshot["subtitle_style"]["font_scale_percent"], 250.0);
+    assert_eq!(
+        snapshot["subtitle_style"]["background_opacity_percent"],
+        85.0
+    );
+    let config_text = std::fs::read_to_string(temp.path().join("config/config.toml")).unwrap();
+    assert!(config_text.contains("scale = 2.5"), "{config_text}");
+    assert!(config_text.contains("bg_opacity = 0.85"), "{config_text}");
+
+    let shutdown = unsafe { take_json(lumina_ios_shutdown()) };
+    assert_eq!(shutdown, json!({"ok": true}));
+    let reinit = init(temp);
+    assert_eq!(reinit["ok"], true);
+    let snapshot = unsafe { take_json(lumina_ios_snapshot()) };
+    assert_eq!(snapshot["subtitle_style"]["font_scale_percent"], 250.0);
+    assert_eq!(
+        snapshot["subtitle_style"]["background_opacity_percent"],
+        85.0
+    );
+    assert_eq!(snapshot["subtitle_style"]["bold"], true);
+    assert_eq!(snapshot["subtitle_style"]["vertical_margin_percent"], 50.0);
+    reset();
+}

@@ -84,7 +84,7 @@ final class P2ParityTests: XCTestCase {
     }
     """
 
-    func testParityCapabilityDecodeCanonicalOrderUnknownPreservationAndDenyFlags() throws {
+    func testParityCapabilityDecodePreservesInputOrderUnknownsAndDenyFlags() throws {
         XCTAssertEqual(ParityFeatureId.allCases.count, 35)
         XCTAssertEqual(ParityFeatureId.allIDs.count, 35)
         XCTAssertEqual(ParityFeatureId.allIDs.first, "subtitle_discovery")
@@ -305,9 +305,16 @@ final class P2ParityTests: XCTestCase {
         ).clamped()
         XCTAssertEqual(clamped.fontScalePercent, 100.0)
         XCTAssertEqual(clamped.textColorRgb, 0x00FF_FFFF)
-        XCTAssertEqual(clamped.backgroundOpacityPercent, 100.0)
+        // iOS caps match config.toml persistence (scale 250%, bg opacity 85%).
+        XCTAssertEqual(clamped.backgroundOpacityPercent, 85.0)
         XCTAssertEqual(clamped.verticalMarginPercent, 50.0)
         XCTAssertEqual(clamped.alignment, .top)
+        let boundary = SubtitleStyle(
+            fontScalePercent: 300.0,
+            backgroundOpacityPercent: 100.0
+        ).clamped()
+        XCTAssertEqual(boundary.fontScalePercent, 250.0)
+        XCTAssertEqual(boundary.backgroundOpacityPercent, 85.0)
 
         let snapshotJSON = """
         {
@@ -434,13 +441,15 @@ final class P2ParityTests: XCTestCase {
                   "size_bytes": 128,
                   "match_score": 100
                 }],
-                "scanned_directories": 1
+                "scanned_directories": 1,
+                "directory_access_denied": true
               }
             }
             """
         )
         XCTAssertEqual(discoveryResponse.subtitleDiscovery?.candidates.count, 1)
         XCTAssertEqual(discoveryResponse.subtitleDiscovery?.scannedDirectories, 1)
+        XCTAssertEqual(discoveryResponse.subtitleDiscovery?.directoryAccessDenied, true)
     }
 
     func testThemeTokensAndLocalizationFallback() {
@@ -541,9 +550,7 @@ final class P2ParityTests: XCTestCase {
 
         // Every action appears at least once and displayActions is deduplicated.
         for action in ShortcutAction.allCases {
-            if action == .openSettings || ShortcutMapping.bindings.contains(where: { $0.action == action }) {
-                XCTAssertFalse(ShortcutMapping.bindings(for: action).isEmpty, "\(action)")
-            }
+            XCTAssertFalse(ShortcutMapping.bindings(for: action).isEmpty, "\(action)")
         }
         XCTAssertEqual(
             Set(ShortcutMapping.displayActions).count,

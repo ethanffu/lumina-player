@@ -7,7 +7,6 @@ struct PlayerView: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var isScrubbing = false
     @State private var scrubPosition = 0.0
-    @State private var showSubtitleStyleSheet = false
 
     private var snapshot: BridgeSnapshot? {
         model.snapshot
@@ -107,7 +106,12 @@ struct PlayerView: View {
         ) {
             SubtitlePickerView()
         }
-        .sheet(isPresented: $showSubtitleStyleSheet) {
+        .sheet(
+            isPresented: Binding(
+                get: { model.isSubtitleStyleSheetPresented },
+                set: { model.isSubtitleStyleSheetPresented = $0 }
+            )
+        ) {
             NavigationStack {
                 Form {
                     SubtitleStyleControls()
@@ -116,11 +120,12 @@ struct PlayerView: View {
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button(model.t("Close")) {
-                            showSubtitleStyleSheet = false
+                            model.isSubtitleStyleSheetPresented = false
                         }
                     }
                 }
             }
+            .shortcutKeyBridge(model: model)
         }
     }
 
@@ -362,7 +367,7 @@ struct PlayerView: View {
 
             if model.supportsSubtitleStyle {
                 Button {
-                    showSubtitleStyleSheet = true
+                    model.isSubtitleStyleSheetPresented = true
                 } label: {
                     HStack {
                         Label(model.t("PlayerSubtitleStyleButton"), systemImage: "textformat.size")
@@ -517,7 +522,7 @@ struct PlayerView: View {
             parts.append(lang)
         }
         if parts.isEmpty {
-            parts.append("Track \(track.id)")
+            parts.append(model.tf("TrackFallback", "\(track.id)"))
         }
         return parts.joined(separator: " · ")
     }
@@ -533,7 +538,7 @@ struct PlayerView: View {
         if let track = tracks.first(where: { $0.id == selected }) {
             return trackLabel(track)
         }
-        return "Track \(selected)"
+        return model.tf("TrackFallback", "\(selected)")
     }
 }
 
@@ -681,5 +686,6 @@ struct FullScreenPlayerView: View {
             }
             .ignoresSafeArea()
         }
+        .shortcutKeyBridge(model: model)
     }
 }
