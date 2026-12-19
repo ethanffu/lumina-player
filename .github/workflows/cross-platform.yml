@@ -130,7 +130,8 @@ jobs:
   # Windows shared checks: fmt, targeted Clippy and tests that are currently
   # Windows-clean. Full workspace Clippy and lumina-core tests are blocked by
   # pre-existing Windows-only warnings/failures in lumina-core and
-  # lumina-platform; broaden these steps once those are fixed.
+  # lumina-platform, and lumina-ui test binaries need mpv.lib which is absent
+  # on windows-latest; broaden these steps once those are fixed.
   windows-test:
     name: Windows platform tests
     runs-on: windows-latest
@@ -158,5 +159,5 @@ jobs:
       - name: Cargo test lumina-platform
         run: cargo test -p lumina-platform --tests --locked
 
-      - name: Cargo test shared crates
-        run: cargo test -p lumina-mobile-core -p lumina-ui --locked
+      - name: Cargo test lumina-mobile-core
+        run: cargo test -p lumina-mobile-core --locked
