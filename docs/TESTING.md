@@ -56,22 +56,30 @@ and concurrency cancellation. Current `main` has:
 - `macOS compile check` on `macos-15`: the same workspace compile check, then Homebrew
   `mpv`/`ffmpeg` installation and headless software-renderer tests (`LUMINA_RENDERER=sw`,
   `cargo test -p lumina-platform --locked` and `cargo test -p lumina-backend-mpv --locked`).
-- `Windows platform tests` (`windows-test` job) on `windows-latest`:
-  `cargo test -p lumina-platform --tests --locked`.
+- `Windows platform tests` (`windows-test` job) on `windows-latest`: `cargo fmt --all -- --check`,
+  targeted Clippy (`cargo clippy -p lumina-core --lib`, `-p lumina-mobile-core --all-targets`, and
+  `-p lumina-ui --lib --no-deps`, all `--locked -- -D warnings`),
+  `cargo test -p lumina-platform --tests --locked` and
+  `cargo test -p lumina-mobile-core -p lumina-ui --locked`. Full workspace Clippy and
+  `lumina-core` tests are not enabled yet because they hit pre-existing Windows cfg warnings and
+  Windows path/semantics test failures in `lumina-core`/`lumina-platform`.
 - `iOS simulator build check` (`ios-simulator` job) on `macos-15` (45-minute job timeout,
   inherited read-only `contents: read` permissions and concurrency cancellation, no
   secrets/signing/artifact upload, no Homebrew dependencies): host `cargo fmt --all -- --check`,
   `cargo clippy -p lumina-backend-ios -p lumina-ios-bridge --all-targets --locked -- -D warnings`
-  and `cargo test -p lumina-backend-ios -p lumina-ios-bridge --locked`, then an unsigned
+  and `cargo test -p lumina-backend-ios -p lumina-ios-bridge --locked`, an unsigned
   `xcodebuild -project ios/LuminaPlayer.xcodeproj -scheme LuminaPlayer -configuration Debug -sdk
   iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build`
   step (20-minute timeout) that compiles and links the SwiftUI app and the Rust static library
-  built by the Xcode pre-build script for the simulator target. The existing `msrv` workspace
-  check on Rust 1.100 also covers both iOS crates because they are workspace members. CI verifies
-  these host Rust checks (fmt, Clippy, tests) and the unsigned simulator build only; it does not
-  execute Swift/XCTest tests, launch the simulator app, validate AVFoundation playback/track
-  selection/full-screen or simulator/device runtime, cross-compile the Rust bridge for iOS
-  devices, assemble the xcframework, or sign/upload test builds. These remain **UNVERIFIED**.
+  built by the Xcode pre-build script for the simulator target, and an unsigned
+  `xcodebuild test -scheme LuminaCoreKit -destination 'platform=iOS Simulator,id=<available iPhone UDID>'
+  CODE_SIGNING_ALLOWED=NO` SwiftPM XCTest run in `ios/LuminaCoreKit` (20-minute timeout). The
+  existing `msrv` workspace check on Rust 1.100 also covers both iOS crates because they are
+  workspace members. CI verifies these host Rust checks (fmt, Clippy, tests), the unsigned
+  simulator build and the `LuminaCoreKit` SwiftPM XCTest suite only; it does not launch the
+  simulator app, validate AVFoundation playback/track selection/full-screen or device runtime,
+  cross-compile the Rust bridge for iOS devices, assemble the xcframework, or sign/upload test
+  builds. These remain **UNVERIFIED**.
 
 Metal/GPU/GUI coverage on macOS, iOS simulator/device runtime and Windows runtime/device
 validation remain manual/unverified.
@@ -109,12 +117,13 @@ on-device runtime behavior is device-verified.
   controls, Rust cross-compile/16KB packaging, signing or store distribution: all remain
   **UNVERIFIED** on device.
 - **iOS/iPadOS:** `ios-simulator` verifies host Rust fmt/Clippy/tests for
-  `lumina-backend-ios`/`lumina-ios-bridge`, then an unsigned iOS Simulator `xcodebuild`
-  compile/link of the SwiftUI app and Rust static library (via the Xcode pre-build script). CI
-  does not execute Swift/XCTest tests, launch the app, validate AVFoundation local/URL/HLS
-  playback, embedded track selection, full-screen playback or C-ABI bridge calls on
-  simulator/device, cross-compile the Rust bridge for iOS devices, assemble the xcframework, or
-  sign/upload for TestFlight/App Store: all remain **UNVERIFIED**.
+  `lumina-backend-ios`/`lumina-ios-bridge`, an unsigned iOS Simulator `xcodebuild` compile/link
+  of the SwiftUI app and Rust static library (via the Xcode pre-build script), and the unsigned
+  `LuminaCoreKit` SwiftPM XCTest suite on an available iPhone simulator. CI does not launch the
+  app, validate AVFoundation local/URL/HLS playback, embedded track selection, full-screen
+  playback or C-ABI bridge calls on simulator/device, cross-compile the Rust bridge for iOS
+  devices, assemble the xcframework, or sign/upload for TestFlight/App Store: these remain
+  **UNVERIFIED**.
 - **HarmonyOS:** `ohos.yml` verifies `aarch64-unknown-linux-ohos` Rust `cargo check` for
   `lumina-core`/`lumina-backend-ohos`/`lumina-ohos-bridge`, builds the NAPI bridge `.so`, and
   packages/verifies the unsigned debug HAP (`ohpm install --all` + `hvigorw assembleHap`, including
@@ -258,11 +267,11 @@ Editing `.github/workflows/*.yml` triggers the affected workflows; docs-only PRs
 | Mobile shared core (Keel, `crates/lumina-mobile-core/**`) | `cargo test -p lumina-mobile-core --locked`; full workspace checks | `Format, lint and test` and `MSRV check (Rust 1.100)` in `ci.yml` | Host contract/state tests only; no device/runtime validation |
 | Android Rust backends/bridges (Skiff) | `cargo fmt --all -- --check`; `cargo check --locked --all-targets -p lumina-backend-android -p lumina-android-bridge`; targeted Clippy/tests | `Android crates check` (`android-check`) in `ci.yml` (Ubuntu host) | Host Linux checks/tests for `lumina-backend-android` and `lumina-android-bridge`; bridge is `test = false`, so compile/Clippy only; no Android target/NDK/`cargo-ndk` cross-build or JNI runtime |
 | Android P2/P3 Compose/Kotlin tests (Skiff) | `cd android && gradle test lint assembleDebug --no-daemon --stacktrace` with Temurin JDK 17, Android SDK 35/build-tools 35.0.0 and Gradle 8.13 | `Android Gradle build check` (`android-build`) in `ci.yml` (Ubuntu host) | Gradle debug + release JVM unit tests, lint and unsigned debug APK assembly. New P2/P3 tests must be JVM/Robolectric-level under `android/app/src/test/**` (current tests are plain JUnit4 + `org.json` with no Robolectric; adding Robolectric is Skiff-owned and still runs inside `gradle test`). No emulator/instrumented/device JNI/Media3/MediaSession runtime, signing or artifact upload: **UNVERIFIED** on device |
-| iOS/iPadOS Rust crates and Swift app (Sextant) | On macOS: `cargo fmt --all -- --check`, targeted Clippy/`cargo test -p lumina-backend-ios -p lumina-ios-bridge --locked`, then `xcodebuild -project ios/LuminaPlayer.xcodeproj -scheme LuminaPlayer -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build`; on this Linux host only the host Cargo steps run locally | `iOS simulator build check` (`ios-simulator`) in `cross-platform.yml` (macos-15) | Host Rust fmt/Clippy/tests for `lumina-backend-ios` and `lumina-ios-bridge` plus unsigned iOS Simulator compile/link (including Xcode pre-build Rust static-library step). CI does not execute Swift/XCTest (`ios/LuminaCoreKit/Tests/**`), launch the app, validate AVFoundation/track/full-screen/C-ABI runtime, device cross-compile/xcframework or signing: **UNVERIFIED** |
+| iOS/iPadOS Rust crates and Swift app (Sextant) | On macOS: `cargo fmt --all -- --check`, targeted Clippy/`cargo test -p lumina-backend-ios -p lumina-ios-bridge --locked`, then `xcodebuild -project ios/LuminaPlayer.xcodeproj -scheme LuminaPlayer -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build`, and in `ios/LuminaCoreKit` `xcodebuild test -scheme LuminaCoreKit -destination 'platform=iOS Simulator,name=iPhone 16' CODE_SIGNING_ALLOWED=NO`; on this Linux host only the host Cargo steps run locally | `iOS simulator build check` (`ios-simulator`) in `cross-platform.yml` (macos-15) | Host Rust fmt/Clippy/tests for `lumina-backend-ios` and `lumina-ios-bridge`, unsigned iOS Simulator compile/link (including Xcode pre-build Rust static-library step), and `LuminaCoreKit` SwiftPM XCTest on an available iPhone simulator. CI does not launch the app, validate AVFoundation/track/full-screen/C-ABI runtime, device cross-compile/xcframework or signing: **UNVERIFIED** |
 | HarmonyOS Rust crates and ArkTS/HAP (Lantern) | On a host with the OHOS target/CLT: `cargo check --locked --target aarch64-unknown-linux-ohos -p <crate>` and `cargo test -p lumina-backend-ohos --locked`; on this Linux host without CLT only host Cargo tests run locally, OHOS target check/HAP build are CI-only | `OHOS compile check` and `OHOS ArkTS/HAP unsigned build` in `ohos.yml` (Ubuntu 24.04 with cached Huawei CLT 5.1.0.840); host crate tests also run in `Format, lint and test` in `ci.yml` | CI checks `aarch64-unknown-linux-ohos` for the `CRATES` list (`lumina-core lumina-backend-ohos lumina-ohos-bridge`), builds the NAPI `.so` and packages/verifies the unsigned debug HAP. New OHOS Rust tests belong in host crate tests; a new target crate must be added to `CRATES` via Beacon. No device install/launch, ArkTS/NAPI/AVPlayer/AVSession runtime, signing or upload: **UNVERIFIED** |
 | Linux desktop / shared desktop additions (Anchor, Compass, Prism, Chord) | Full documented checks on Ubuntu 24.04; targeted `cargo test -p lumina-platform -p lumina-backend-mpv --locked` etc. | `Format, lint and test`, `MSRV check (Rust 1.100)` in `ci.yml`; metadata steps desktop-entry/AppStream/version parity | Workspace tests plus Linux headless/acceptance tests (skip `ffmpeg`-less cases); interactive Wayland/X11 GUI, real GPU/hardware decode, dialogs, audio output and compositor checks stay manual **UNVERIFIED** |
 | macOS desktop additions (Tiller W-C) | On macOS with Homebrew `mpv`/`ffmpeg`: `LUMINA_RENDERER=sw cargo test -p lumina-platform --locked` and `LUMINA_RENDERER=sw cargo test -p lumina-backend-mpv --locked`; this Linux host cannot execute macOS tests locally | `macOS compile check` in `cross-platform.yml` (macos-15) | Workspace compile check, Homebrew `mpv`/`ffmpeg`, headless software-renderer `lumina-platform` and `lumina-backend-mpv` tests. New macOS tests must land in those crates or an approved CI job; GUI/GPU/Metal/VideoToolbox/HDR/menu-bar/notifications/power runtime is device-**UNVERIFIED** |
-| Windows desktop additions (Rudder W-C) | On Windows: `cargo check --workspace --all-targets --locked` and `cargo test -p lumina-platform --tests --locked`; this Linux host cannot execute Windows tests locally | `Windows compile check` and `Windows platform tests` (`windows-test`) in `cross-platform.yml` (windows-latest) | Workspace compile check plus `lumina-platform` test targets (Windows tests under `crates/lumina-platform/tests/windows_*.rs`). New Windows tests should be in those targets or an approved CI job; libmpv build/link, GUI, media-key and hardware runtime are device-**UNVERIFIED** |
+| Windows desktop additions (Rudder W-C) | On Windows: `cargo fmt --all -- --check`, targeted Clippy (`lumina-core --lib`, `lumina-mobile-core --all-targets`, `lumina-ui --lib --no-deps`), `cargo test -p lumina-platform --tests --locked` and `cargo test -p lumina-mobile-core -p lumina-ui --locked`; this Linux host cannot execute Windows tests locally | `Windows compile check` and `Windows platform tests` (`windows-test`) in `cross-platform.yml` (windows-latest) | Workspace compile check, shared fmt, targeted shared Clippy, `lumina-platform` test targets (Windows tests under `crates/lumina-platform/tests/windows_*.rs`), and `lumina-mobile-core`/`lumina-ui` shared tests. Full workspace Clippy and `lumina-core` tests stay blocked by pre-existing Windows cfg warnings/path failures in shared crates. New Windows tests should be in those targets or an approved CI job; libmpv build/link, GUI, media-key and hardware runtime are device-**UNVERIFIED** |
 
 ### Manual verification checklist (Linux Wayland, e.g. niri/sway/GNOME)
 
