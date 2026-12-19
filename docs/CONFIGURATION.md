@@ -27,7 +27,7 @@
   - `screenshots/` — fallback screenshot directory when no Pictures directory is available
 
 ```toml
-hwdec = "auto-safe"         # auto-safe | vaapi | nvdec | vulkan | videotoolbox | off
+hwdec = "auto-safe"         # auto-safe | vaapi | nvdec | vulkan | videotoolbox | d3d11va | off
 volume = 100.0
 speed = 1.0
 resume_playback = true
