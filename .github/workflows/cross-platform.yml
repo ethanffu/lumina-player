@@ -128,10 +128,12 @@ jobs:
             CODE_SIGNING_ALLOWED=NO
 
   # Windows shared checks: fmt, targeted Clippy and tests that are currently
-  # Windows-clean. Full workspace Clippy and lumina-core tests are blocked by
-  # pre-existing Windows-only warnings/failures in lumina-core and
-  # lumina-platform, and lumina-ui test binaries need mpv.lib which is absent
-  # on windows-latest; broaden these steps once those are fixed.
+  # Windows-clean. Full workspace Clippy is blocked by pre-existing Windows-only
+  # warnings in lumina-core and lumina-platform, and lumina-ui test binaries
+  # need mpv.lib which is absent on windows-latest; broaden these steps once
+  # those are fixed. lumina-core lib tests run with the eight pre-existing
+  # Windows path/permission-semantics failures skipped explicitly below;
+  # remove those --skip flags as each test is fixed on Windows.
   windows-test:
     name: Windows platform tests
     runs-on: windows-latest
@@ -155,6 +157,23 @@ jobs:
           cargo clippy -p lumina-core --lib --locked -- -D warnings
           cargo clippy -p lumina-mobile-core --all-targets --locked -- -D warnings
           cargo clippy -p lumina-ui --lib --no-deps --locked -- -D warnings
+
+      # Covers the Windows ACL/DACL, UI locale probe, tolerant library scan and
+      # yt-dlp temp-config DACL tests, plus the other Windows-clean lib tests.
+      - name: Cargo test lumina-core (Windows-clean lib)
+        run: >-
+          cargo test -p lumina-core --lib --locked --
+          --skip config::tests::app_paths_validation_rejects_empty_and_relative_paths
+          --skip cue::tests::resolves_sibling_audio_case_insensitively_and_blocks_traversal
+          --skip export::tests::real_ffmpeg_encode_mp4_burns_special_subtitle_paths_with_correct_timing
+          --skip export::tests::real_ffmpeg_export_reports_progress_into_reserved_path
+          --skip playlist::tests::format_m3u_round_trips_cue_ranges_compatibly
+          --skip playlist::tests::local_paths_containing_scheme_separator_round_trip_as_file_uris
+          --skip state::tests::m3u_import_and_export_through_controller
+          --skip state::tests::subtitle_delay_writeback_rejects_zero_cues_and_unwritable_targets_without_resetting
+
+      - name: Cargo test lumina-core integration targets
+        run: cargo test -p lumina-core --locked --test app_paths --test platform_capabilities --test shared_contracts_models
 
       - name: Cargo test lumina-platform
         run: cargo test -p lumina-platform --tests --locked
