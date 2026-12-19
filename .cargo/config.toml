@@ -1,0 +1,8 @@
+# Local vendored embed-resource patch (vendor/embed-resource/LUMINA-PATCH.md).
+# GPUI 0.3.0 force-enables its `windows-manifest` feature and links an
+# embedded RT_MANIFEST from its build script; skip linking resources emitted by
+# the `gpui` package so crates/lumina-app/build.rs can embed the single
+# application manifest without a duplicate RT_MANIFEST (CVTRES CVT1100 /
+# LNK1123).
+[env]
+EMBED_RESOURCE_SKIP_LINK_PACKAGES = "gpui"
