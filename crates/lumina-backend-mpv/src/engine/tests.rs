@@ -68,17 +68,20 @@ fn subtitle_font_detection_returns_installed_font() {
     assert!(!font.is_empty());
     if cfg!(any(
         all(target_os = "linux", not(target_env = "ohos")),
-        target_os = "windows"
+        target_os = "windows",
+        target_os = "macos"
     )) {
         // A bogus font must not be returned verbatim when a platform font
-        // probe (fontconfig on Linux desktop, GDI on Windows) is available.
+        // probe (fontconfig on Linux desktop, GDI on Windows, CoreText on
+        // macOS) is available.
         let fallback = detect_subtitle_font("Definitely Not A Real Font 12345");
         assert!(!fallback.is_empty());
         assert_ne!(fallback, "Definitely Not A Real Font 12345");
     }
     #[cfg(not(any(
         all(target_os = "linux", not(target_env = "ohos")),
-        target_os = "windows"
+        target_os = "windows",
+        target_os = "macos"
     )))]
     {
         // Other platforms pass the preferred family through to libmpv,
@@ -209,6 +212,103 @@ fn windows_font_fallback_uses_ordered_cjk_list_then_system_font() {
         "Segoe UI"
     );
     assert_eq!(WINDOWS_CJK_FALLBACK_FONTS[0], "Microsoft YaHei");
+}
+
+#[test]
+fn macos_font_fallback_uses_ordered_cjk_list_then_system_font() {
+    // Installed preferred family is preserved verbatim (trimmed).
+    assert_eq!(
+        resolve_subtitle_font_with(
+            "  Custom Subtitle Font  ",
+            &MACOS_CJK_FALLBACK_FONTS,
+            |family| family == "Custom Subtitle Font",
+            || None,
+            || Some("Helvetica Neue".to_string()),
+        ),
+        "Custom Subtitle Font"
+    );
+
+    // Missing preferred family picks the first installed entry in the
+    // ordered macOS CJK fallback list.
+    assert_eq!(
+        resolve_subtitle_font_with(
+            "Missing Font",
+            &MACOS_CJK_FALLBACK_FONTS,
+            |family| matches!(family, "PingFang SC" | "Helvetica Neue"),
+            || None,
+            || Some("Helvetica Neue".to_string()),
+        ),
+        "PingFang SC"
+    );
+
+    // A CoreText cascade font result is preferred over the system UI font
+    // when no ordered fallback family is installed.
+    assert_eq!(
+        resolve_subtitle_font_with(
+            "Missing Font",
+            &MACOS_CJK_FALLBACK_FONTS,
+            |_| false,
+            || Some("Hiragino Sans GB".to_string()),
+            || Some("Helvetica Neue".to_string()),
+        ),
+        "Hiragino Sans GB"
+    );
+
+    // With no installed CJK family at all, fall back to the system UI font.
+    assert_eq!(
+        resolve_subtitle_font_with(
+            "Missing Font",
+            &MACOS_CJK_FALLBACK_FONTS,
+            |family| family == "Helvetica Neue",
+            || None,
+            || Some("Helvetica Neue".to_string()),
+        ),
+        "Helvetica Neue"
+    );
+
+    // When the probe fails entirely, the trimmed preferred family (or the
+    // default when none was configured) is passed through.
+    assert_eq!(
+        resolve_subtitle_font_with(
+            "  Custom Missing Font  ",
+            &MACOS_CJK_FALLBACK_FONTS,
+            |_| false,
+            || None,
+            || None,
+        ),
+        "Custom Missing Font"
+    );
+    assert_eq!(
+        resolve_subtitle_font_with(
+            "   ",
+            &MACOS_CJK_FALLBACK_FONTS,
+            |_| false,
+            || None,
+            || None
+        ),
+        "Noto Sans CJK SC"
+    );
+    assert_eq!(MACOS_CJK_FALLBACK_FONTS[0], "PingFang SC");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_coretext_probe_resolves_installed_families() {
+    let families = super::macos_font_probe::installed_family_names();
+    assert!(
+        !families.is_empty(),
+        "CoreText should enumerate installed macOS font families"
+    );
+
+    // A configured family that exists on the host is honored unchanged.
+    let installed = families[0].clone();
+    assert_eq!(detect_subtitle_font(&installed), installed);
+
+    // A missing family resolves to an installed fallback rather than passing
+    // through to libmpv verbatim.
+    let fallback = detect_subtitle_font("Definitely Not A Real Font 12345");
+    assert!(!fallback.is_empty());
+    assert_ne!(fallback, "Definitely Not A Real Font 12345");
 }
 
 #[test]
@@ -1179,15 +1279,17 @@ fn subtitle_font_detection_result_is_cached() {
     let first = detect_subtitle_font(&key);
     if cfg!(any(
         all(target_os = "linux", not(target_env = "ohos")),
-        target_os = "windows"
+        target_os = "windows",
+        target_os = "macos"
     )) {
         assert!(
             subtitle_font_cache().lock().contains_key(&key),
             "detect_subtitle_font should populate the cache"
         );
     } else {
-        // Only platforms with a font probe (Linux fontconfig, Windows GDI)
-        // cache results; other targets return the trimmed preferred family.
+        // Only platforms with a font probe (Linux fontconfig, Windows GDI,
+        // macOS CoreText) cache results; other targets return the trimmed
+        // preferred family.
         assert_eq!(first, key.trim());
         assert!(!subtitle_font_cache().lock().contains_key(&key));
     }
