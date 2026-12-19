@@ -74,9 +74,10 @@ jobs:
           cargo test -p lumina-platform --locked
           cargo test -p lumina-backend-mpv --locked
 
-  # Host Rust checks plus unsigned simulator build for the iOS Swift/Xcode
-  # shell and iOS Rust crates. Device/simulator runtime, simulator tests and
-  # signing remain unverified; no secrets or artifact upload.
+  # Host Rust checks, LuminaCoreKit SwiftPM XCTest on an iOS simulator and
+  # the unsigned simulator app build for the iOS Swift/Xcode shell and iOS
+  # Rust crates. App launch/device runtime and signing remain unverified; no
+  # secrets or artifact upload.
   ios-simulator:
     name: iOS simulator build check
     runs-on: macos-15
@@ -109,10 +110,32 @@ jobs:
             -destination 'generic/platform=iOS Simulator' \
             CODE_SIGNING_ALLOWED=NO build
 
+      - name: LuminaCoreKit SwiftPM XCTest (iOS Simulator, unsigned)
+        timeout-minutes: 20
+        working-directory: ios/LuminaCoreKit
+        run: |
+          set -euo pipefail
+          udid="$(xcrun simctl list devices available | awk -F '[()]' '/iPhone/ { print $2; exit }')"
+          if [ -z "$udid" ]; then
+            echo "No available iPhone simulator found." >&2
+            xcrun simctl list devices available >&2
+            exit 1
+          fi
+          echo "Running LuminaCoreKit XCTest on simulator $udid"
+          xcodebuild test \
+            -scheme LuminaCoreKit \
+            -destination "platform=iOS Simulator,id=$udid" \
+            CODE_SIGNING_ALLOWED=NO
+
+  # Windows shared checks: fmt, targeted Clippy and tests that are currently
+  # Windows-clean. Full workspace Clippy and lumina-core tests are blocked by
+  # pre-existing Windows-only warnings/failures in lumina-core and
+  # lumina-platform, and lumina-ui test binaries need mpv.lib which is absent
+  # on windows-latest; broaden these steps once those are fixed.
   windows-test:
     name: Windows platform tests
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -120,8 +143,21 @@ jobs:
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
+          components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy (shared crates)
+        run: |
+          cargo clippy -p lumina-core --lib --locked -- -D warnings
+          cargo clippy -p lumina-mobile-core --all-targets --locked -- -D warnings
+          cargo clippy -p lumina-ui --lib --no-deps --locked -- -D warnings
+
       - name: Cargo test lumina-platform
         run: cargo test -p lumina-platform --tests --locked
+
+      - name: Cargo test lumina-mobile-core
+        run: cargo test -p lumina-mobile-core --locked
