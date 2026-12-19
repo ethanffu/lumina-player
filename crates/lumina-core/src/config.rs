@@ -760,7 +760,8 @@ impl AudioConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Language {
-    /// Follow the Windows user UI language or desktop locale environment variables.
+    /// Follow the Windows user UI language, macOS preferred languages or
+    /// desktop locale environment variables.
     #[default]
     System,
     En,
@@ -770,9 +771,11 @@ pub enum Language {
 impl Language {
     pub const ALL: [Language; 3] = [Language::System, Language::En, Language::ZhCn];
 
-    /// Resolve `System` from the Windows user UI language, or from the process
+    /// Resolve `System` from the Windows user UI language, the macOS
+    /// preferred languages (`AppleLanguages`/`AppleLocale`), or the process
     /// POSIX locale environment variables on other platforms, otherwise return
-    /// `self`.
+    /// `self`. Non-empty POSIX locale environment variables remain an explicit
+    /// override on Windows and macOS.
     pub fn resolve_locale(self) -> Language {
         match self {
             Self::System => Self::resolve_system_locale(),
@@ -784,20 +787,40 @@ impl Language {
         let lc_all = std::env::var("LC_ALL").ok();
         let lc_messages = std::env::var("LC_MESSAGES").ok();
         let lang = std::env::var("LANG").ok();
-        #[cfg(windows)]
+
+        #[cfg(target_os = "macos")]
         {
             // Keep POSIX-style env vars as an explicit override when set, and
-            // otherwise ask Windows for the real user UI language.
-            let env_override = [lc_all.as_deref(), lc_messages.as_deref(), lang.as_deref()]
-                .into_iter()
-                .flatten()
-                .map(str::trim)
-                .any(|value| !value.is_empty());
-            if !env_override {
-                return Self::resolve_windows_ui_locale();
-            }
+            // otherwise resolve the ordered AppleLanguages preference list
+            // with AppleLocale as the fallback.
+            let preferred_languages = macos_locale::copy_preferred_languages();
+            let apple_locale = macos_locale::copy_apple_locale();
+            Self::resolve_from_env_or_preferred_locales(
+                lc_all.as_deref(),
+                lc_messages.as_deref(),
+                lang.as_deref(),
+                &preferred_languages,
+                apple_locale.as_deref(),
+            )
         }
-        Self::resolve_from_env(lc_all.as_deref(), lc_messages.as_deref(), lang.as_deref())
+
+        #[cfg(not(target_os = "macos"))]
+        {
+            #[cfg(windows)]
+            {
+                // Keep POSIX-style env vars as an explicit override when set, and
+                // otherwise ask Windows for the real user UI language.
+                let env_override = [lc_all.as_deref(), lc_messages.as_deref(), lang.as_deref()]
+                    .into_iter()
+                    .flatten()
+                    .map(str::trim)
+                    .any(|value| !value.is_empty());
+                if !env_override {
+                    return Self::resolve_windows_ui_locale();
+                }
+            }
+            Self::resolve_from_env(lc_all.as_deref(), lc_messages.as_deref(), lang.as_deref())
+        }
     }
 
     /// Probe the Windows user UI language via `GetUserDefaultUILanguage`.
@@ -846,13 +869,68 @@ impl Language {
         Self::resolve_from_locale_name(value)
     }
 
+    /// Resolve from POSIX locale environment overrides when any is non-empty,
+    /// otherwise from an ordered preferred-locale list (such as macOS
+    /// `AppleLanguages`) with an `AppleLocale` fallback.
+    pub fn resolve_from_env_or_preferred_locales<S: AsRef<str>>(
+        lc_all: Option<&str>,
+        lc_messages: Option<&str>,
+        lang: Option<&str>,
+        preferred_locales: &[S],
+        apple_locale: Option<&str>,
+    ) -> Language {
+        let env_override = [lc_all, lc_messages, lang]
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .any(|value| !value.is_empty());
+        if env_override {
+            Self::resolve_from_env(lc_all, lc_messages, lang)
+        } else {
+            Self::resolve_from_preferred_locales(preferred_locales, apple_locale)
+        }
+    }
+
+    /// Map an ordered preferred-locale list (such as macOS `AppleLanguages`)
+    /// to a supported UI language, falling back to `apple_locale` and then
+    /// [`Language::En`]. Recognized entries are considered in order so the
+    /// most-preferred supported language wins; blank and unsupported entries
+    /// are skipped.
+    pub fn resolve_from_preferred_locales<S: AsRef<str>>(
+        preferred_locales: &[S],
+        apple_locale: Option<&str>,
+    ) -> Language {
+        preferred_locales
+            .iter()
+            .map(|locale| locale.as_ref().trim())
+            .filter(|locale| !locale.is_empty())
+            .find_map(Self::supported_locale_name)
+            .or_else(|| apple_locale.and_then(Self::supported_locale_name))
+            .unwrap_or(Language::En)
+    }
+
     /// Map a BCP-47/POSIX locale name (such as `zh-CN` or `zh_CN.UTF-8`) to a
     /// supported UI language; Chinese locales map to [`Language::ZhCn`], all
     /// other or missing values map to [`Language::En`].
     pub fn resolve_from_locale_name(locale_name: Option<&str>) -> Language {
-        match locale_name.map(str::trim).filter(|value| !value.is_empty()) {
-            Some(value) if value.to_ascii_lowercase().starts_with("zh") => Language::ZhCn,
-            _ => Language::En,
+        locale_name
+            .and_then(Self::supported_locale_name)
+            .unwrap_or(Language::En)
+    }
+
+    /// Map a locale name that explicitly names a supported UI language
+    /// (`zh*` or `en*`) to that language, returning `None` for blank or
+    /// unsupported locales.
+    fn supported_locale_name(locale_name: &str) -> Option<Language> {
+        let value = locale_name.trim().to_ascii_lowercase();
+        if value.is_empty() {
+            None
+        } else if value.starts_with("zh") {
+            Some(Language::ZhCn)
+        } else if value.starts_with("en") {
+            Some(Language::En)
+        } else {
+            None
         }
     }
 
@@ -867,6 +945,166 @@ impl Language {
         } else {
             Language::En
         }
+    }
+}
+
+/// macOS system preferred-language probe via CoreFoundation preferences.
+///
+/// `lumina-core` stays dependency-free by declaring the few CoreFoundation
+/// functions directly; the module is compiled and linked only on macOS.
+#[cfg(target_os = "macos")]
+mod macos_locale {
+    use std::ffi::{CStr, CString, c_char, c_void};
+
+    type CFStringRef = *const c_void;
+    type CFArrayRef = *const c_void;
+    type CFPropertyListRef = *const c_void;
+    type CFTypeID = usize;
+    type CFIndex = isize;
+    type Boolean = u8;
+
+    const CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        static kCFPreferencesCurrentApplication: CFStringRef;
+
+        fn CFPreferencesCopyAppValue(
+            key: CFStringRef,
+            application_id: CFStringRef,
+        ) -> CFPropertyListRef;
+        fn CFStringCreateWithCString(
+            alloc: *const c_void,
+            c_str: *const c_char,
+            encoding: u32,
+        ) -> CFStringRef;
+        fn CFStringGetLength(the_string: CFStringRef) -> CFIndex;
+        fn CFStringGetMaximumSizeForEncoding(length: CFIndex, encoding: u32) -> CFIndex;
+        fn CFStringGetCString(
+            the_string: CFStringRef,
+            buffer: *mut c_char,
+            buffer_size: CFIndex,
+            encoding: u32,
+        ) -> Boolean;
+        fn CFArrayGetCount(the_array: CFArrayRef) -> CFIndex;
+        fn CFArrayGetValueAtIndex(the_array: CFArrayRef, idx: CFIndex) -> *const c_void;
+        fn CFGetTypeID(cf: *const c_void) -> CFTypeID;
+        fn CFArrayGetTypeID() -> CFTypeID;
+        fn CFStringGetTypeID() -> CFTypeID;
+        fn CFRelease(cf: *const c_void);
+    }
+
+    /// Copy an app/global preference value; the caller owns the returned
+    /// reference and must pass it to `CFRelease`.
+    fn copy_app_preference(key: &str) -> CFPropertyListRef {
+        let Ok(key) = CString::new(key) else {
+            return std::ptr::null();
+        };
+        // SAFETY: `key` is a valid NUL-terminated C string for the duration of
+        // the call and a null allocator selects the default allocator.
+        let cf_key = unsafe {
+            CFStringCreateWithCString(std::ptr::null(), key.as_ptr(), CF_STRING_ENCODING_UTF8)
+        };
+        if cf_key.is_null() {
+            return std::ptr::null();
+        }
+        // SAFETY: `cf_key` is a valid CFStringRef and the static is a valid
+        // application identifier; the returned value is independently owned.
+        let value = unsafe { CFPreferencesCopyAppValue(cf_key, kCFPreferencesCurrentApplication) };
+        // SAFETY: `cf_key` is an owned CFStringRef returned by Create.
+        unsafe { CFRelease(cf_key) };
+        value
+    }
+
+    /// Convert a CFStringRef to a Rust string.
+    ///
+    /// # Safety
+    /// `value` must be a valid `CFStringRef`.
+    unsafe fn string_from_cf_string(value: CFStringRef) -> Option<String> {
+        if value.is_null() {
+            return None;
+        }
+        // SAFETY: `value` is a valid CFStringRef.
+        let length = unsafe { CFStringGetLength(value) };
+        if length < 0 {
+            return None;
+        }
+        // SAFETY: `value` is a valid CFStringRef.
+        let max_len = unsafe { CFStringGetMaximumSizeForEncoding(length, CF_STRING_ENCODING_UTF8) };
+        if max_len < 0 {
+            return None;
+        }
+        let capacity = usize::try_from(max_len).ok()?.checked_add(1)?;
+        let mut buffer = vec![0; capacity];
+        let buffer_size = CFIndex::try_from(buffer.len()).ok()?;
+        // SAFETY: `buffer` is writable for `buffer_size` bytes and `value` is
+        // a valid CFStringRef.
+        let ok = unsafe {
+            CFStringGetCString(
+                value,
+                buffer.as_mut_ptr(),
+                buffer_size,
+                CF_STRING_ENCODING_UTF8,
+            )
+        };
+        if ok == 0 {
+            return None;
+        }
+        // SAFETY: `CFStringGetCString` wrote a NUL-terminated UTF-8 string.
+        let text = unsafe { CStr::from_ptr(buffer.as_ptr()) };
+        text.to_str().ok().map(str::to_owned)
+    }
+
+    /// Read the ordered `AppleLanguages` preference list.
+    pub(super) fn copy_preferred_languages() -> Vec<String> {
+        let value = copy_app_preference("AppleLanguages");
+        if value.is_null() {
+            return Vec::new();
+        }
+        // SAFETY: `value` is a non-null property list returned by CopyAppValue
+        // and remains alive until released below.
+        let languages = unsafe {
+            if CFGetTypeID(value) != CFArrayGetTypeID() {
+                Vec::new()
+            } else {
+                let count = CFArrayGetCount(value);
+                let string_type_id = CFStringGetTypeID();
+                let mut languages = Vec::new();
+                for index in 0..count.max(0) {
+                    let item = CFArrayGetValueAtIndex(value, index);
+                    if item.is_null() || CFGetTypeID(item) != string_type_id {
+                        continue;
+                    }
+                    if let Some(language) = string_from_cf_string(item) {
+                        languages.push(language);
+                    }
+                }
+                languages
+            }
+        };
+        // SAFETY: `value` is an owned reference returned by CopyAppValue.
+        unsafe { CFRelease(value) };
+        languages
+    }
+
+    /// Read the `AppleLocale` preference string when present.
+    pub(super) fn copy_apple_locale() -> Option<String> {
+        let value = copy_app_preference("AppleLocale");
+        if value.is_null() {
+            return None;
+        }
+        // SAFETY: `value` is a non-null property list returned by CopyAppValue
+        // and remains alive until released below.
+        let locale = unsafe {
+            if CFGetTypeID(value) == CFStringGetTypeID() {
+                string_from_cf_string(value)
+            } else {
+                None
+            }
+        };
+        // SAFETY: `value` is an owned reference returned by CopyAppValue.
+        unsafe { CFRelease(value) };
+        locale
     }
 }
 
@@ -934,7 +1172,7 @@ pub struct AppearanceConfig {
     pub hud_opacity: f32,
     /// Seconds of pointer inactivity before the HUD hides (clamped `1.0..=10.0`).
     pub hud_auto_hide_secs: f32,
-    /// Automatically pin the Mini Player on top when entering on X11.
+    /// Automatically pin the Mini Player on top when entering (supported on X11, Windows and macOS; Wayland has no client-side request).
     pub mini_player_always_on_top: bool,
     // --- Audio Visuals, Tags & Groups ---
     /// Audio-only real-time visualizer mode.
@@ -2970,6 +3208,80 @@ mod tests {
         assert_eq!(Language::resolve_from_env(None, None, None), Language::En);
         assert_eq!(Language::En.resolve_locale(), Language::En);
         assert_eq!(Language::ZhCn.resolve_locale(), Language::ZhCn);
+    }
+
+    #[test]
+    fn macos_preferred_locale_resolution_checks_ordering_and_fallback() {
+        let no_preferred: [&str; 0] = [];
+        assert_eq!(
+            Language::resolve_from_preferred_locales(&["zh-Hans-CN", "en-US"], None),
+            Language::ZhCn
+        );
+        assert_eq!(
+            Language::resolve_from_preferred_locales(&["en-US", "zh-Hans-CN"], None),
+            Language::En
+        );
+        assert_eq!(
+            Language::resolve_from_preferred_locales(&["fr-FR", "zh-Hans-CN"], Some("fr_FR")),
+            Language::ZhCn
+        );
+        assert_eq!(
+            Language::resolve_from_preferred_locales(&no_preferred, Some("zh_CN")),
+            Language::ZhCn
+        );
+        assert_eq!(
+            Language::resolve_from_preferred_locales(&["fr-FR"], Some("zh_CN")),
+            Language::ZhCn
+        );
+        assert_eq!(
+            Language::resolve_from_preferred_locales(&["zh_CN"], Some("en_US")),
+            Language::ZhCn
+        );
+        assert_eq!(
+            Language::resolve_from_preferred_locales(&["ja-JP"], Some("ja_JP")),
+            Language::En
+        );
+        assert_eq!(
+            Language::resolve_from_preferred_locales(&no_preferred, None),
+            Language::En
+        );
+        assert_eq!(
+            Language::resolve_from_preferred_locales(&["  ", " zh_TW "], None),
+            Language::ZhCn
+        );
+
+        // Non-empty POSIX env vars override AppleLanguages/AppleLocale.
+        assert_eq!(
+            Language::resolve_from_env_or_preferred_locales(
+                None,
+                Some("en_US.UTF-8"),
+                Some("zh_CN.UTF-8"),
+                &["zh-Hans-CN"],
+                Some("zh_CN"),
+            ),
+            Language::En
+        );
+        assert_eq!(
+            Language::resolve_from_env_or_preferred_locales(
+                Some("zh_CN.UTF-8"),
+                Some("en_US.UTF-8"),
+                None,
+                &["en-US"],
+                Some("en_US"),
+            ),
+            Language::ZhCn
+        );
+        // Blank env overrides fall through to the macOS preferred locales.
+        assert_eq!(
+            Language::resolve_from_env_or_preferred_locales(
+                Some("  "),
+                Some(""),
+                None,
+                &["zh-Hans-CN"],
+                Some("en_US"),
+            ),
+            Language::ZhCn
+        );
     }
 
     #[test]
