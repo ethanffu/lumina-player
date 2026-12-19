@@ -372,3 +372,30 @@ extension BridgeCapabilities {
         supportsFeature(.shortcuts)
     }
 }
+
+extension BridgeCapabilities {
+    /// P2 content capability flags resolved from the canonical 35-flag parity
+    /// projection (legacy `p2Capabilities` aliases are the fallback for older
+    /// bridge JSON, and the legacy flags remain the final fallback for the
+    /// P2 W-A1 features).
+    public var supportsLibraryScan: Bool { supportsParityFeature(.libraryScan) }
+    public var supportsLibraryResume: Bool { supportsParityFeature(.libraryResume) }
+    public var supportsHistory: Bool { supportsParityFeature(.history) }
+    public var supportsPlaylists: Bool { supportsParityFeature(.playlists) }
+    public var supportsFavorites: Bool { supportsParityFeature(.favorites) }
+    public var supportsSearch: Bool { supportsParityFeature(.search) }
+
+    public var supportsMediaLibrary: Bool {
+        supportsLibraryScan && supportsLibraryResume
+    }
+
+    public var supportsHistoryPlaylistsFavoritesSearch: Bool {
+        supportsHistory && supportsPlaylists && supportsFavorites && supportsSearch
+    }
+
+    public var showsLibraryControls: Bool { supportsMediaLibrary }
+    public var showsHistoryControls: Bool { supportsHistory }
+    public var showsPlaylistControls: Bool { supportsPlaylists }
+    public var showsFavoriteControls: Bool { supportsFavorites }
+    public var showsSearchControls: Bool { supportsSearch }
+}

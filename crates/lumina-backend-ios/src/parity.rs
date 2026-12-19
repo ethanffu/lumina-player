@@ -237,13 +237,73 @@ pub fn build_capability_wire(
     }
 }
 
+/// Content (library/history/playlists/favorites/search) parity feature ids
+/// implemented by the iOS P2 content bridge (`p2.rs` + Swift P2 screens).
+pub const IOS_CONTENT_PARITY_FEATURES: [UiParityFeature; 6] = [
+    UiParityFeature::LibraryScan,
+    UiParityFeature::LibraryResume,
+    UiParityFeature::History,
+    UiParityFeature::Playlists,
+    UiParityFeature::Favorites,
+    UiParityFeature::Search,
+];
+
 /// Canonical parity feature ids emitted by the iOS P2 implementation.
-pub const IOS_IMPLEMENTED_PARITY_FEATURES: [UiParityFeature; 5] = [
+pub const IOS_IMPLEMENTED_PARITY_FEATURES: [UiParityFeature; 11] = [
     UiParityFeature::SubtitleDiscovery,
     UiParityFeature::SubtitleBasicStyling,
+    UiParityFeature::LibraryScan,
+    UiParityFeature::LibraryResume,
+    UiParityFeature::History,
+    UiParityFeature::Playlists,
+    UiParityFeature::Favorites,
+    UiParityFeature::Search,
     UiParityFeature::Themes,
     UiParityFeature::Locale,
     UiParityFeature::Shortcuts,
+];
+
+/// Bridge action names required by the implemented content parity features.
+/// `capability_honesty` cross-checks every action against the Rust
+/// `BridgeAction` enum, the Swift `BridgeAction` decoder and the Swift
+/// `AppModel` host wiring so a capability is never advertised without a host
+/// handler.
+pub const IOS_CONTENT_BRIDGE_ACTIONS: &[&str] = &[
+    "add_library_folder",
+    "remove_library_folder",
+    "list_library_folders",
+    "scan_library",
+    "query_library",
+    "missing_video_metadata",
+    "update_probed_video_metadata",
+    "global_search",
+    "list_history",
+    "recent_in_progress",
+    "delete_history",
+    "clear_history",
+    "list_saved_playlists",
+    "saved_playlist_items",
+    "create_saved_playlist",
+    "rename_saved_playlist",
+    "delete_saved_playlist",
+    "append_current_to_playlist",
+    "remove_saved_playlist_item",
+    "play_saved_playlist_track",
+    "enqueue_saved_playlist",
+    "save_queue_as_playlist",
+    "import_m3u",
+    "export_queue_m3u",
+    "query_smart_playlist",
+    "play_smart_playlist",
+    "enqueue_smart_playlist",
+    "sort_queue",
+    "reverse_queue",
+    "deduplicate_queue",
+    "toggle_current_favorite",
+    "toggle_favorite",
+    "remove_favorite",
+    "list_favorites",
+    "play_all_favorites",
 ];
 
 /// All 35 canonical parity feature ids in `UiParityFeature::ALL` order (used

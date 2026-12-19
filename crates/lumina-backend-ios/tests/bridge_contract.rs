@@ -123,6 +123,33 @@ fn bridge_action_json_shapes_and_error_prefixes() {
                 b: None,
             },
         ),
+        (
+            r#"{"action":"query_library","kind":"audio","query":"song","sort_by":"duration_asc","watched":"watched","tag":"t","offset":5,"limit":25}"#,
+            BridgeAction::QueryLibrary {
+                kind: Some(lumina_core::MediaKind::Audio),
+                query: "song".to_string(),
+                sort_by: lumina_core::LibrarySortBy::DurationAsc,
+                watched: lumina_backend_ios::LibraryWatchedFilter::Watched,
+                tag: Some("t".to_string()),
+                offset: 5,
+                limit: 25,
+            },
+        ),
+        (
+            r#"{"action":"toggle_favorite","uri":"/sandbox/a.mp4","title":"A"}"#,
+            BridgeAction::ToggleFavorite {
+                uri: "/sandbox/a.mp4".to_string(),
+                title: "A".to_string(),
+                media_kind: None,
+            },
+        ),
+        (
+            r#"{"action":"play_saved_playlist_track","playlist_id":3,"position":1}"#,
+            BridgeAction::PlaySavedPlaylistTrack {
+                playlist_id: 3,
+                position: 1,
+            },
+        ),
     ];
     for (json, expected) in cases {
         assert_eq!(parse_bridge_action(json).unwrap(), expected, "{json}");
@@ -186,6 +213,8 @@ fn bridge_event_shapes_and_controller_event_mapping() {
             BridgeEvent::Osd {
                 kind: "volume".to_string(),
                 text: "Volume 80%".to_string(),
+                i18n_key: None,
+                i18n_args: Vec::new(),
             },
             json!({"event": "osd", "kind": "volume", "text": "Volume 80%"}),
         ),
@@ -234,6 +263,8 @@ fn bridge_event_shapes_and_controller_event_mapping() {
         BridgeEvent::Osd {
             kind: "volume".to_string(),
             text: "Volume 80%".to_string(),
+            i18n_key: None,
+            i18n_args: Vec::new(),
         }
     );
     assert_eq!(
@@ -241,6 +272,8 @@ fn bridge_event_shapes_and_controller_event_mapping() {
         BridgeEvent::Osd {
             kind: "mute".to_string(),
             text: "Muted".to_string(),
+            i18n_key: None,
+            i18n_args: Vec::new(),
         }
     );
     assert_eq!(
@@ -248,6 +281,8 @@ fn bridge_event_shapes_and_controller_event_mapping() {
         BridgeEvent::Osd {
             kind: "error".to_string(),
             text: "Error: ios: boom".to_string(),
+            i18n_key: None,
+            i18n_args: Vec::new(),
         }
     );
     assert_eq!(
@@ -350,7 +385,7 @@ fn execute_action_and_snapshot_projection_cover_core_state() {
         volume_events.into_iter().map(BridgeEvent::from).collect();
     assert!(bridge_events.iter().any(|event| matches!(
         event,
-        BridgeEvent::Osd { kind, text } if kind == "volume" && text == "Volume 80%"
+        BridgeEvent::Osd { kind, text, .. } if kind == "volume" && text == "Volume 80%"
     )));
     assert_eq!(controller.snapshot().volume, 80.0);
     let ops = backend.drain_ops();
