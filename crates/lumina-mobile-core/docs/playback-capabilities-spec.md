@@ -188,7 +188,7 @@ pub struct HwDecCapabilities {
 }
 ```
 
-`HwDecMode` 已有自定义字符串 serde（`"auto-safe"`、`"vaapi"`、`"nvdec"`、`"vulkan"`、`"videotoolbox"`、`"off"`），因此 `HwDecCapabilities` 序列化形如 `{ "modes": ["auto-safe", "off"] }`，与 OHOS 现有 `hwdec_modes: Vec<String>` 字段值兼容。
+`HwDecMode` 已有自定义字符串 serde（`"auto-safe"`、`"vaapi"`、`"nvdec"`、`"vulkan"`、`"videotoolbox"`、`"d3d11va"`、`"off"`），因此 `HwDecCapabilities` 序列化形如 `{ "modes": ["auto-safe", "off"] }`，与 OHOS 现有 `hwdec_modes: Vec<String>` 字段值兼容。
 
 ### 2.3 `SpeedRange` 与 `PlaybackCapabilities`
 
