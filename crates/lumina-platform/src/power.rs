@@ -61,9 +61,20 @@ pub async fn lock_screen() -> Result<(), PlatformError> {
     crate::windows::power::lock_screen().await
 }
 
+#[cfg(target_os = "macos")]
+pub async fn suspend() -> Result<(), PlatformError> {
+    crate::macos::power_native::suspend().await
+}
+
+#[cfg(target_os = "macos")]
+pub async fn lock_screen() -> Result<(), PlatformError> {
+    crate::macos::power_native::lock_screen().await
+}
+
 /// Suspend the machine (non-Linux/Windows stub returns a clean non-fatal error).
 #[cfg(all(
     not(all(target_os = "linux", not(target_env = "ohos"))),
+    not(target_os = "macos"),
     not(target_os = "windows")
 ))]
 pub async fn suspend() -> Result<(), PlatformError> {
@@ -76,6 +87,7 @@ pub async fn suspend() -> Result<(), PlatformError> {
 /// Lock the current session (non-Linux/Windows stub returns a clean non-fatal error).
 #[cfg(all(
     not(all(target_os = "linux", not(target_env = "ohos"))),
+    not(target_os = "macos"),
     not(target_os = "windows")
 ))]
 pub async fn lock_screen() -> Result<(), PlatformError> {
@@ -95,8 +107,13 @@ pub fn suspend_blocking() -> Result<(), PlatformError> {
     {
         crate::windows::power::suspend_blocking()
     }
+    #[cfg(target_os = "macos")]
+    {
+        crate::macos::power_native::suspend_blocking()
+    }
     #[cfg(all(
         not(all(target_os = "linux", not(target_env = "ohos"))),
+        not(target_os = "macos"),
         not(target_os = "windows")
     ))]
     {
@@ -117,8 +134,13 @@ pub fn lock_screen_blocking() -> Result<(), PlatformError> {
     {
         crate::windows::power::lock_screen_blocking()
     }
+    #[cfg(target_os = "macos")]
+    {
+        crate::macos::power_native::lock_screen_blocking()
+    }
     #[cfg(all(
         not(all(target_os = "linux", not(target_env = "ohos"))),
+        not(target_os = "macos"),
         not(target_os = "windows")
     ))]
     {

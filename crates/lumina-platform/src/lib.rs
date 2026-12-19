@@ -556,7 +556,7 @@ impl PlatformBridge {
         {
             use crate::macos::now_playing::NowPlayingState;
             use crate::macos::now_playing::PlaybackState;
-            let _ = (playlist, tray);
+            let _ = playlist;
             let playback_state = match snapshot.status {
                 PlaybackStatus::Playing => PlaybackState::Playing,
                 PlaybackStatus::Paused => PlaybackState::Paused,
@@ -589,6 +589,14 @@ impl PlatformBridge {
                 true,
             );
             self.macos_idle.apply(idle_input);
+            macos::menu_bar_native::update_from_shared(
+                tray.window_visible,
+                snapshot.status == PlaybackStatus::Playing,
+                &snapshot.title,
+                metadata.and_then(|meta| meta.artist.as_deref()).or(artist),
+                metadata.and_then(|meta| meta.album.as_deref()).or(album),
+                tray.labels,
+            );
         }
         #[cfg(target_os = "windows")]
         {
@@ -703,8 +711,19 @@ impl PlatformBridge {
                 art_path.as_deref(),
             ));
         }
+        #[cfg(target_os = "macos")]
+        {
+            macos::notifications_native::notify_track_change(
+                title,
+                artist,
+                album,
+                now_playing_fallback,
+                art_url,
+            );
+        }
         #[cfg(all(
             not(all(target_os = "linux", not(target_env = "ohos"))),
+            not(target_os = "macos"),
             not(target_os = "windows")
         ))]
         let _ = (title, artist, album, now_playing_fallback, art_url);
@@ -780,6 +799,8 @@ impl PlatformBridge {
         {
             self.macos_native.shutdown();
             self.macos_idle.shutdown();
+            macos::menu_bar_native::shutdown();
+            macos::notifications_native::shutdown();
         }
     }
 }
