@@ -235,9 +235,14 @@ fn engine_config_from_config_copies_preferences() {
 #[test]
 fn renderer_kind_labels() {
     assert!(RendererKind::EglPbo.is_gpu());
+    assert!(RendererKind::WglPbo.is_gpu());
     assert!(RendererKind::Metal.is_gpu());
     assert!(!RendererKind::Software.is_gpu());
     assert!(RendererKind::EglPbo.label().contains("EGL"));
+    assert_eq!(
+        RendererKind::WglPbo.label(),
+        "WGL/OpenGL (FBO + double PBO)"
+    );
     assert_eq!(RendererKind::Metal.label(), "Metal (IOSurface EDR)");
     assert!(RendererKind::Software.label().contains("Software"));
 }
@@ -269,6 +274,13 @@ fn fatal_render_error_is_reported_once() {
 fn macos_metal_renderer_implements_hook_contract() {
     fn assert_renderer<T: hooks::EngineRenderer>() {}
     assert_renderer::<crate::renderer_macos::MacRenderer<'static>>();
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn windows_wgl_renderer_implements_hook_contract() {
+    fn assert_renderer<T: hooks::EngineRenderer>() {}
+    assert_renderer::<crate::renderer_windows::WindowsRenderer<'static>>();
 }
 
 #[test]
