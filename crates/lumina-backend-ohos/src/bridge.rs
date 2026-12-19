@@ -7,9 +7,10 @@
 
 use lumina_core::{
     AccentColor, AppThemeMode, AppearanceConfig, BackendFeature, ChapterInfo, ControllerEvent,
-    HwDecMode, Language, MediaSource, OsdMessage, ParityCapabilities, ParityFeature,
-    PlatformCapabilities, PlaybackCapabilities, PlaybackController, PlaybackStatus, PlayerSnapshot,
-    Playlist, RepeatMode, SubtitleConfig, TrackInfo,
+    CustomSmartPlaylistDraft, HwDecMode, Language, MediaKind, MediaSource, OsdMessage,
+    ParityCapabilities, ParityFeature, PlatformCapabilities, PlaybackCapabilities,
+    PlaybackController, PlaybackStatus, PlayerSnapshot, Playlist, RepeatMode, ScannedMediaItem,
+    SmartPlaylistKind, SubtitleConfig, TrackInfo,
 };
 use lumina_mobile_core::{UiExemptFeature, UiP2PlatformCapabilities, UiParityCapabilities};
 use serde::{Deserialize, Serialize};
@@ -19,6 +20,11 @@ use crate::avplayer::{
     validate_media_source, validate_url,
 };
 use crate::backend::AvPlayerBackend;
+use crate::content::{
+    BridgeContentSnapshot, LibraryFilter, execute_apply_library_scan, execute_export_m3u,
+    execute_scan_library_folder, execute_toggle_favorite, execute_update_media_tag, favorite_items,
+    library_filter_items, open_or_enqueue_items, validate_content_action, validate_media_reference,
+};
 use crate::subtitles::{
     ExternalSubtitleCandidate, SubtitleCue, SubtitleStyle, SubtitleStylePreset,
     is_supported_subtitle_path, resolve_sandbox_path,
@@ -168,6 +174,195 @@ pub enum BridgeAction {
     Shortcut {
         id: String,
     },
+
+    // --- P2 media library (HarmonyOS W-A2) ---
+    /// Refresh library folders in the next snapshot (query marker).
+    ListLibraryFolders,
+    /// Add a local sandbox folder to the monitored library.
+    AddLibraryFolder {
+        path: String,
+    },
+    /// Remove a monitored folder and its exclusive indexed items.
+    RemoveLibraryFolder {
+        id: i64,
+    },
+    /// Scan one registered folder id or a local sandbox folder path through
+    /// the shared `lumina-core` scanner and synchronize it into `LibraryDb`.
+    ScanLibraryFolder {
+        #[serde(default)]
+        folder_id: Option<i64>,
+        #[serde(default)]
+        path: Option<String>,
+    },
+    /// Apply host-supplied scanned items for a registered folder id.
+    ApplyLibraryScan {
+        folder_id: i64,
+        items: Vec<ScannedMediaItem>,
+    },
+    /// Replace the snapshot library filter/sort state.
+    SetLibraryFilter {
+        #[serde(default)]
+        filter: LibraryFilter,
+    },
+    /// Replace the queue with the currently filtered library items and play.
+    PlayLibrary,
+    /// Append the currently filtered library items to the queue.
+    EnqueueLibrary,
+    /// Play a library item at its resume position (core resume rule applies).
+    PlayLibraryItem {
+        uri: String,
+    },
+    /// Append a library item to the queue.
+    EnqueueLibraryItem {
+        uri: String,
+    },
+    /// Attach a custom tag to an media URI.
+    AddMediaTag {
+        uri: String,
+        tag: String,
+    },
+    /// Remove a custom tag from a media URI.
+    RemoveMediaTag {
+        uri: String,
+        tag: String,
+    },
+
+    // --- P2 history / playlists / favorites / search ---
+    /// Refresh history rows in the next snapshot (query marker).
+    ListHistory,
+    /// Update the snapshot history limit (`0` uses the default).
+    QueryHistory {
+        #[serde(default)]
+        limit: Option<usize>,
+    },
+    /// Delete one history row by URI.
+    DeleteHistory {
+        uri: String,
+    },
+    /// Clear all playback history.
+    ClearHistory,
+    /// Play a history entry at its saved resume position.
+    PlayHistory {
+        uri: String,
+    },
+    /// Append a history entry to the queue.
+    EnqueueHistory {
+        uri: String,
+    },
+    /// Refresh saved playlists in the next snapshot (query marker).
+    ListSavedPlaylists,
+    /// Create an empty named saved playlist.
+    CreateSavedPlaylist {
+        name: String,
+    },
+    /// Rename an existing saved playlist.
+    RenameSavedPlaylist {
+        id: i64,
+        name: String,
+    },
+    /// Delete a saved playlist.
+    DeleteSavedPlaylist {
+        id: i64,
+    },
+    /// Append the currently playing item to a saved playlist.
+    AddCurrentToSavedPlaylist {
+        playlist_id: i64,
+    },
+    /// Save the current queue as a named playlist (existing names require
+    /// explicit `overwrite: true`).
+    SaveQueueAsPlaylist {
+        name: String,
+        #[serde(default)]
+        overwrite: bool,
+    },
+    /// Remove one item from a saved playlist by zero-based position.
+    RemoveSavedPlaylistItem {
+        playlist_id: i64,
+        position: usize,
+    },
+    /// Load a saved playlist into the queue and start at `position` (default 0).
+    PlaySavedPlaylist {
+        playlist_id: i64,
+        #[serde(default)]
+        position: Option<usize>,
+    },
+    /// Append a saved playlist's items to the queue without replacing it.
+    EnqueueSavedPlaylist {
+        playlist_id: i64,
+    },
+    /// Import an M3U/M3U8 playlist from the sandbox (shared decoder supports
+    /// UTF-8/UTF-16/GBK and CUE ranges).
+    ImportM3u {
+        path: String,
+        #[serde(default)]
+        enqueue: bool,
+    },
+    /// Export the active queue to an M3U file inside the sandbox.
+    ExportM3u {
+        path: String,
+    },
+    /// Toggle a favorite by URI, optional title and media kind.
+    ToggleFavorite {
+        uri: String,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        media_kind: Option<MediaKind>,
+    },
+    /// Toggle the favorite flag for the currently loaded media.
+    ToggleCurrentFavorite,
+    /// Remove a favorite by URI.
+    RemoveFavorite {
+        uri: String,
+    },
+    /// Update the snapshot favorites search query.
+    QueryFavorites {
+        #[serde(default)]
+        query: String,
+    },
+    /// Replace the queue with matching favorites and play.
+    PlayFavorites {
+        #[serde(default)]
+        query: Option<String>,
+    },
+    /// Append matching favorites to the queue.
+    EnqueueFavorites {
+        #[serde(default)]
+        query: Option<String>,
+    },
+    /// Update the merged global-search query projected in snapshots.
+    GlobalSearch {
+        query: String,
+    },
+    /// Replace the queue with a built-in smart playlist and play.
+    PlaySmartPlaylist {
+        kind: SmartPlaylistKind,
+    },
+    /// Append a built-in smart playlist to the queue.
+    EnqueueSmartPlaylist {
+        kind: SmartPlaylistKind,
+    },
+    /// Create a custom smart playlist rule.
+    CreateCustomSmartPlaylist {
+        draft: CustomSmartPlaylistDraft,
+    },
+    /// Update an existing custom smart playlist rule.
+    UpdateCustomSmartPlaylist {
+        id: i64,
+        draft: CustomSmartPlaylistDraft,
+    },
+    /// Delete a custom smart playlist rule.
+    DeleteCustomSmartPlaylist {
+        id: i64,
+    },
+    /// Replace the queue with a custom smart playlist and play.
+    PlayCustomSmartPlaylist {
+        id: i64,
+    },
+    /// Append a custom smart playlist to the queue.
+    EnqueueCustomSmartPlaylist {
+        id: i64,
+    },
 }
 
 /// Parse a `dispatch` action JSON payload with stable NAPI error prefixes.
@@ -196,6 +391,7 @@ pub fn validate_bridge_action(
 ) -> Result<(), String> {
     let invalid = |message: String| format!("invalid_action: {message}");
     let shared = capabilities.shared_playback_capabilities();
+    validate_content_action(action, &capabilities.parity_capabilities(), capabilities)?;
     let require_feature = |feature: BackendFeature, label: &str| -> Result<(), String> {
         if shared.supports(feature) {
             Ok(())
@@ -471,6 +667,160 @@ fn execute_action_impl(
             }
         }
         BridgeAction::Shortcut { id } => execute_shortcut(controller, &id),
+        BridgeAction::ListLibraryFolders
+        | BridgeAction::ListHistory
+        | BridgeAction::ListSavedPlaylists => Vec::new(),
+        BridgeAction::SetLibraryFilter { filter } => {
+            if let Some(backend) = backend {
+                let filter = filter.normalized();
+                backend.update_content_state(|state| state.library_filter = filter);
+            }
+            Vec::new()
+        }
+        BridgeAction::QueryHistory { limit } => {
+            if let Some(backend) = backend {
+                backend.update_content_state(|state| {
+                    if let Some(limit) = limit {
+                        state.history_limit = limit;
+                    }
+                });
+            }
+            Vec::new()
+        }
+        BridgeAction::QueryFavorites { query } => {
+            if let Some(backend) = backend {
+                let query = query.trim().to_string();
+                backend.update_content_state(|state| state.favorites_query = query);
+            }
+            Vec::new()
+        }
+        BridgeAction::GlobalSearch { query } => {
+            if let Some(backend) = backend {
+                let query = query.trim().to_string();
+                backend.update_content_state(|state| state.global_search_query = query);
+            }
+            Vec::new()
+        }
+        BridgeAction::AddLibraryFolder { path } => match resolve_sandbox_path(&path) {
+            Ok(path) => controller.add_library_folder(path),
+            Err(message) => vec![ControllerEvent::Osd(OsdMessage::Error(message))],
+        },
+        BridgeAction::RemoveLibraryFolder { id } => controller.remove_library_folder(id),
+        BridgeAction::ScanLibraryFolder { folder_id, path } => {
+            execute_scan_library_folder(controller, backend, folder_id, path)
+        }
+        BridgeAction::ApplyLibraryScan { folder_id, items } => {
+            execute_apply_library_scan(controller, backend, folder_id, items)
+        }
+        BridgeAction::PlayLibrary => {
+            let filter = backend
+                .map(|backend| backend.content_state().library_filter.normalized())
+                .unwrap_or_default();
+            let items = library_filter_items(controller, &filter);
+            open_or_enqueue_items(controller, items, false)
+        }
+        BridgeAction::EnqueueLibrary => {
+            let filter = backend
+                .map(|backend| backend.content_state().library_filter.normalized())
+                .unwrap_or_default();
+            let items = library_filter_items(controller, &filter);
+            open_or_enqueue_items(controller, items, true)
+        }
+        BridgeAction::PlayLibraryItem { uri } | BridgeAction::PlayHistory { uri } => {
+            match validate_media_reference(&uri, &AvPlayerCapabilities::ohos_v1()) {
+                Ok(source) => controller.open_source(source),
+                Err(message) => vec![ControllerEvent::Osd(OsdMessage::Error(message))],
+            }
+        }
+        BridgeAction::EnqueueLibraryItem { uri } | BridgeAction::EnqueueHistory { uri } => {
+            match validate_media_reference(&uri, &AvPlayerCapabilities::ohos_v1()) {
+                Ok(source) => controller.enqueue_sources(vec![source]),
+                Err(message) => vec![ControllerEvent::Osd(OsdMessage::Error(message))],
+            }
+        }
+        BridgeAction::AddMediaTag { uri, tag } => {
+            execute_update_media_tag(controller, &uri, &tag, true)
+        }
+        BridgeAction::RemoveMediaTag { uri, tag } => {
+            execute_update_media_tag(controller, &uri, &tag, false)
+        }
+        BridgeAction::DeleteHistory { uri } => controller.delete_history(&uri),
+        BridgeAction::ClearHistory => controller.clear_history(),
+        BridgeAction::CreateSavedPlaylist { name } => controller.create_saved_playlist(&name),
+        BridgeAction::RenameSavedPlaylist { id, name } => {
+            controller.rename_saved_playlist(id, &name)
+        }
+        BridgeAction::DeleteSavedPlaylist { id } => controller.delete_saved_playlist(id),
+        BridgeAction::AddCurrentToSavedPlaylist { playlist_id } => {
+            controller.add_current_to_playlist(playlist_id)
+        }
+        BridgeAction::SaveQueueAsPlaylist { name, overwrite } => {
+            controller.save_queue_as_playlist_with_overwrite(&name, overwrite)
+        }
+        BridgeAction::RemoveSavedPlaylistItem {
+            playlist_id,
+            position,
+        } => controller.remove_saved_playlist_item(playlist_id, position),
+        BridgeAction::PlaySavedPlaylist {
+            playlist_id,
+            position,
+        } => controller.load_saved_playlist_track(playlist_id, position.unwrap_or(0)),
+        BridgeAction::EnqueueSavedPlaylist { playlist_id } => {
+            let items = controller.saved_playlist_items(playlist_id);
+            if items.is_empty() {
+                vec![ControllerEvent::Osd(OsdMessage::PlaylistEmpty)]
+            } else {
+                controller.open_resolved_items(items, true)
+            }
+        }
+        BridgeAction::ImportM3u { path, enqueue } => match resolve_sandbox_path(&path) {
+            Ok(path) => controller.import_m3u_file(&path, enqueue),
+            Err(message) => vec![ControllerEvent::Osd(OsdMessage::Error(message))],
+        },
+        BridgeAction::ExportM3u { path } => match resolve_sandbox_path(&path) {
+            Ok(path) => execute_export_m3u(controller, &path),
+            Err(message) => vec![ControllerEvent::Osd(OsdMessage::Error(message))],
+        },
+        BridgeAction::ToggleFavorite {
+            uri,
+            title,
+            media_kind,
+        } => execute_toggle_favorite(controller, &uri, title, media_kind),
+        BridgeAction::ToggleCurrentFavorite => controller.toggle_current_favorite(),
+        BridgeAction::RemoveFavorite { uri } => controller.remove_favorite(&uri),
+        BridgeAction::PlayFavorites { query } => {
+            let query = query.unwrap_or_else(|| {
+                backend
+                    .map(|backend| backend.content_state().favorites_query)
+                    .unwrap_or_default()
+            });
+            let items = favorite_items(controller, &query);
+            open_or_enqueue_items(controller, items, false)
+        }
+        BridgeAction::EnqueueFavorites { query } => {
+            let query = query.unwrap_or_else(|| {
+                backend
+                    .map(|backend| backend.content_state().favorites_query)
+                    .unwrap_or_default()
+            });
+            let items = favorite_items(controller, &query);
+            open_or_enqueue_items(controller, items, true)
+        }
+        BridgeAction::PlaySmartPlaylist { kind } => controller.play_smart_playlist(kind),
+        BridgeAction::EnqueueSmartPlaylist { kind } => controller.enqueue_smart_playlist(kind),
+        BridgeAction::CreateCustomSmartPlaylist { draft } => {
+            controller.create_custom_smart_playlist(&draft)
+        }
+        BridgeAction::UpdateCustomSmartPlaylist { id, draft } => {
+            controller.update_custom_smart_playlist(id, &draft)
+        }
+        BridgeAction::DeleteCustomSmartPlaylist { id } => {
+            controller.delete_custom_smart_playlist(id)
+        }
+        BridgeAction::PlayCustomSmartPlaylist { id } => controller.play_custom_smart_playlist(id),
+        BridgeAction::EnqueueCustomSmartPlaylist { id } => {
+            controller.enqueue_custom_smart_playlist(id)
+        }
     }
 }
 
@@ -840,6 +1190,9 @@ pub struct BridgeSnapshot {
     pub active_audio_track: Option<i64>,
     pub active_subtitle_track: Option<i64>,
     pub subtitle_visible: bool,
+    /// Favorite membership for the active media source (additive).
+    #[serde(default)]
+    pub is_favorite: bool,
     pub chapters: Vec<ChapterInfo>,
     pub current_chapter: Option<usize>,
     pub hwdec_requested: HwDecMode,
@@ -890,6 +1243,10 @@ pub struct BridgeSnapshot {
     /// Fixed owner-approved mobile exemptions (always unsupported).
     #[serde(default, deserialize_with = "deserialize_exemptions")]
     pub exemptions: BridgeExemptions,
+    /// Additive P2 library/history/playlists/favorites/search content projected
+    /// at the top level of the snapshot JSON (snake_case fields).
+    #[serde(flatten, default)]
+    pub content: BridgeContentSnapshot,
 }
 
 fn default_subtitle_auto_load() -> bool {
@@ -975,6 +1332,7 @@ impl BridgeSnapshot {
             active_audio_track: snapshot.active_audio_track,
             active_subtitle_track: snapshot.active_subtitle_track,
             subtitle_visible: snapshot.subtitle_visible,
+            is_favorite: snapshot.is_favorite,
             chapters: snapshot.chapters.clone(),
             current_chapter: snapshot.current_chapter,
             hwdec_requested: snapshot.hwdec_requested,
@@ -1000,7 +1358,15 @@ impl BridgeSnapshot {
             p2_capabilities: capability.p2_capabilities,
             platform_capabilities: capability.platform_capabilities,
             exemptions: capability.exemptions,
+            content: BridgeContentSnapshot::default(),
         }
+    }
+
+    /// Attach the projected P2 library/history/playlists/favorites/search
+    /// content snapshot (used by the NAPI bridge snapshot entry point).
+    pub fn with_content(mut self, content: BridgeContentSnapshot) -> Self {
+        self.content = content;
+        self
     }
 }
 

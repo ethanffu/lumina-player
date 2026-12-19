@@ -14,7 +14,8 @@ JSON-over-NAPI contract.
 > multi-window/split/floating/free-window behavior, orientation/resize events,
 > safe-area draws, dark-mode and zh_CN resource selection, density-based px-to-vp
 > conversion, P2 external subtitle discovery/overlay styling, in-app theme/locale
-> switching and external keyboard/pointer/remote shortcuts) is compiled and packaged
+> switching, external keyboard/pointer/remote shortcuts, and W-A2 media library
+> scan/grid/resume plus history/playlists/favorites/search) is compiled and packaged
 > only; it has not run on a device. No signing, Huawei account, certificates, release
 > workflow, telemetry, background playback or `file_descriptor` device guarantees
 > are included.
@@ -83,7 +84,7 @@ ohos/
         common/Localization.ets            # P2 Prism i18n ids + ohos.* local keys (English + 简体中文)
         common/ThemeTokens.ets             # P2 Prism accent/surface token values
         entryability/EntryAbility.ets      # dirs + bridge.init, main window size listener, lifecycle hooks, bridge.shutdown
-        pages/Index.ets                    # Adaptive GridRow/GridCol P1/P2 player UI, URL/local open, queue, tracks, subtitles, theme/locale, shortcuts, exemptions
+        pages/Index.ets                    # Adaptive GridRow/GridCol P1/P2 player UI, URL/local open, queue, tracks, subtitles, theme/locale, shortcuts, exemptions, W-A2 content browser
         avplayer/AvPlayerHost.ets          # AVPlayer lifecycle, callbacks, track discovery/selection, sequential op execution
         types/lumina_ohos_bridge.d.ts      # hand-written ArkTS declaration for liblumina_ohos_bridge.so
 ```
@@ -280,6 +281,130 @@ artifact location (directory ignored by git).
   CJK font metrics, alpha color strings, overlay hit-testing and embedded-track
   behavior are UNVERIFIED.
 
+### Media library, history, playlists, favorites and search (W-A2)
+
+- **Bridge actions and persistence**: `lumina-backend-ohos::content` adds serde
+  DTOs and action validation/execution for the P2 content groups, and
+  `lumina-ohos-bridge` projects the resulting content snapshot from the shared
+  `PlaybackController`/`LibraryDb`. Every write goes through the shared
+  `lumina-core` SQLite `LibraryDb` opened at the bridge-injected `AppPaths`
+  data directory (`<filesDir>/lumina/data/library.db`), so folders, indexed
+  items, history/resume positions, saved playlists, favorites, tags and smart
+  playlists survive process restarts. The bridge keeps only transient query
+  state (library filter/sort, history limit, favorites query, global-search
+  query) and the latest scan progress view.
+  - Library actions: `list_library_folders`, `add_library_folder {path}`,
+    `remove_library_folder {id}`, `scan_library_folder {folder_id?|path?}`
+    (exactly one target), `apply_library_scan {folder_id, items}`,
+    `set_library_filter {filter}`, `play_library`, `enqueue_library`,
+    `play_library_item {uri}`, `enqueue_library_item {uri}`,
+    `add_media_tag {uri, tag}` and `remove_media_tag {uri, tag}`.
+  - History actions: `list_history`, `query_history {limit?}`,
+    `delete_history {uri}`, `clear_history`, `play_history {uri}` and
+    `enqueue_history {uri}`.
+  - Saved playlist actions: `list_saved_playlists`,
+    `create_saved_playlist {name}`, `rename_saved_playlist {id, name}`,
+    `delete_saved_playlist {id}`, `add_current_to_saved_playlist {playlist_id}`,
+    `save_queue_as_playlist {name, overwrite?}`,
+    `remove_saved_playlist_item {playlist_id, position}`,
+    `play_saved_playlist {playlist_id, position?}`,
+    `enqueue_saved_playlist {playlist_id}`, `import_m3u {path, enqueue?}` and
+    `export_m3u {path}`.
+  - Favorites/search/smart actions: `toggle_favorite {uri, title?, media_kind?}`,
+    `toggle_current_favorite`, `remove_favorite {uri}`, `query_favorites {query}`,
+    `play_favorites {query?}`, `enqueue_favorites {query?}`, `global_search {query}`,
+    `play_smart_playlist {kind}`, `enqueue_smart_playlist {kind}`,
+    `create_custom_smart_playlist {draft}`, `update_custom_smart_playlist {id, draft}`,
+    `delete_custom_smart_playlist {id}`, `play_custom_smart_playlist {id}` and
+    `enqueue_custom_smart_playlist {id}`.
+  - Sandbox path inputs accept only absolute local paths or `file://` URIs
+    without `..` traversal (`resolve_sandbox_path`); actions are validated
+    before controller dispatch and gated on the active canonical parity flags
+    (`library_scan`/`library_resume`, `history`, `playlists`, `favorites`,
+    `search`), returning `invalid_action:` errors for undeclared groups,
+    malformed paths, empty/reserved playlist names, empty tags, non-M3U paths
+    or capability-disabled network sources. Invalid scan targets and folder
+    sync errors degrade with a `LibraryScanFailed` OSD/event and a `failed`
+    scan snapshot instead of panicking.
+- **Library scan contract**: `scan_library_folder` resolves one registered
+  folder id or a local sandbox folder path (adding an existing path as a
+  monitored folder without duplicating it), loads the folder's shared
+  `ExistingMediaFingerprint` map, calls
+  `lumina_core::library::scan_library_folder`, and synchronizes the result via
+  `PlaybackController::apply_library_scan`/`LibraryDb::sync_folder_items`.
+  Scans are synchronous and bounded by the shared scanner limits: recursion
+  depth 16, hidden files/directories and non-media extensions skipped, symlink
+  cycles/dangling links guarded, audio metadata/CUE parsed offline, and video
+  duration/dimensions left for controller metadata backfill from playback.
+  `apply_library_scan` lets a host apply already-scanned items for a known
+  folder id; an empty list prunes that folder's memberships. `library_scan`
+  snapshot fields use the shared mobile-core `LibraryScanStatus` ids (`idle`,
+  `running`, `paused`, `completed`, `failed`, `cancelled`) plus counters and
+  `progress_percent`; `total_files`/`scanned_files`/`imported_entries` count
+  imported indexed items (the shared scanner does not expose a separate
+  skipped-file counter, so `skipped_files` stays `0`).
+- **Library snapshot and thumbnails**: content snapshot fields are flattened at
+  the top level of `snapshot()` in snake_case: `library_filter`
+  (`kind`, `query`, `sort`, `watched`, `tag`, `limit`; default limit `500`,
+  clamped to `5000`), `library_folders`, `library_items`,
+  `library_item_match_count`, `library_scan`, `history_limit` (default `200`,
+  max `2000`), `history`, `continue_watching`, `saved_playlists`,
+  `favorites_query`, `favorites`, `media_tags`, `all_tags`,
+  `global_search_query`, `global_search`, `smart_playlists`,
+  `custom_smart_playlists` and `is_favorite`. Each library item includes
+  `tags`, `favorite`, `resume {position_secs, duration_secs, progress_percent,
+  resumable, updated_at, watched}`, `thumbnail {width, height,
+  bucket_width_secs, available}` and `probe {duration_secs, video_width,
+  video_height, metadata_empty}`. Thumbnail dimensions/time-bucket width use the
+  shared `lumina-mobile-core::media::thumbnail::{thumbnail_dimensions,
+  thumbnail_bucket_width}` helpers and probe status uses
+  `media::probe::VideoProbeMetadata`; actual video frame extraction is not
+  implemented in the pure-Rust bridge, so `thumbnail.available` is always
+  `false` and the ArkTS grid renders a contract-sized placeholder tile with
+  kind/duration/progress rather than claiming a rendered image. Device
+  thumbnail rendering remains UNVERIFIED/absent.
+- **Resume and history rules**: resume decisions reuse the shared
+  `lumina_core::resume_decision` rule (ignore the first 5 seconds and the last
+  10 seconds of a known duration). `library_items[].resume.resumable`,
+  `history[].resumable` and the progress bars reflect that rule;
+  `continue_watching` projects `recent_in_progress(4)` newest-first (matching
+  the Linux Welcome shelf cap of four cards). `play_library_item`,
+  `play_history`, `play_saved_playlist`, `play_favorites` and smart-playlist
+  play actions route through the shared controller, which resumes saved
+  positions and persists progress/history/track selections automatically
+  (ignoring the first 5 s/last 10 s). `clear_history`/`delete_history` and
+  saved-playlist operations persist in SQLite across restarts; favorites,
+  tags and global search reuse the shared `LibraryDb` tables and merged
+  `PlaybackController::global_search` results (`queue`, `library`, `favorite`,
+  `history`, `saved_playlist`), projecting Prism catalog category key ids
+  (`GlobalSearchQueue`/`GlobalSearchLibrary`/`GlobalSearchFavorites`/
+  `GlobalSearchHistory`/`GlobalSearchSaved`). M3U import/export uses the shared
+  decoder/atomic writer (UTF-8/UTF-16/GBK imports, CUE ranges, parent directory
+  creation) inside the injected sandbox.
+- **ArkTS content browser**: `Index.ets` adds a content section under the
+  player controls with Library / History / Saved / Favorites / Search tabs,
+  each gated by its canonical parity feature (with legacy `p2Capabilities`
+  fallback for old payloads) and showing the unavailable explanation when
+  disabled. Library offers picker import copied into `${filesDir}/library`
+  followed by `scan_library_folder`, rescan-all/rescan/remove per folder,
+  grid/list toggle (3 columns on wide layouts, 2 on phone), search/kind/
+  watched/sort/tag filters, matched count, Play All/Enqueue All, current-media
+  favorite toggle and tag add, contract-dimension thumbnail placeholder cards
+  with progress/resume text, and per-item Play/Enqueue/Favorite actions.
+  History shows Clear History with a two-step confirm arm, a Continue Watching
+  subsection, progress/resume detail, and Play/Enqueue/Remove per entry. Saved
+  provides playlist name create/rename, Save Queue with an explicit overwrite
+  toggle, M3U import/export, built-in/custom smart-playlist Play/Enqueue,
+  playlist Play/Enqueue/Add Current/Rename/Delete and item Play/Remove.
+  Favorites provides current-media toggle, search/clear, Play All/Enqueue All,
+  and per-entry Play/Enqueue/Remove. Search merges all categories with
+  localized Prism category labels and Play/Enqueue (saved-playlist hits route
+  to playlist actions). New `TextInput` controls set `textInputFocused` on
+  focus/blur and picker flows set `pickerActive`, preserving the existing
+  shortcut focus guard; all new UI strings use Prism catalog ids or explicit
+  `ohos.*` local keys (see the requests below), and surfaces use the existing
+  Prism accent/surface helpers rather than divergent colors.
+
 ### In-app theme and locale switching
 
 - `update_appearance {language?, theme_mode?, accent_color?, hud_opacity?,
@@ -304,8 +429,9 @@ artifact location (directory ignored by git).
   `Exempt*` degrade keys) with matching English and `简体中文` values; the few
   OHOS-only additions not yet in the Prism catalog are explicitly namespaced
   `ohos.*` (subtitle use/active/apply/unsupported-format, shortcuts show/hide,
-  focus-next, platform limitations) and are pending a Prism catalog addition via
-  Helm. Switching language updates P2 sections/controls immediately and
+  focus-next, platform limitations, and W-A2 content keys for remove/delete/
+  add-current/import/scan/no-current-media/M3U errors) and are pending a Prism
+  catalog addition via Helm. Switching language updates P2 sections/controls immediately and
   `system` resolves through the `locale_probe` OHOS resource (`base=en`,
   `zh_CN=zh_cn`). P1 resource strings remain selected by the OS locale (in-app
   switching fully covers the P2 theme/locale, subtitle, shortcut and exemption
@@ -355,8 +481,9 @@ artifact location (directory ignored by git).
   `health` while preserving every existing top-level platform field and type:
   `parityCapabilities.features` carries the canonical 35 shared
   `lumina_core::ParityFeature` snake_case ids (OHOS declares only
-  `subtitle_discovery`, `subtitle_basic_styling`, `themes`, `locale`,
-  `shortcuts`; unknown/future strings are preserved on parse),
+  `subtitle_discovery`, `subtitle_basic_styling`, `library_scan`,
+  `library_resume`, `history`, `playlists`, `favorites`, `search`, `themes`,
+  `locale`, `shortcuts`; unknown/future strings are preserved on parse),
   `p2Capabilities` carries the six legacy camelCase aliases derived from those
   flags, `platformCapabilities` reports `externalFfmpeg=false`/`externalYtdlp=false`
   for the mobile sandbox, and `exemptions` carries the three fixed owner-approved
@@ -365,14 +492,23 @@ artifact location (directory ignored by git).
   reason and camelCase `reasonKey`; any incoming `supported:true` is coerced back
   to false. `uiCapabilities` keeps its snake_case shape and now advertises the
   implemented subtitle features plus `unknown_features` preservation and safe
-  defaults when fields are missing.
+  defaults when fields are missing. W-A2 adds the implemented P2 content
+  flags `library_scan`, `library_resume`, `history`, `playlists`, `favorites`
+  and `search` so `p2Capabilities.mediaLibrary` and
+  `p2Capabilities.historyPlaylistsFavoritesSearch` derive `true` through the
+  shared `UiP2PlatformCapabilities` conjunction mapping; background audio,
+  mini player, media session and all P3 flags stay absent/false, platform
+  tool helpers stay false and owner-approved exemptions stay denied. Host
+  contract tests lock both the canonical 35-flag ordering and legacy aliases.
 - `Index.ets` consumes `uiCapabilities.features`/`unknown_features`,
   `parityCapabilities.features`, `p2Capabilities`, `platformCapabilities` and
   `exemptions` instead of only `supports_network`/`supports_track_select`
   (with conservative legacy fallbacks for old payloads): network and track gating
   use the feature ids; subtitle discovery/styling, theme/locale and shortcut
-  controls disable with an explanation when their flags are absent; exemption
-  claims are logged and kept denied.
+  controls disable with an explanation when their flags are absent; W-A2
+  library/history/playlist/favorite/search controls use their canonical flags
+  (with legacy P2 fallback for old payloads) and disable with an explanation
+  when absent; exemption claims are logged and kept denied.
 - Exempt items are never hidden by absence: the shell always renders a
   `Platform limitations` panel with disabled controls and Prism degrade
   explanation key ids (`ExemptShadersTitle/Unavailable/Hint`,
@@ -392,11 +528,13 @@ artifact location (directory ignored by git).
   `UiExemptFeature`/`UiMobileCapabilitiesWire`/`UiMobileShell` and the shared
   wire-key/name helpers for canonical parity ordering, unknown feature
   preservation, legacy P2 alias derivation, fixed exemption reasons/keys and
-  OHOS explain-policy degradation tests. Subtitle snapshot/action DTOs remain
-  serde projections in `lumina-backend-ohos` because the shared mobile models are
-  serde-free pure data and the OHOS overlay needs the additive `outline_size`
-  field; their enum identifiers/preset values are locked to the mobile-core
-  models by unit tests. Prism token/catalog ids are consumed as data from the
+  OHOS explain-policy degradation tests. Subtitle and W-A2 content
+  snapshot/action DTOs remain serde projections in `lumina-backend-ohos`
+  because the shared mobile models are serde-free pure data (the library
+  content projection also uses `LibraryScanStatus`/`LibraryScanProgress`,
+  `VideoProbeMetadata` and thumbnail helpers, and the overlay needs the additive
+  `outline_size` field); their enum identifiers/preset values are locked to the
+  mobile-core models by unit tests. Prism token/catalog ids are consumed as data from the
   shared TSV assets (mirrored in `ThemeTokens.ets`/`Localization.ets`; only
   `ohos.*`-namespaced local additions are outside the shared catalog) and no
   shared UI files are modified. This PR edits no root manifest, `Cargo.lock`,
@@ -485,31 +623,35 @@ must not be committed.
 
 ### Local verification results (2026-12-19, Windows host, no OHOS target/toolchain/device)
 
-P2 verification performed in this environment (Windows host, Rust 1.100.1; no
-`aarch64-unknown-linux-ohos` rust target, Huawei CLT, ohpm or hvigor installed):
+W-A2 + P2 host verification performed in this environment (Windows host, Rust
+1.100.1; no `aarch64-unknown-linux-ohos` rust target, Huawei CLT, ohpm or hvigor
+installed):
 
 - `cargo fmt --all -- --check`: exit 0.
 - `cargo clippy -p lumina-backend-ohos -p lumina-ohos-bridge --all-targets -- -D warnings`:
   exit 0 (only workspace pre-existing `lumina-mobile-core` missing `[lints]` manifest warning).
 - `cargo test -p lumina-backend-ohos -p lumina-ohos-bridge --locked`: exit 0;
-  3 backend unit tests + 27 backend contract tests + 10 bridge contract tests +
-  9 wire contract tests passed (the NAPI bridge cdylib has `test = false`, so its
-  coverage is compile/Clippy via `--all-targets`; pure `BridgeEventAssembler`
-  event assembly helpers used by the NAPI layer are covered by backend tests).
-- `cargo check -p lumina-ohos-bridge --all-targets`: exit 0 (host check; no OHOS
-  cross-target installed).
+  6 backend unit tests + 27 backend contract tests + 10 bridge contract tests +
+  9 wire contract tests + 9 W-A2 `content_contract` tests passed (the NAPI bridge
+  cdylib has `test = false`, so its coverage is compile/Clippy via `--all-targets`;
+  pure `BridgeEventAssembler`/content projections used by the NAPI layer are covered
+  by backend tests).
+- `cargo check -p lumina-ohos-bridge --all-targets`: previously exit 0 (host check;
+  Clippy `--all-targets` above compiles the same NAPI crate and backend tests on
+  this host).
 - `cargo check --locked --target aarch64-unknown-linux-ohos -p lumina-core -p
-  lumina-backend-ohos -p lumina-ohos-bridge`: NOT RUN locally — target
-  `aarch64-unknown-linux-ohos` is not installed; CI-only/UNVERIFIED locally.
+  lumina-backend-ohos -p lumina-ohos-bridge`: attempted, exit 101 — target
+  `aarch64-unknown-linux-ohos` is not installed (`can't find crate for core`);
+  CI-only/UNVERIFIED locally.
 - `cargo build --locked -p lumina-ohos-bridge --target aarch64-unknown-linux-ohos
-  --release`: NOT RUN locally (target/toolchain absent); CI-only/UNVERIFIED locally.
+  --release`: attempted, exit 101 (same missing target); CI-only/UNVERIFIED locally.
 - `ohpm install --all` and `hvigorw assembleHap --mode module -p product=default -p
   buildMode=debug --no-daemon`: NOT RUN locally (Huawei CLT/SDK absent on this
   Windows host); ArkTS compilation and unsigned HAP packaging are CI-only/UNVERIFIED
-  locally, so the P2 ArkTS changes have not been compiled in this environment.
+  locally, so the W-A2 ArkTS changes have not been compiled in this environment.
 - Prior baseline (2026-12-18, Linux host, Huawei CLT 5.1.0.840 / SDK 5.1.0.125 API 18 /
   hvigor 5.18.5 / ohpm 5.1.3 / JRE 21, pre-P2 shell) verified the unsigned HAP build and
-  contents; P2 changes rely on CI `ohos.yml` to re-verify ArkTS compile/HAP packaging.
+  contents; P2/W-A2 changes rely on CI `ohos.yml` to re-verify ArkTS compile/HAP packaging.
 - Build artifacts (`entry/build/`, `.hvigor/`, `oh_modules/`, copied `.so`) are
   gitignored and none were produced/committed.
 
@@ -571,11 +713,13 @@ catch and surface errors via log/message/prompt without crashing.
   `file_descriptor_source`, `network_uri_source`, `local_path_source`,
   `audio_track_selection`, `subtitle_track_selection`, `external_subtitles`,
   `subtitle_style`, `subtitle_visibility`, `subtitle_delay`, `subtitle_codepage`;
-  parity features are `subtitle_discovery`, `subtitle_basic_styling`, `themes`,
-  `locale`, `shortcuts`; `p2Capabilities.themesLocale` and
-  `keyboardPointerShortcuts` are true while the other four legacy aliases are
-  false; hwdec modes `auto-safe`/`off`; volume `0..100`; speed `0.25..4.0`;
-  revision `0`.
+  parity features are `subtitle_discovery`, `subtitle_basic_styling`,
+  `library_scan`, `library_resume`, `history`, `playlists`, `favorites`,
+  `search`, `themes`, `locale`, `shortcuts`; `p2Capabilities.mediaLibrary`,
+  `historyPlaylistsFavoritesSearch`, `themesLocale` and
+  `keyboardPointerShortcuts` are true while `backgroundAudioMiniPlayer` and
+  `mediaSession` are false; hwdec modes `auto-safe`/`off`; volume `0..100`;
+  speed `0.25..4.0`; revision `0`.
 - Deferred T4 items (see PR notes): adopting `HostBridge`/`HostSession` for the
   backend op/sequence state machine (existing hand-written sequence/generation
   logic is already covered by contract tests and changing it risks W2 wire
@@ -634,6 +778,31 @@ catch and surface errors via log/message/prompt without crashing.
   - `{"action":"shortcut","id":"<shortcut id>"}` — unknown ids fail with
     `invalid_action:`; window/navigation ids validate and return no controller
     events (handled by ArkTS); controller ids execute the mapped action
+  - W-A2 additive content actions: the media library actions (`list_library_folders`,
+    `add_library_folder {path}`, `remove_library_folder {id}`,
+    `scan_library_folder {folder_id?|path?}`, `apply_library_scan {folder_id, items}`,
+    `set_library_filter {filter}`, `play_library`, `enqueue_library`,
+    `play_library_item {uri}`, `enqueue_library_item {uri}`,
+    `add_media_tag {uri, tag}`, `remove_media_tag {uri, tag}`), history actions
+    (`list_history`, `query_history {limit?}`, `delete_history {uri}`,
+    `clear_history`, `play_history {uri}`, `enqueue_history {uri}`), saved
+    playlist actions (`list_saved_playlists`, `create_saved_playlist {name}`,
+    `rename_saved_playlist {id, name}`, `delete_saved_playlist {id}`,
+    `add_current_to_saved_playlist {playlist_id}`,
+    `save_queue_as_playlist {name, overwrite?}`,
+    `remove_saved_playlist_item {playlist_id, position}`,
+    `play_saved_playlist {playlist_id, position?}`,
+    `enqueue_saved_playlist {playlist_id}`, `import_m3u {path, enqueue?}`,
+    `export_m3u {path}`), favorites/search/smart-playlist actions
+    (`toggle_favorite {uri, title?, media_kind?}`, `toggle_current_favorite`,
+    `remove_favorite {uri}`, `query_favorites {query}`,
+    `play_favorites {query?}`, `enqueue_favorites {query?}`,
+    `global_search {query}`, `play_smart_playlist {kind}`,
+    `enqueue_smart_playlist {kind}`, `create_custom_smart_playlist {draft}`,
+    `update_custom_smart_playlist {id, draft}`,
+    `delete_custom_smart_playlist {id}`, `play_custom_smart_playlist {id}`,
+    `enqueue_custom_smart_playlist {id}`). See the W-A2 section above for
+    path/limit/scan/capability validation details.
 
 Action validation runs before controller dispatch: malformed/unsupported sources
 or URLs, capability-disabled network/track/subtitle/appearance actions, invalid
@@ -691,9 +860,17 @@ Subtitle/path inputs accept absolute sandbox paths or local `file://` URIs only.
 `subtitle_style` (platform-neutral basic style including additive
 `outline_size`), `active_subtitle_cue: {text, start_secs, end_secs}|null`,
 `subtitle_candidates: [{uri, display_name, language, format, size_bytes,
-match_score}]`, `shortcuts: [{id, chord, action, label_key}]`, and additive
-`parityCapabilities`/`p2Capabilities`/`platformCapabilities`/`exemptions` copies.
-`capabilities()` advertises `resize_viewport`, `set_audio_track` and
+match_score}]`, `shortcuts: [{id, chord, action, label_key}]`, additive
+`parityCapabilities`/`p2Capabilities`/`platformCapabilities`/`exemptions` copies,
+and the W-A2 flattened snake_case content fields `is_favorite`,
+`library_filter`, `library_folders`, `library_items` (with `tags`, `favorite`,
+`resume`, `thumbnail`, `probe`), `library_item_match_count`, `library_scan`,
+`history_limit`, `history`, `continue_watching`, `saved_playlists` (with ordered
+`items`), `favorites_query`, `favorites`, `media_tags`, `all_tags`,
+`global_search_query`, `global_search`, `smart_playlists` and
+`custom_smart_playlists`. Old payloads missing those fields decode to empty
+lists, `library_scan.status = "idle"`, default filter limit `500` and history
+limit `200`. `capabilities()` advertises `resize_viewport`, `set_audio_track` and
 `set_subtitle_track` in `supported_commands`.
 
 ## Shell behavior
@@ -751,6 +928,10 @@ match_score}]`, `shortcuts: [{id, chord, action, label_key}]`, and additive
   every 100 ms, refreshes `snapshot()` every 250 ms and after actions; errors are
   logged with `hilog` and shown via the message line/toast without crashing.
   `aboutToDisappear` saves settings, clears timers and releases the AVPlayer.
+  W-A2 adds the content browser section (Library grid/list, History with
+  Continue Watching, Saved playlists/smart playlists/M3U, Favorites, global
+  Search) described above; its picker flows reuse the same `pickerActive` guard
+  and its text inputs reuse the `textInputFocused` shortcut guard.
 
 ## Smoke path (on device — unverified)
 
@@ -795,7 +976,22 @@ match_score}]`, `shortcuts: [{id, chord, action, label_key}]`, and additive
    limitations panel and confirm GLSL/mpv filters, yt-dlp and ffmpeg export
    controls are disabled with Prism explanation text while direct URL open still
    works.
-8. Background the app / destroy the ability: timers are cleared, AVPlayer is released,
+8. W-A2 media content: tap **Import Media…** in the Library tab, choose local
+   video/audio files, and confirm they are copied under `${filesDir}/library`,
+   the folder appears with a completed scan status, and item cards render in
+   grid/list form (switch view/filters/search/tag chips). Confirm Play resumes a
+   previously saved position (ignoring the first 5 s/last 10 s), progress bars and
+   resume text update, Play All/Enqueue All and per-item Play/Enqueue/Favorite
+   update the queue/favorite state, and folder Rescan/Remove work. Exercise
+   History (Continue Watching, Delete, two-step Clear History), Saved (create,
+   rename, Delete, Save Queue overwrite toggle, Add Current, item Play/Remove,
+   smart playlist Play/Enqueue, M3U Import/Export under `${filesDir}`), Favorites
+   (search/clear, Play All/Enqueue All, remove, current-media favorite toggle) and
+   Search (localized category labels and Play/Enqueue for queue/library/favorite/
+   history/saved-playlist hits). Kill/relaunch and confirm folders/items/history/
+   playlists/favorites/tags/search filters persist. While a content `TextInput`
+   is focused, confirm player shortcuts are not triggered.
+9. Background the app / destroy the ability: timers are cleared, AVPlayer is released,
    and `bridge.shutdown()` is called in `onDestroy`.
 
 ## Explicitly unverified / limitations
@@ -844,9 +1040,27 @@ match_score}]`, `shortcuts: [{id, chord, action, label_key}]`, and additive
   contact sheets/subtitle burn-in/embedded transcript extraction are fixed
   unsupported deny flags with disabled/explained Prism UI controls; no desktop
   implementation is attempted. Advanced subtitle tools (delay/codepage UI, cue
-  seek, secondary subtitles, online search/download), library/history/playlists/
-  favorites/search, background audio/mini player/media session (AVSession) remain
-  unimplemented and declared off in `parityCapabilities`/`exemptions`.
+  seek, secondary subtitles, online search/download), background audio/mini
+  player/media session (AVSession) and all P3 flags remain unimplemented and
+  declared off in `parityCapabilities`/`exemptions`. W-A2 P2 content is
+  implemented at host-contract level; device runtime remains UNVERIFIED:
+  document-picker copy into `${filesDir}/library`, large-folder synchronous
+  scans, sandbox SQLite/`config.toml` behavior across process death, AVPlayer
+  resume-start timing, M3U reload timing, actual thumbnail pixels (bridge
+  exposes contract dimensions/time buckets with `available: false` and ArkTS
+  draws placeholder tiles; native frame extraction is not implemented), and
+  new ArkUI content browser interaction/rendering/scroll/focus behavior.
+- W-A2 shared-contract boundary: no shared crate, root manifest, `Cargo.lock`,
+  workflow or shared doc was modified. The bridge consumes Compass's
+  `LibraryDb`/`LibraryScan`/`Config`/`AppPaths`/`ParityFeature` APIs, Keel's
+  `UiP2PlatformCapabilities`/`LibraryScanStatus`/`VideoProbeMetadata`/thumbnail
+  helpers, and Prism catalog ids/theme helpers; serde DTOs mirror the
+  serde-free mobile models with identifier-locking tests. Prism catalog
+  additions pending via Helm: generic `Remove`, `Delete`, `AddCurrent`,
+  `ImportMedia`, `ImportComplete`, `ImportFailed`, `ScanFailed`,
+  `NoCurrentMedia`, `UnsupportedM3u`, `PlaylistImportFailed` (currently served
+  by the explicit `ohos.*` local keys above). `docs/OHOS.md` remains planned
+  (Beacon/Helm); proposed W-A2 content should be reported in the PR notes.
 - Shared-contract coverage: the OHOS crates consume the merged
   `lumina-mobile-core` parity/exemption/FFI/degrade contracts (dependency edges
   landed on main) and contract tests decode the emitted capability payload

@@ -142,6 +142,211 @@ export class L10n {
       case 'ActionCycleProfile':
         return L10n.pick(language, 'Cycle Playback Profile', '切换播放配置');
 
+      case 'Cancel':
+        return L10n.pick(language, 'Cancel', '取消');
+      case 'Create':
+        return L10n.pick(language, 'Create', '创建');
+      case 'Rename':
+        return L10n.pick(language, 'Rename', '重命名');
+      case 'Clear':
+        return L10n.pick(language, 'Clear', '清除');
+      case 'Play':
+        return L10n.pick(language, 'Play', '播放');
+      case 'Enqueue':
+        return L10n.pick(language, 'Enqueue', '加入队列');
+      case 'PlayAll':
+        return L10n.pick(language, 'Play All', '全部播放');
+      case 'Video':
+        return L10n.pick(language, 'Video', '视频');
+      case 'Audio':
+        return L10n.pick(language, 'Audio', '音频');
+      case 'All':
+        return L10n.pick(language, 'All', '全部');
+      case 'Search':
+        return L10n.pick(language, 'Search', '搜索');
+      case 'Favorite':
+        return L10n.pick(language, 'Favorite', '收藏');
+      case 'Unfavorite':
+        return L10n.pick(language, 'Unfavorite', '取消收藏');
+      case 'AddToFavorites':
+        return L10n.pick(language, 'Add to Favorites', '添加到收藏');
+      case 'RemoveFromFavorites':
+        return L10n.pick(language, 'Remove Favorite', '取消收藏');
+      case 'Add':
+        return L10n.pick(language, 'Add', '添加');
+      case 'Rescan':
+        return L10n.pick(language, 'Rescan', '重新扫描');
+      case 'Scanning':
+        return L10n.pick(language, 'Scanning…', '正在扫描…');
+      case 'Unknown':
+        return L10n.pick(language, 'Unknown', '未知');
+      case 'Empty':
+        return L10n.pick(language, 'Empty', '空');
+      case 'Playlist':
+        return L10n.pick(language, 'Playlist', '播放列表');
+      case 'Library':
+        return L10n.pick(language, 'Library', '媒体库');
+      case 'Favorites':
+        return L10n.pick(language, 'Favorites', '收藏');
+      case 'Saved':
+        return L10n.pick(language, 'Saved', '已保存');
+      case 'History':
+        return L10n.pick(language, 'History', '历史');
+      case 'PlaylistExported':
+        return L10n.pick(language, 'Playlist exported', '播放列表已导出');
+      case 'FolderScanFinished':
+        return L10n.pick(language, 'Library scan finished: {0} items', '媒体库扫描完成：{0} 个项目');
+      case 'FolderScanFailed':
+        return L10n.pick(language, 'Library scan failed: {0}', '媒体库扫描失败：{0}');
+      case 'PlaylistSave':
+        return L10n.pick(language, 'Save Playlist', '保存播放列表');
+      case 'PlaylistImport':
+        return L10n.pick(language, 'Import M3U', '导入 M3U');
+      case 'PlaylistExport':
+        return L10n.pick(language, 'Export M3U', '导出 M3U');
+      case 'PlaylistClear':
+        return L10n.pick(language, 'Clear', '清空');
+      case 'PlaylistEmpty':
+        return L10n.pick(language, 'Playlist is empty', '播放列表为空');
+      case 'SearchLibraryPlaceholder':
+        return L10n.pick(language, 'Search library…', '搜索媒体库…');
+      case 'LibraryNoFolders':
+        return L10n.pick(language, 'No library folders yet', '还没有媒体库文件夹');
+      case 'LibraryNoFoldersHint':
+        return L10n.pick(language, 'Add a folder to index your local media.', '添加文件夹以索引本地媒体。');
+      case 'LibraryNoItems':
+        return L10n.pick(language, 'No library items', '没有媒体库项目');
+      case 'LibraryNoItemsHint':
+        return L10n.pick(language, 'Add a folder or adjust your search and filters.', '添加文件夹或调整搜索与筛选。');
+      case 'SearchFavoritesPlaceholder':
+        return L10n.pick(language, 'Search favorites…', '搜索收藏…');
+      case 'FavoritesEmpty':
+        return L10n.pick(language, 'No favorites yet', '还没有收藏');
+      case 'FavoritesEmptyHint':
+        return L10n.pick(language, 'Press H or use the favorite button while listening to star media.', '播放时按 H 或点击收藏按钮来收藏媒体。');
+      case 'FavoritesNoMatches':
+        return L10n.pick(language, 'No matching favorites', '没有匹配的收藏');
+      case 'FavoritesNoMatchesHint':
+        return L10n.pick(language, 'Clear the search to see all favorites.', '清除搜索以查看所有收藏。');
+      case 'SavedNewPlaylist':
+        return L10n.pick(language, 'New Playlist', '新建播放列表');
+      case 'SavedSaveQueue':
+        return L10n.pick(language, 'Save Queue', '保存队列');
+      case 'SavedEmpty':
+        return L10n.pick(language, 'No saved playlists', '没有已保存的播放列表');
+      case 'SavedEmptyHint':
+        return L10n.pick(language, 'Save the current queue as a named playlist or create a new one.', '将当前队列保存为命名播放列表，或新建一个。');
+      case 'SmartPlaylists':
+        return L10n.pick(language, 'Smart Playlists', '智能播放列表');
+      case 'SmartPlaylistRecentlyAdded':
+        return L10n.pick(language, 'Recently Added', '最近添加');
+      case 'SmartPlaylistMostPlayed':
+        return L10n.pick(language, 'Most Played', '播放最多');
+      case 'SmartPlaylistUnwatchedVideos':
+        return L10n.pick(language, 'Unwatched Videos', '未观看视频');
+      case 'SmartPlaylistInProgress':
+        return L10n.pick(language, 'In Progress', '进行中');
+      case 'SmartPlaylistEmpty':
+        return L10n.pick(language, 'No matching items', '没有匹配的项目');
+      case 'ItemCountOne':
+        return L10n.pick(language, '{0} item', '{0} 个项目');
+      case 'ItemCountMany':
+        return L10n.pick(language, '{0} items', '{0} 个项目');
+      case 'HistoryEmpty':
+        return L10n.pick(language, 'No playback history yet', '还没有播放历史');
+      case 'HistoryEmptyHint':
+        return L10n.pick(language, 'Media you play shows up here with its resume position.', '播放过的媒体会连同续播位置显示在这里。');
+      case 'PlayCountOne':
+        return L10n.pick(language, '{0} play', '播放 {0} 次');
+      case 'PlayCountMany':
+        return L10n.pick(language, '{0} plays', '播放 {0} 次');
+      case 'HistoryDetailWithDuration':
+        return L10n.pick(language, '{0}% · {1} / {2} · {3}', '{0}% · {1} / {2} · {3}');
+      case 'HistoryDetailNoDuration':
+        return L10n.pick(language, '{0} · {1}', '{0} · {1}');
+      case 'PlaylistCreateTitle':
+        return L10n.pick(language, 'New Playlist', '新建播放列表');
+      case 'PlaylistCreateHint':
+        return L10n.pick(language, 'Create an empty named playlist.', '创建一个空的命名播放列表。');
+      case 'PlaylistRenameTitle':
+        return L10n.pick(language, 'Rename Playlist', '重命名播放列表');
+      case 'PlaylistRenameHint':
+        return L10n.pick(language, 'Enter a new name for this playlist.', '输入此播放列表的新名称。');
+      case 'PlaylistNamePlaceholder':
+        return L10n.pick(language, 'Playlist name', '播放列表名称');
+      case 'PlaylistNameEmpty':
+        return L10n.pick(language, 'Playlist name cannot be empty', '播放列表名称不能为空');
+      case 'PlaylistOverwriteTitle':
+        return L10n.pick(language, 'Replace Playlist', '替换播放列表');
+      case 'PlaylistOverwriteHint':
+        return L10n.pick(language, 'A playlist with this name already exists. Saving will replace its items.', '已存在同名播放列表。保存将替换其中的项目。');
+      case 'GlobalSearchTitle':
+        return L10n.pick(language, 'Global Search', '全局搜索');
+      case 'GlobalSearchSubtitle':
+        return L10n.pick(language, 'Search queue, library, favorites, history and playlists', '搜索队列、媒体库、收藏、历史和播放列表');
+      case 'GlobalSearchPlaceholder':
+        return L10n.pick(language, 'Search queue, library, favorites, history and playlists…', '搜索队列、媒体库、收藏、历史和播放列表…');
+      case 'GlobalSearchQueue':
+        return L10n.pick(language, 'Queue', '队列');
+      case 'GlobalSearchLibrary':
+        return L10n.pick(language, 'Library', '媒体库');
+      case 'GlobalSearchFavorites':
+        return L10n.pick(language, 'Favorites', '收藏');
+      case 'GlobalSearchHistory':
+        return L10n.pick(language, 'History', '历史');
+      case 'GlobalSearchSaved':
+        return L10n.pick(language, 'Saved', '已保存');
+      case 'GlobalSearchNoResults':
+        return L10n.pick(language, 'No matches', '没有匹配结果');
+      case 'GlobalSearchNoResultsHint':
+        return L10n.pick(language, 'Try a different search term or category.', '请尝试其他搜索词或分类。');
+      case 'GlobalSearchResults':
+        return L10n.pick(language, '{0} results', '{0} 个结果');
+      case 'GlobalSearchEnqueue':
+        return L10n.pick(language, 'Enqueue', '加入队列');
+      case 'LibrarySortName':
+        return L10n.pick(language, 'Name', '名称');
+      case 'LibrarySortRecent':
+        return L10n.pick(language, 'Recent', '最近');
+      case 'LibrarySortDuration':
+        return L10n.pick(language, 'Duration', '时长');
+      case 'LibraryMatchedCount':
+        return L10n.pick(language, '{0} matched', '{0} 项匹配');
+      case 'EnqueueAll':
+        return L10n.pick(language, 'Enqueue All', '全部加入队列');
+      case 'WelcomeContinueWatching':
+        return L10n.pick(language, 'Continue Watching', '继续观看');
+      case 'LibraryViewList':
+        return L10n.pick(language, 'List', '列表');
+      case 'LibraryViewGrid':
+        return L10n.pick(language, 'Grid', '网格');
+      case 'LibraryWatchedAll':
+        return L10n.pick(language, 'All', '全部');
+      case 'LibraryUnwatched':
+        return L10n.pick(language, 'Unwatched', '未看');
+      case 'LibraryWatched':
+        return L10n.pick(language, 'Watched', '已看');
+      case 'AllTags':
+        return L10n.pick(language, 'All Tags', '全部标签');
+      case 'LibraryTagPlaceholder':
+        return L10n.pick(language, 'Add tag…', '添加标签…');
+      case 'P2LibraryScan':
+        return L10n.pick(language, 'Library scan', '媒体库扫描');
+      case 'P2LibraryScanHint':
+        return L10n.pick(language, 'Scan library folders for local media', '扫描媒体库文件夹中的本地媒体');
+      case 'P2LibraryViewMode':
+        return L10n.pick(language, 'View mode', '视图模式');
+      case 'P2ResumePrompt':
+        return L10n.pick(language, 'Resume from {0}?', '从 {0} 继续播放？');
+      case 'P2ResumeAction':
+        return L10n.pick(language, 'Resume', '继续播放');
+      case 'P2ClearHistory':
+        return L10n.pick(language, 'Clear History', '清除历史');
+      case 'P2ClearHistoryConfirm':
+        return L10n.pick(language, 'Clear all playback history?', '确定清除所有播放历史？');
+      case 'P2RemoveFromHistory':
+        return L10n.pick(language, 'Remove from History', '从历史中移除');
+      // P2 content browser additions (Prism catalog ids)
       // Fixed exemption/degrade explanations
       case 'ExemptActionUnavailable':
         return L10n.pick(language, 'Unavailable on this platform', '此平台不可用');
@@ -211,6 +416,26 @@ export class L10n {
         return L10n.pick(language, 'Focus Next Control', '聚焦下一个控件');
       case 'ohos.platform.limitations':
         return L10n.pick(language, 'Platform limitations', '平台限制');
+      case 'ohos.library.importMedia':
+        return L10n.pick(language, 'Import Media…', '导入媒体…');
+      case 'ohos.library.importComplete':
+        return L10n.pick(language, 'Imported media into the library folder', '已将媒体导入媒体库文件夹');
+      case 'ohos.library.importFailed':
+        return L10n.pick(language, 'Failed to import media into the library folder', '导入媒体到媒体库文件夹失败');
+      case 'ohos.library.scanFailed':
+        return L10n.pick(language, 'Library scan failed', '媒体库扫描失败');
+      case 'ohos.content.remove':
+        return L10n.pick(language, 'Remove', '移除');
+      case 'ohos.content.delete':
+        return L10n.pick(language, 'Delete', '删除');
+      case 'ohos.content.noCurrentMedia':
+        return L10n.pick(language, 'Open media first', '请先打开媒体');
+      case 'ohos.playlist.addCurrent':
+        return L10n.pick(language, 'Add Current', '添加当前项');
+      case 'ohos.playlist.unsupportedM3u':
+        return L10n.pick(language, 'Choose an .m3u or .m3u8 playlist', '请选择 .m3u 或 .m3u8 播放列表');
+      case 'ohos.playlist.importFailed':
+        return L10n.pick(language, 'Failed to import playlist', '导入播放列表失败');
       default:
         return fallback;
     }

@@ -1,0 +1,1795 @@
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use lumina_backend_ohos::{
+    AvPlayerBackend, AvPlayerCapabilities, BridgeAction, BridgeCapabilitiesResponse,
+    BridgeSnapshot, ContentSessionState, LibraryFilter, LibraryScanView, MAX_HISTORY_LIMIT,
+    execute_action_with_backend, parse_bridge_action, project_bridge_content,
+    validate_bridge_action, validate_content_action,
+};
+use lumina_core::{
+    AppPaths, Config, ControllerEvent, CustomSmartPlaylistDraft as CoreDraft, LibraryDb, MediaKind,
+    MediaSource, OsdMessage, ParityCapabilities, PlaybackBackend, PlaybackController,
+    ScannedMediaItem, SmartPlaylistKind,
+};
+use lumina_mobile_core::media::probe::VideoProbeMetadata;
+use lumina_mobile_core::media::thumbnail::{thumbnail_bucket_width, thumbnail_dimensions};
+use serde_json::{Value, json};
+
+fn controller_with_db(backend: &Arc<AvPlayerBackend>, db: LibraryDb) -> PlaybackController {
+    let backend_trait: Arc<dyn PlaybackBackend> = backend.clone();
+    PlaybackController::new(backend_trait, db, Config::default())
+}
+
+fn new_controller(backend: &Arc<AvPlayerBackend>) -> PlaybackController {
+    controller_with_db(backend, LibraryDb::open_in_memory().unwrap())
+}
+
+fn snapshot(controller: &PlaybackController, backend: &AvPlayerBackend) -> BridgeSnapshot {
+    let content = project_bridge_content(
+        controller,
+        &backend.content_state(),
+        &backend.library_scan_view(),
+    );
+    BridgeSnapshot::project(
+        controller.snapshot(),
+        controller.playlist(),
+        backend.viewport(),
+    )
+    .with_content(content)
+}
+
+fn run(
+    controller: &mut PlaybackController,
+    backend: &AvPlayerBackend,
+    action: BridgeAction,
+) -> Vec<ControllerEvent> {
+    validate_bridge_action(&action, &AvPlayerCapabilities::ohos_v1()).unwrap();
+    execute_action_with_backend(controller, backend, action)
+}
+
+fn sandbox_fixture() -> (tempfile::TempDir, AppPaths, std::path::PathBuf) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let data_dir = root.join("data");
+    let config_dir = root.join("config");
+    let cache_dir = data_dir.join("cache");
+    let temp_dir = cache_dir.join("tmp");
+    let paths = AppPaths::new(&config_dir, &data_dir, &cache_dir, &temp_dir);
+    paths.validate().unwrap();
+    for dir in [&config_dir, &data_dir, &cache_dir, &temp_dir] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let media_dir = data_dir.join("media");
+    std::fs::create_dir_all(&media_dir).unwrap();
+    (temp, paths, media_dir)
+}
+
+#[test]
+fn p2_content_bridge_actions_wire_shapes_round_trip() {
+    let draft = CoreDraft::default();
+    let items = vec![ScannedMediaItem {
+        uri: "/sandbox/movie.mp4".to_string(),
+        title: "Movie".to_string(),
+        artist: None,
+        album: None,
+        media_kind: MediaKind::Video,
+        duration_secs: None,
+        file_size: Some(10),
+        modified_at: Some(20),
+    }];
+    let cases: Vec<(BridgeAction, &str)> = vec![
+        (BridgeAction::ListLibraryFolders, "list_library_folders"),
+        (
+            BridgeAction::AddLibraryFolder {
+                path: "/sandbox/media".to_string(),
+            },
+            "add_library_folder",
+        ),
+        (
+            BridgeAction::RemoveLibraryFolder { id: 3 },
+            "remove_library_folder",
+        ),
+        (
+            BridgeAction::ScanLibraryFolder {
+                folder_id: Some(3),
+                path: None,
+            },
+            "scan_library_folder",
+        ),
+        (
+            BridgeAction::ScanLibraryFolder {
+                folder_id: None,
+                path: Some("/sandbox/media".to_string()),
+            },
+            "scan_library_folder",
+        ),
+        (
+            BridgeAction::ApplyLibraryScan {
+                folder_id: 3,
+                items,
+            },
+            "apply_library_scan",
+        ),
+        (
+            BridgeAction::SetLibraryFilter {
+                filter: LibraryFilter::default(),
+            },
+            "set_library_filter",
+        ),
+        (BridgeAction::PlayLibrary, "play_library"),
+        (BridgeAction::EnqueueLibrary, "enqueue_library"),
+        (
+            BridgeAction::PlayLibraryItem {
+                uri: "/sandbox/media/movie.mp4".to_string(),
+            },
+            "play_library_item",
+        ),
+        (
+            BridgeAction::EnqueueLibraryItem {
+                uri: "/sandbox/media/movie.mp4".to_string(),
+            },
+            "enqueue_library_item",
+        ),
+        (
+            BridgeAction::AddMediaTag {
+                uri: "/sandbox/media/movie.mp4".to_string(),
+                tag: "favorite".to_string(),
+            },
+            "add_media_tag",
+        ),
+        (
+            BridgeAction::RemoveMediaTag {
+                uri: "/sandbox/media/movie.mp4".to_string(),
+                tag: "favorite".to_string(),
+            },
+            "remove_media_tag",
+        ),
+        (BridgeAction::ListHistory, "list_history"),
+        (
+            BridgeAction::QueryHistory { limit: Some(40) },
+            "query_history",
+        ),
+        (
+            BridgeAction::DeleteHistory {
+                uri: "/sandbox/media/movie.mp4".to_string(),
+            },
+            "delete_history",
+        ),
+        (BridgeAction::ClearHistory, "clear_history"),
+        (
+            BridgeAction::PlayHistory {
+                uri: "/sandbox/media/movie.mp4".to_string(),
+            },
+            "play_history",
+        ),
+        (
+            BridgeAction::EnqueueHistory {
+                uri: "https://example.com/a.m3u8".to_string(),
+            },
+            "enqueue_history",
+        ),
+        (BridgeAction::ListSavedPlaylists, "list_saved_playlists"),
+        (
+            BridgeAction::CreateSavedPlaylist {
+                name: "Road Trip".to_string(),
+            },
+            "create_saved_playlist",
+        ),
+        (
+            BridgeAction::RenameSavedPlaylist {
+                id: 4,
+                name: "Renamed".to_string(),
+            },
+            "rename_saved_playlist",
+        ),
+        (
+            BridgeAction::DeleteSavedPlaylist { id: 4 },
+            "delete_saved_playlist",
+        ),
+        (
+            BridgeAction::AddCurrentToSavedPlaylist { playlist_id: 4 },
+            "add_current_to_saved_playlist",
+        ),
+        (
+            BridgeAction::SaveQueueAsPlaylist {
+                name: "Queue".to_string(),
+                overwrite: true,
+            },
+            "save_queue_as_playlist",
+        ),
+        (
+            BridgeAction::RemoveSavedPlaylistItem {
+                playlist_id: 4,
+                position: 1,
+            },
+            "remove_saved_playlist_item",
+        ),
+        (
+            BridgeAction::PlaySavedPlaylist {
+                playlist_id: 4,
+                position: Some(1),
+            },
+            "play_saved_playlist",
+        ),
+        (
+            BridgeAction::EnqueueSavedPlaylist { playlist_id: 4 },
+            "enqueue_saved_playlist",
+        ),
+        (
+            BridgeAction::ImportM3u {
+                path: "/sandbox/list.m3u".to_string(),
+                enqueue: true,
+            },
+            "import_m3u",
+        ),
+        (
+            BridgeAction::ExportM3u {
+                path: "/sandbox/out.m3u".to_string(),
+            },
+            "export_m3u",
+        ),
+        (
+            BridgeAction::ToggleFavorite {
+                uri: "/sandbox/media/movie.mp4".to_string(),
+                title: Some("Movie".to_string()),
+                media_kind: Some(MediaKind::Video),
+            },
+            "toggle_favorite",
+        ),
+        (
+            BridgeAction::ToggleCurrentFavorite,
+            "toggle_current_favorite",
+        ),
+        (
+            BridgeAction::RemoveFavorite {
+                uri: "/sandbox/media/movie.mp4".to_string(),
+            },
+            "remove_favorite",
+        ),
+        (
+            BridgeAction::QueryFavorites {
+                query: "mov".to_string(),
+            },
+            "query_favorites",
+        ),
+        (
+            BridgeAction::PlayFavorites { query: None },
+            "play_favorites",
+        ),
+        (
+            BridgeAction::EnqueueFavorites {
+                query: Some("mov".to_string()),
+            },
+            "enqueue_favorites",
+        ),
+        (
+            BridgeAction::GlobalSearch {
+                query: "movie".to_string(),
+            },
+            "global_search",
+        ),
+        (
+            BridgeAction::PlaySmartPlaylist {
+                kind: SmartPlaylistKind::RecentlyAdded,
+            },
+            "play_smart_playlist",
+        ),
+        (
+            BridgeAction::EnqueueSmartPlaylist {
+                kind: SmartPlaylistKind::InProgress,
+            },
+            "enqueue_smart_playlist",
+        ),
+        (
+            BridgeAction::CreateCustomSmartPlaylist {
+                draft: draft.clone(),
+            },
+            "create_custom_smart_playlist",
+        ),
+        (
+            BridgeAction::UpdateCustomSmartPlaylist {
+                id: 2,
+                draft: draft.clone(),
+            },
+            "update_custom_smart_playlist",
+        ),
+        (
+            BridgeAction::DeleteCustomSmartPlaylist { id: 2 },
+            "delete_custom_smart_playlist",
+        ),
+        (
+            BridgeAction::PlayCustomSmartPlaylist { id: 2 },
+            "play_custom_smart_playlist",
+        ),
+        (
+            BridgeAction::EnqueueCustomSmartPlaylist { id: 2 },
+            "enqueue_custom_smart_playlist",
+        ),
+    ];
+    for (action, tag) in cases {
+        let value = serde_json::to_value(&action).unwrap();
+        assert_eq!(value["action"], tag, "unexpected action tag for {value}");
+        let encoded = serde_json::to_string(&value).unwrap();
+        let parsed = parse_bridge_action(&encoded).unwrap();
+        assert_eq!(parsed, action, "round trip mismatch for {value}");
+    }
+
+    // Representative exact field wire shapes.
+    let filter = BridgeAction::SetLibraryFilter {
+        filter: LibraryFilter {
+            kind: Some(MediaKind::Audio),
+            query: "  jazz ".to_string(),
+            sort: lumina_core::LibrarySortBy::RecentlyAdded,
+            watched: Some(false),
+            tag: Some("live".to_string()),
+            limit: 25,
+        },
+    };
+    assert_eq!(
+        serde_json::to_value(&filter).unwrap(),
+        json!({
+            "action": "set_library_filter",
+            "filter": {
+                "kind": "audio",
+                "query": "  jazz ",
+                "sort": "recently_added",
+                "watched": false,
+                "tag": "live",
+                "limit": 25
+            }
+        })
+    );
+    let scan = BridgeAction::ScanLibraryFolder {
+        folder_id: None,
+        path: Some("/sandbox/media".to_string()),
+    };
+    assert_eq!(
+        serde_json::to_value(&scan).unwrap(),
+        json!({
+            "action": "scan_library_folder",
+            "folder_id": null,
+            "path": "/sandbox/media"
+        })
+    );
+    let saved = BridgeAction::PlaySavedPlaylist {
+        playlist_id: 9,
+        position: None,
+    };
+    assert_eq!(
+        serde_json::to_value(&saved).unwrap(),
+        json!({
+            "action": "play_saved_playlist",
+            "playlist_id": 9,
+            "position": null
+        })
+    );
+    let favorite = BridgeAction::ToggleFavorite {
+        uri: "https://example.com/a.mp4".to_string(),
+        title: None,
+        media_kind: None,
+    };
+    assert_eq!(
+        serde_json::to_value(&favorite).unwrap(),
+        json!({
+            "action": "toggle_favorite",
+            "uri": "https://example.com/a.mp4",
+            "title": null,
+            "media_kind": null
+        })
+    );
+
+    // Full ContentSessionState and LibraryScanView wire shapes are stable.
+    let session = ContentSessionState::default();
+    let session_value = serde_json::to_value(&session).unwrap();
+    assert_eq!(session_value["library_filter"]["limit"], 500);
+    assert_eq!(session_value["history_limit"], 200);
+    let scan_view = LibraryScanView::default();
+    assert_eq!(serde_json::to_value(&scan_view).unwrap()["status"], "idle");
+}
+
+#[test]
+fn library_scan_persists_in_sandbox_and_projects_contract_snapshot() {
+    let (_temp, paths, media_dir) = sandbox_fixture();
+    let nested = media_dir.join("nested");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::write(media_dir.join("Alpha.mp4"), b"fake video").unwrap();
+    std::fs::write(nested.join("Song.wav"), b"not-really-wav").unwrap();
+    std::fs::write(media_dir.join("ignored.txt"), b"not media").unwrap();
+    std::fs::write(media_dir.join(".hidden.mp4"), b"hidden").unwrap();
+
+    let db_path = paths.data_dir.join("library.db");
+    let config_path = paths.config_dir.join("config.toml");
+    let backend = Arc::new(AvPlayerBackend::new());
+    let db = LibraryDb::open(&db_path).unwrap();
+    let mut controller = controller_with_db(&backend, db).with_config_path(config_path.clone());
+
+    // Add the folder via action, then scan by path (existing folder is reused,
+    // not duplicated) and verify shared scan/apply events + progress snapshot.
+    let add_events = run(
+        &mut controller,
+        &backend,
+        BridgeAction::AddLibraryFolder {
+            path: media_dir.to_string_lossy().to_string(),
+        },
+    );
+    assert!(add_events.contains(&ControllerEvent::LibraryChanged));
+    assert!(
+        add_events
+            .iter()
+            .any(|event| matches!(event, ControllerEvent::Osd(OsdMessage::LibraryFolderAdded)))
+    );
+    let add_snapshot = snapshot(&controller, &backend);
+    assert_eq!(add_snapshot.content.library_folders.len(), 1);
+    assert_eq!(add_snapshot.content.library_folders[0].path, {
+        let canonical = std::fs::canonicalize(&media_dir).unwrap();
+        canonical.to_string_lossy().to_string()
+    });
+    assert_eq!(add_snapshot.content.library_scan.status, "idle");
+
+    let scan_events = run(
+        &mut controller,
+        &backend,
+        BridgeAction::ScanLibraryFolder {
+            folder_id: None,
+            path: Some(media_dir.to_string_lossy().to_string()),
+        },
+    );
+    assert!(scan_events.contains(&ControllerEvent::LibraryChanged));
+    assert!(scan_events.iter().any(|event| matches!(
+        event,
+        ControllerEvent::Osd(OsdMessage::LibraryScanComplete(2))
+    )));
+    let scanned = snapshot(&controller, &backend);
+    assert_eq!(scanned.content.library_folders.len(), 1);
+    assert_eq!(scanned.content.library_folders[0].item_count, 2);
+    assert_eq!(scanned.content.library_scan.status, "completed");
+    assert_eq!(scanned.content.library_scan.total_files, 2);
+    assert_eq!(scanned.content.library_scan.scanned_files, 2);
+    assert_eq!(scanned.content.library_scan.imported_entries, 2);
+    assert_eq!(scanned.content.library_scan.progress_percent, Some(100.0));
+    assert_eq!(
+        scanned.content.library_scan.folder_id,
+        scanned.content.library_folders[0].id.into()
+    );
+    assert_eq!(scanned.content.library_items.len(), 2);
+    assert_eq!(scanned.content.library_item_match_count, 2);
+    assert!(
+        scanned
+            .content
+            .library_items
+            .iter()
+            .any(|item| item.title.contains("Alpha") && item.media_kind == "video")
+    );
+    assert!(
+        scanned
+            .content
+            .library_items
+            .iter()
+            .any(|item| item.title.contains("Song") && item.media_kind == "audio")
+    );
+
+    // Shared mobile thumbnail/probe helpers drive the item projection.
+    let (expected_w, expected_h) = thumbnail_dimensions(0, 0);
+    for item in &scanned.content.library_items {
+        assert_eq!(item.thumbnail.width, expected_w);
+        assert_eq!(item.thumbnail.height, expected_h);
+        assert_eq!(
+            item.thumbnail.bucket_width_secs,
+            thumbnail_bucket_width(0.0)
+        );
+        assert!(!item.thumbnail.available);
+        assert!(item.probe.metadata_empty);
+        assert!(!item.favorite);
+        assert!(item.tags.is_empty());
+        assert!(!item.resume.resumable);
+        assert_eq!(item.resume.position_secs, 0.0);
+    }
+
+    // Re-scanning uses the shared folder fingerprints path and keeps counts.
+    let rescan_events = run(
+        &mut controller,
+        &backend,
+        BridgeAction::ScanLibraryFolder {
+            folder_id: Some(scanned.content.library_folders[0].id),
+            path: None,
+        },
+    );
+    assert!(rescan_events.contains(&ControllerEvent::LibraryChanged));
+    assert_eq!(
+        snapshot(&controller, &backend).content.library_items.len(),
+        2
+    );
+
+    // Library filters/sorts are persisted in session state and projected.
+    run(
+        &mut controller,
+        &backend,
+        BridgeAction::SetLibraryFilter {
+            filter: LibraryFilter {
+                kind: Some(MediaKind::Audio),
+                query: String::new(),
+                sort: lumina_core::LibrarySortBy::TitleAsc,
+                watched: None,
+                tag: None,
+                limit: 10,
+            },
+        },
+    );
+    let filtered = snapshot(&controller, &backend);
+    assert_eq!(filtered.content.library_filter.kind, Some(MediaKind::Audio));
+    assert_eq!(filtered.content.library_items.len(), 1);
+    assert_eq!(filtered.content.library_items[0].media_kind, "audio");
+    assert_eq!(filtered.content.library_item_match_count, 1);
+
+    // Restart: reopen the same sandbox SQLite database and confirm persistence.
+    let folder_id = scanned.content.library_folders[0].id;
+    drop(controller);
+    drop(backend);
+    let backend2 = Arc::new(AvPlayerBackend::new());
+    let db2 = LibraryDb::open(&db_path).unwrap();
+    let controller2 = controller_with_db(&backend2, db2);
+    let restarted = snapshot(&controller2, &backend2);
+    assert_eq!(restarted.content.library_folders.len(), 1);
+    assert_eq!(restarted.content.library_folders[0].id, folder_id);
+    assert_eq!(restarted.content.library_items.len(), 2);
+
+    // Removing the folder cascades indexed items through the action.
+    let mut controller2 = controller2;
+    let removed = run(
+        &mut controller2,
+        &backend2,
+        BridgeAction::RemoveLibraryFolder { id: folder_id },
+    );
+    assert!(removed.contains(&ControllerEvent::LibraryChanged));
+    assert!(removed.iter().any(|event| matches!(
+        event,
+        ControllerEvent::Osd(OsdMessage::LibraryFolderRemoved)
+    )));
+    let after_remove = snapshot(&controller2, &backend2);
+    assert!(after_remove.content.library_folders.is_empty());
+    assert!(after_remove.content.library_items.is_empty());
+}
+
+#[test]
+fn apply_library_scan_projects_probed_thumbnail_and_probe_metadata() {
+    let (_temp, _paths, media_dir) = sandbox_fixture();
+    let video = media_dir.join("probe.mp4");
+    std::fs::write(&video, b"video").unwrap();
+    let backend = Arc::new(AvPlayerBackend::new());
+    let mut controller = new_controller(&backend);
+    let folder_path = media_dir.to_string_lossy().to_string();
+    run(
+        &mut controller,
+        &backend,
+        BridgeAction::AddLibraryFolder {
+            path: folder_path.clone(),
+        },
+    );
+    let folder_id = snapshot(&controller, &backend).content.library_folders[0].id;
+    let uri = MediaSource::LocalPath(video.clone()).storage_uri();
+    let events = run(
+        &mut controller,
+        &backend,
+        BridgeAction::ApplyLibraryScan {
+            folder_id,
+            items: vec![ScannedMediaItem {
+                uri: uri.clone(),
+                title: "Probe Clip".to_string(),
+                artist: None,
+                album: None,
+                media_kind: MediaKind::Video,
+                duration_secs: None,
+                file_size: Some(5),
+                modified_at: Some(1),
+            }],
+        },
+    );
+    assert!(events.contains(&ControllerEvent::LibraryChanged));
+    let before_probe = snapshot(&controller, &backend);
+    assert_eq!(before_probe.content.library_items.len(), 1);
+    assert!(before_probe.content.library_items[0].probe.metadata_empty);
+    assert_eq!(before_probe.content.library_scan.status, "completed");
+    assert_eq!(before_probe.content.library_scan.folder_id, Some(folder_id));
+
+    // Shared controller backfill updates duration/dimensions; the snapshot
+    // derives thumbnail dimensions/bucket width from mobile-core helpers.
+    controller.update_video_metadata(&uri, Some(600.0), Some(1920), Some(1080));
+    let after_probe = snapshot(&controller, &backend);
+    let item = &after_probe.content.library_items[0];
+    assert_eq!(item.duration_secs, Some(600.0));
+    assert_eq!(item.video_width, Some(1920));
+    assert_eq!(item.video_height, Some(1080));
+    assert_eq!(item.thumbnail.width, thumbnail_dimensions(1920, 1080).0);
+    assert_eq!(item.thumbnail.height, thumbnail_dimensions(1920, 1080).1);
+    assert_eq!(
+        item.thumbnail.bucket_width_secs,
+        thumbnail_bucket_width(600.0)
+    );
+    assert_eq!(item.thumbnail.bucket_width_secs, 3);
+    assert!(!item.probe.metadata_empty);
+    let probe = VideoProbeMetadata {
+        duration_secs: item.probe.duration_secs,
+        video_width: item.probe.video_width,
+        video_height: item.probe.video_height,
+    };
+    assert_eq!(probe.duration_secs, Some(600.0));
+    assert!(!probe.is_empty());
+
+    // Applying an empty scan list prunes the folder's indexed items.
+    run(
+        &mut controller,
+        &backend,
+        BridgeAction::ApplyLibraryScan {
+            folder_id,
+            items: Vec::new(),
+        },
+    );
+    assert!(
+        snapshot(&controller, &backend)
+            .content
+            .library_items
+            .is_empty()
+    );
+    let missing = run(
+        &mut controller,
+        &backend,
+        BridgeAction::ApplyLibraryScan {
+            folder_id: 9999,
+            items: Vec::new(),
+        },
+    );
+    assert!(missing.iter().any(|event| matches!(
+        event,
+        ControllerEvent::Osd(OsdMessage::LibraryScanFailed(_))
+    )));
+}
+
+#[test]
+fn library_and_history_resume_rules_and_continue_watching_order() {
+    let (_temp, _paths, media_dir) = sandbox_fixture();
+    let a = media_dir.join("a.mp4");
+    let b = media_dir.join("b.mp4");
+    let c = media_dir.join("c.mp4");
+    for file in [&a, &b, &c] {
+        std::fs::write(file, b"video").unwrap();
+    }
+    let backend = Arc::new(AvPlayerBackend::new());
+    let mut controller = new_controller(&backend);
+    run(
+        &mut controller,
+        &backend,
+        BridgeAction::AddLibraryFolder {
+            path: media_dir.to_string_lossy().to_string(),
+        },
+    );
+    run(
+        &mut controller,
+        &backend,
+        BridgeAction::ScanLibraryFolder {
+            folder_id: None,
+            path: Some(media_dir.to_string_lossy().to_string()),
+        },
+    );
+    let uri_a = MediaSource::LocalPath(a.clone()).storage_uri();
+    let uri_b = MediaSource::LocalPath(b.clone()).storage_uri();
+    let uri_c = MediaSource::LocalPath(c.clone()).storage_uri();
+    let db = controller.db();
+    // a: resumable (50s / 120s); b: too early (<5s); c: too late (>duration-10s).
+    db.save_position(&uri_a, "A", 50.0, 120.0, Some(1), Some(2), None)
+        .unwrap();
+    db.save_position(&uri_b, "B", 4.0, 120.0, None, None, None)
+        .unwrap();
+    db.save_position(&uri_c, "C", 115.0, 120.0, None, None, None)
+        .unwrap();
+
+    let snap = snapshot(&controller, &backend);
+    let item_a = snap
+        .content
+        .library_items
+        .iter()
+        .find(|item| item.uri == uri_a)
+        .unwrap();
+    assert!((item_a.resume.position_secs - 50.0).abs() < 1e-9);
+    assert!((item_a.resume.duration_secs - 120.0).abs() < 1e-9);
+    assert!(item_a.resume.resumable);
+    assert!(item_a.resume.progress_percent.unwrap() > 41.0);
+    let item_b = snap
+        .content
+        .library_items
+        .iter()
+        .find(|item| item.uri == uri_b)
+        .unwrap();
+    assert!(!item_b.resume.resumable);
+    let item_c = snap
+        .content
+        .library_items
+        .iter()
+        .find(|item| item.uri == uri_c)
+        .unwrap();
+    assert!(!item_c.resume.resumable);
+
+    let history_a = snap
+        .content
+        .history
+        .iter()
+        .find(|entry| entry.uri == uri_a)
+        .unwrap();
+    assert!(history_a.resumable);
+    assert_eq!(history_a.media_kind.as_deref(), Some("video"));
+    assert_eq!(snap.content.continue_watching.len(), 1);
+    assert_eq!(snap.content.continue_watching[0].uri, uri_a);
+
+    // Add a newer resumable entry; continue_watching is newest-first and only
+    // includes entries passing the shared resume rule.
+    controller
+        .db()
+        .save_position(&uri_b, "B2", 60.0, 120.0, None, None, None)
+        .unwrap();
+    let snap2 = snapshot(&controller, &backend);
+    assert_eq!(snap2.content.continue_watching.len(), 2);
+    assert_eq!(snap2.content.continue_watching[0].uri, uri_b);
+    assert_eq!(snap2.content.continue_watching[1].uri, uri_a);
+
+    // Playing a library item and a history entry both resume through the
+    // shared controller rule (Load op carries the saved start position).
+    backend.drain_ops();
+    run(
+        &mut controller,
+        &backend,
+        BridgeAction::PlayLibraryItem { uri: uri_a.clone() },
+    );
+    let ops = backend.drain_ops();
+    let load = ops
+        .iter()
+        .find(|op| matches!(op.op, lumina_backend_ohos::AvPlayerOpKind::Load { .. }))
+        .expect("load op");
+    match &load.op {
+        lumina_backend_ohos::AvPlayerOpKind::Load {
+            start_position_secs,
+            ..
+        } => assert_eq!(*start_position_secs, Some(50.0)),
+        other => panic!("unexpected op {other:?}"),
+    }
+
+    backend.drain_ops();
+    run(
+        &mut controller,
+        &backend,
+        BridgeAction::PlayHistory { uri: uri_b.clone() },
+    );
+    let ops = backend.drain_ops();
+    let load = ops
+        .iter()
+        .find(|op| matches!(op.op, lumina_backend_ohos::AvPlayerOpKind::Load { .. }))
+        .expect("history load op");
+    match &load.op {
+        lumina_backend_ohos::AvPlayerOpKind::Load {
+            start_position_secs,
+            ..
+        } => assert_eq!(*start_position_secs, Some(60.0)),
+        other => panic!("unexpected op {other:?}"),
+    }
+
+    // History limit query clamps and affects projection.
+    run(
+        &mut controller,
+        &backend,
+        BridgeAction::QueryHistory { limit: Some(1) },
+    );
+    let limited = snapshot(&controller, &backend);
+    assert_eq!(limited.content.history_limit, 1);
+    assert_eq!(limited.content.history.len(), 1);
+    run(
+        &mut controller,
+        &backend,
+        BridgeAction::QueryHistory {
+            limit: Some(usize::MAX),
+        },
+    );
+    assert_eq!(
+        snapshot(&controller, &backend).content.history_limit,
+        MAX_HISTORY_LIMIT
+    );
+}
+
+#[test]
+fn history_delete_clear_favorites_tags_and_global_search_actions() {
+    let (_temp, paths, media_dir) = sandbox_fixture();
+    let video = media_dir.join("clip.mp4");
+    let audio = media_dir.join("song.mp3");
+    std::fs::write(&video, b"video").unwrap();
+    std::fs::write(&audio, b"audio").unwrap();
+    let db_path = paths.data_dir.join("library.db");
+    let backend = Arc::new(AvPlayerBackend::new());
+    let mut controller = controller_with_db(&backend, LibraryDb::open(&db_path).unwrap());
+    run(
+        &mut controller,
+        &backend,
+        BridgeAction::ScanLibraryFolder {
+            folder_id: None,
+            path: Some(media_dir.to_string_lossy().to_string()),
+        },
+    );
+    let scanned = snapshot(&controller, &backend);
+    assert_eq!(scanned.content.library_items.len(), 2);
+    let uri_video = MediaSource::LocalPath(video.clone()).storage_uri();
+    let uri_audio = MediaSource::LocalPath(audio.clone()).storage_uri();
+
+    // Favorites toggle/list/remove plus current-item favorite projection.
+    run(
+        &mut controller,
+        &backend,
+        BridgeAction::PlayLibraryItem {
+            uri: uri_video.clone(),
+        },
+    );
+    let toggled = run(
+        &mut controller,
+        &backend,
+        BridgeAction::ToggleFavorite {
+            uri: uri_video.clone(),
+            title: Some("Clip".to_string()),
+            media_kind: Some(MediaKind::Video),
+        },
+    );
+    assert!(toggled.contains(&ControllerEvent::FavoritesChanged));
+    let snap = snapshot(&controller, &backend);
+    assert!(snap.is_favorite);
+    assert_eq!(snap.content.favorites.len(), 1);
+    assert_eq!(snap.content.favorites[0].title, "Clip");
+    assert!(
+        snap.content
+            .library_items
+            .iter()
+            .find(|item| item.uri == uri_video)
+            .unwrap()
+            .favorite
+    );
+    run(
+        &mut controller,
+        &backend,
+        BridgeAction::ToggleFavorite {
+            uri: uri_audio.clone(),
+            title: Some("Song".to_string()),
+            media_kind: Some(MediaKind::Audio),
+        },
+    );
+    run(
+        &mut controller,
+        &backend,
+        BridgeAction::QueryFavorites {
+            query: "clip".to_string(),
+        },
+    );
+    let filtered_favorites = snapshot(&controller, &backend);
+    assert_eq!(filtered_favorites.content.favorites.len(), 1);
+    assert_eq!(filtered_favorites.content.favorites[0].uri, uri_video);
+    assert_eq!(filtered_favorites.content.favorites_query, "clip");
+    run(
+        &mut controller,
+        &backend,
+        BridgeAction::QueryFavorites {
+            query: String::new(),
+        },
+    );
+    assert_eq!(snapshot(&controller, &backend).content.favorites.len(), 2);
+    run(
+        &mut controller,
+        &backend,
+        BridgeAction::RemoveFavorite {
+            uri: uri_video.clone(),
+        },
+    );
+    assert_eq!(snapshot(&controller, &backend).content.favorites.len(), 1);
+    assert!(!snapshot(&controller, &backend).is_favorite);
+    // Play All favorites uses only matching entries (and all stored entries,
+    // not a 500-row UI page).
+    run(
+        &mut controller,
+        &backend,
+        BridgeAction::QueryFavorites {
+            query: String::new(),
+        },
+    );
+    run(
+        &mut controller,
+        &backend,
+        BridgeAction::PlayFavorites {
+            query: Some("song".to_string()),
+        },
+    );
+    assert_eq!(controller.playlist().len(), 1);
+    assert_eq!(controller.playlist().items()[0].title, "Song");
+
+    // History row creation through playback + delete/clear actions.
+    controller
+        .db()
+        .record_play(&uri_video, "Clip", 120.0)
+        .unwrap();
+    controller
+        .db()
+        .record_play(&uri_audio, "Song", 60.0)
+        .unwrap();
+    let before_delete = snapshot(&controller, &backend);
+    assert_eq!(before_delete.content.history.len(), 2);
+    let deleted = run(
+        &mut controller,
+        &backend,
+        BridgeAction::DeleteHistory {
+            uri: uri_video.clone(),
+        },
+    );
+    assert!(deleted.contains(&ControllerEvent::HistoryChanged));
+    let after_delete = snapshot(&controller, &backend);
+    assert_eq!(after_delete.content.history.len(), 1);
+    assert_eq!(after_delete.content.history[0].uri, uri_audio);
+    let cleared = run(&mut controller, &backend, BridgeAction::ClearHistory);
+    assert!(cleared.contains(&ControllerEvent::HistoryChanged));
+    assert!(snapshot(&controller, &backend).content.history.is_empty());
+
+    // Tags: add/remove actions update item tags, all_tags and tag filtering.
+    run(
+        &mut controller,
+        &backend,
+        BridgeAction::AddMediaTag {
+            uri: uri_video.clone(),
+            tag: "  Sci-Fi ".to_string(),
+        },
+    );
+    run(
+        &mut controller,
+        &backend,
+        BridgeAction::AddMediaTag {
+            uri: uri_audio.clone(),
+            tag: "Live".to_string(),
+        },
+    );
+    let tagged = snapshot(&controller, &backend);
+    assert_eq!(tagged.content.all_tags.len(), 2);
+    assert!(
+        tagged
+            .content
+            .media_tags
+            .iter()
+            .any(|tag| { tag.uri == uri_video && tag.tags == vec!["Sci-Fi".to_string()] })
+    );
+    assert!(
+        tagged
+            .content
+            .library_items
+            .iter()
+            .find(|item| item.uri == uri_video)
+            .unwrap()
+            .tags
+            .contains(&"Sci-Fi".to_string())
+    );
+    run(
+        &mut controller,
+        &backend,
+        BridgeAction::SetLibraryFilter {
+            filter: LibraryFilter {
+                tag: Some("sci-fi".to_string()),
+                ..LibraryFilter::default()
+            },
+        },
+    );
+    let by_tag = snapshot(&controller, &backend);
+    assert_eq!(by_tag.content.library_items.len(), 1);
+    assert_eq!(by_tag.content.library_items[0].uri, uri_video);
+    run(
+        &mut controller,
+        &backend,
+        BridgeAction::RemoveMediaTag {
+            uri: uri_video.clone(),
+            tag: "  Sci-Fi ".to_string(),
+        },
+    );
+    assert!(
+        !snapshot(&controller, &backend)
+            .content
+            .all_tags
+            .contains(&"Sci-Fi".to_string())
+    );
+
+    // Restore unfiltered library, create saved playlist, add favorite + history
+    // and exercise merged global search categories with Prism i18n keys.
+    run(
+        &mut controller,
+        &backend,
+        BridgeAction::SetLibraryFilter {
+            filter: LibraryFilter::default(),
+        },
+    );
+    run(
+        &mut controller,
+        &backend,
+        BridgeAction::CreateSavedPlaylist {
+            name: "Clip Collection".to_string(),
+        },
+    );
+    controller
+        .db()
+        .record_play(&uri_video, "Clip", 120.0)
+        .unwrap();
+    run(
+        &mut controller,
+        &backend,
+        BridgeAction::ToggleFavorite {
+            uri: uri_video.clone(),
+            title: Some("Clip".to_string()),
+            media_kind: Some(MediaKind::Video),
+        },
+    );
+    run(
+        &mut controller,
+        &backend,
+        BridgeAction::GlobalSearch {
+            query: "clip".to_string(),
+        },
+    );
+    let search = snapshot(&controller, &backend);
+    assert_eq!(search.content.global_search_query, "clip");
+    assert!(!search.content.global_search.is_empty());
+    let kinds: HashSet<&str> = search
+        .content
+        .global_search
+        .iter()
+        .map(|hit| hit.kind.as_str())
+        .collect();
+    assert!(kinds.contains("library"));
+    assert!(kinds.contains("favorite"));
+    assert!(kinds.contains("history"));
+    assert!(kinds.contains("saved_playlist"));
+    let catalog = include_str!("../../../crates/lumina-ui/assets/i18n_catalog.tsv");
+    let catalog_keys: HashSet<&str> = catalog
+        .lines()
+        .filter(|line| !line.starts_with('#') && !line.trim().is_empty())
+        .filter_map(|line| line.split('\t').next())
+        .collect();
+    for hit in &search.content.global_search {
+        assert!(
+            catalog_keys.contains(hit.category_key.as_str()),
+            "global search category key '{}' must exist in Prism catalog",
+            hit.category_key
+        );
+    }
+    run(
+        &mut controller,
+        &backend,
+        BridgeAction::GlobalSearch {
+            query: "   ".to_string(),
+        },
+    );
+    assert!(
+        snapshot(&controller, &backend)
+            .content
+            .global_search
+            .is_empty()
+    );
+
+    // Restart persistence for favorites, history, tags and saved playlists.
+    drop(controller);
+    drop(backend);
+    let backend2 = Arc::new(AvPlayerBackend::new());
+    let controller2 = controller_with_db(&backend2, LibraryDb::open(&db_path).unwrap());
+    let restarted = snapshot(&controller2, &backend2);
+    assert_eq!(restarted.content.favorites.len(), 2);
+    assert_eq!(restarted.content.history.len(), 1);
+    assert_eq!(restarted.content.saved_playlists.len(), 1);
+    assert_eq!(restarted.content.all_tags, vec!["Live".to_string()]);
+}
+
+#[test]
+fn saved_playlist_crud_m3u_roundtrip_smart_playlists_and_enqueue_actions() {
+    let (_temp, paths, media_dir) = sandbox_fixture();
+    let one = media_dir.join("one.mp4");
+    let two = media_dir.join("two.mp4");
+    std::fs::write(&one, b"one").unwrap();
+    std::fs::write(&two, b"two").unwrap();
+    let backend = Arc::new(AvPlayerBackend::new());
+    let mut controller = new_controller(&backend);
+    run(
+        &mut controller,
+        &backend,
+        BridgeAction::AddLibraryFolder {
+            path: media_dir.to_string_lossy().to_string(),
+        },
+    );
+    run(
+        &mut controller,
+        &backend,
+        BridgeAction::ScanLibraryFolder {
+            folder_id: None,
+            path: Some(media_dir.to_string_lossy().to_string()),
+        },
+    );
+    let items = snapshot(&controller, &backend).content.library_items;
+    assert_eq!(items.len(), 2);
+    let uri_one = items
+        .iter()
+        .find(|item| item.title.contains("one"))
+        .unwrap()
+        .uri
+        .clone();
+    let uri_two = items
+        .iter()
+        .find(|item| item.title.contains("two"))
+        .unwrap()
+        .uri
+        .clone();
+
+    // Saved playlist CRUD + add current + play at position + enqueue + remove.
+    run(
+        &mut controller,
+        &backend,
+        BridgeAction::CreateSavedPlaylist {
+            name: "Mix".to_string(),
+        },
+    );
+    let playlist_id = snapshot(&controller, &backend).content.saved_playlists[0].id;
+    let duplicate = run(
+        &mut controller,
+        &backend,
+        BridgeAction::CreateSavedPlaylist {
+            name: "Mix".to_string(),
+        },
+    );
+    assert!(duplicate.iter().any(|event| matches!(
+        event,
+        ControllerEvent::Osd(OsdMessage::PlaylistAlreadyExists(_))
+    )));
+    run(
+        &mut controller,
+        &backend,
+        BridgeAction::PlayLibraryItem {
+            uri: uri_one.clone(),
+        },
+    );
+    let added = run(
+        &mut controller,
+        &backend,
+        BridgeAction::AddCurrentToSavedPlaylist { playlist_id },
+    );
+    assert!(added.contains(&ControllerEvent::SavedPlaylistsChanged));
+    run(
+        &mut controller,
+        &backend,
+        BridgeAction::PlayLibraryItem {
+            uri: uri_two.clone(),
+        },
+    );
+    run(
+        &mut controller,
+        &backend,
+        BridgeAction::AddCurrentToSavedPlaylist { playlist_id },
+    );
+    let snap = snapshot(&controller, &backend);
+    assert_eq!(snap.content.saved_playlists[0].items.len(), 2);
+    run(
+        &mut controller,
+        &backend,
+        BridgeAction::PlaySavedPlaylist {
+            playlist_id,
+            position: Some(1),
+        },
+    );
+    assert_eq!(controller.playlist().len(), 2);
+    assert_eq!(controller.playlist().current_index(), Some(1));
+    assert_eq!(
+        controller.snapshot().source,
+        Some(MediaSource::from_storage_uri(&uri_two))
+    );
+    backend.drain_ops();
+    run(
+        &mut controller,
+        &backend,
+        BridgeAction::EnqueueSavedPlaylist { playlist_id },
+    );
+    assert_eq!(controller.playlist().len(), 4);
+    run(
+        &mut controller,
+        &backend,
+        BridgeAction::RemoveSavedPlaylistItem {
+            playlist_id,
+            position: 0,
+        },
+    );
+    assert_eq!(
+        snapshot(&controller, &backend).content.saved_playlists[0]
+            .items
+            .len(),
+        1
+    );
+    let renamed = run(
+        &mut controller,
+        &backend,
+        BridgeAction::RenameSavedPlaylist {
+            id: playlist_id,
+            name: "Mix Renamed".to_string(),
+        },
+    );
+    assert!(renamed.contains(&ControllerEvent::SavedPlaylistsChanged));
+    assert_eq!(
+        snapshot(&controller, &backend).content.saved_playlists[0].name,
+        "Mix Renamed"
+    );
+
+    // M3U export from queue then import into a fresh controller.
+    let export_path = paths.data_dir.join("exports/queue.m3u");
+    let export_events = run(
+        &mut controller,
+        &backend,
+        BridgeAction::ExportM3u {
+            path: export_path.to_string_lossy().to_string(),
+        },
+    );
+    assert!(export_events.iter().any(|event| matches!(
+        event,
+        ControllerEvent::Notice(text) if text.contains("Playlist exported")
+    )));
+    let exported = std::fs::read_to_string(&export_path).unwrap();
+    assert!(exported.starts_with("#EXTM3U"));
+    assert!(exported.contains("one.mp4"));
+    assert!(exported.contains("two.mp4"));
+
+    let backend2 = Arc::new(AvPlayerBackend::new());
+    let mut controller2 = new_controller(&backend2);
+    let import_events = run(
+        &mut controller2,
+        &backend2,
+        BridgeAction::ImportM3u {
+            path: export_path.to_string_lossy().to_string(),
+            enqueue: false,
+        },
+    );
+    assert!(
+        import_events
+            .iter()
+            .any(|event| matches!(event, ControllerEvent::Osd(OsdMessage::PlaylistImported(4))))
+    );
+    assert_eq!(controller2.playlist().len(), 4);
+
+    // Save queue as playlist respects overwrite and never leaks the reserved
+    // internal saved queue name.
+    run(
+        &mut controller2,
+        &backend2,
+        BridgeAction::SaveQueueAsPlaylist {
+            name: "Saved Queue Copy".to_string(),
+            overwrite: false,
+        },
+    );
+    let snap2 = snapshot(&controller2, &backend2);
+    assert!(
+        snap2
+            .content
+            .saved_playlists
+            .iter()
+            .all(|playlist| playlist.name != "__lumina_saved_queue__")
+    );
+    assert!(
+        snap2
+            .content
+            .saved_playlists
+            .iter()
+            .any(|playlist| playlist.name == "Saved Queue Copy" && playlist.items.len() == 4)
+    );
+
+    // Delete saved playlist removes it from the snapshot.
+    let copy_id = snap2
+        .content
+        .saved_playlists
+        .iter()
+        .find(|playlist| playlist.name == "Saved Queue Copy")
+        .unwrap()
+        .id;
+    let deleted = run(
+        &mut controller2,
+        &backend2,
+        BridgeAction::DeleteSavedPlaylist { id: copy_id },
+    );
+    assert!(deleted.contains(&ControllerEvent::SavedPlaylistsChanged));
+    assert!(
+        snapshot(&controller2, &backend2)
+            .content
+            .saved_playlists
+            .iter()
+            .all(|playlist| playlist.name != "Saved Queue Copy")
+    );
+
+    // Built-in smart playlists + custom smart playlist CRUD/play/enqueue use
+    // the controller2 library so Recently Added counts indexed items.
+    run(
+        &mut controller2,
+        &backend2,
+        BridgeAction::AddLibraryFolder {
+            path: media_dir.to_string_lossy().to_string(),
+        },
+    );
+    run(
+        &mut controller2,
+        &backend2,
+        BridgeAction::ScanLibraryFolder {
+            folder_id: None,
+            path: Some(media_dir.to_string_lossy().to_string()),
+        },
+    );
+    let smart = snapshot(&controller2, &backend2);
+    assert_eq!(smart.content.smart_playlists.len(), 4);
+    assert!(
+        smart
+            .content
+            .smart_playlists
+            .iter()
+            .any(|playlist| playlist.kind == "recently_added"
+                && playlist.name_key == "SmartPlaylistRecentlyAdded"
+                && playlist.item_count == 2)
+    );
+    let smart_events = run(
+        &mut controller2,
+        &backend2,
+        BridgeAction::PlaySmartPlaylist {
+            kind: SmartPlaylistKind::RecentlyAdded,
+        },
+    );
+    assert!(smart_events.contains(&ControllerEvent::PlaylistChanged));
+    assert_eq!(controller2.playlist().len(), 2);
+
+    let draft = CoreDraft {
+        name: "Videos".to_string(),
+        media_kind: lumina_core::SmartPlaylistMediaKind::Video,
+        query: "one".to_string(),
+        limit: 10,
+        ..CoreDraft::default()
+    };
+    let created = run(
+        &mut controller2,
+        &backend2,
+        BridgeAction::CreateCustomSmartPlaylist {
+            draft: draft.clone(),
+        },
+    );
+    assert!(created.contains(&ControllerEvent::SavedPlaylistsChanged));
+    let custom = snapshot(&controller2, &backend2);
+    assert_eq!(custom.content.custom_smart_playlists.len(), 1);
+    let custom_id = custom.content.custom_smart_playlists[0].playlist.id;
+    assert_eq!(custom.content.custom_smart_playlists[0].item_count, 1);
+    run(
+        &mut controller2,
+        &backend2,
+        BridgeAction::PlayCustomSmartPlaylist { id: custom_id },
+    );
+    assert_eq!(controller2.playlist().len(), 1);
+    run(
+        &mut controller2,
+        &backend2,
+        BridgeAction::EnqueueCustomSmartPlaylist { id: custom_id },
+    );
+    assert_eq!(controller2.playlist().len(), 2);
+    let updated = run(
+        &mut controller2,
+        &backend2,
+        BridgeAction::UpdateCustomSmartPlaylist {
+            id: custom_id,
+            draft: CoreDraft {
+                name: "Videos All".to_string(),
+                media_kind: lumina_core::SmartPlaylistMediaKind::Video,
+                limit: 10,
+                ..CoreDraft::default()
+            },
+        },
+    );
+    assert!(updated.contains(&ControllerEvent::SavedPlaylistsChanged));
+    assert_eq!(
+        snapshot(&controller2, &backend2)
+            .content
+            .custom_smart_playlists[0]
+            .playlist
+            .name,
+        "Videos All"
+    );
+    let deleted_custom = run(
+        &mut controller2,
+        &backend2,
+        BridgeAction::DeleteCustomSmartPlaylist { id: custom_id },
+    );
+    assert!(deleted_custom.contains(&ControllerEvent::SavedPlaylistsChanged));
+    assert!(
+        snapshot(&controller2, &backend2)
+            .content
+            .custom_smart_playlists
+            .is_empty()
+    );
+}
+
+#[test]
+fn content_capability_projection_is_honest_and_gates_actions() {
+    let caps = AvPlayerCapabilities::ohos_v1();
+    let response = BridgeCapabilitiesResponse::from_capabilities(caps.clone());
+    let value = serde_json::to_value(&response).unwrap();
+    let parity_strings: Vec<String> = value["parityCapabilities"]["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item.as_str().unwrap().to_string())
+        .collect();
+    let parity = lumina_mobile_core::UiParityCapabilities::from_feature_strings(parity_strings);
+    let for_parity = lumina_mobile_core::UiP2PlatformCapabilities::from_parity(&parity);
+    assert!(for_parity.media_library);
+    assert!(for_parity.history_playlists_favorites_search);
+    assert!(for_parity.themes_locale);
+    assert!(for_parity.keyboard_pointer_shortcuts);
+    assert!(!for_parity.background_audio_mini_player);
+    assert!(!for_parity.media_session);
+    assert_eq!(
+        value["p2Capabilities"]["mediaLibrary"],
+        json!(for_parity.media_library)
+    );
+    assert_eq!(
+        value["p2Capabilities"]["historyPlaylistsFavoritesSearch"],
+        json!(for_parity.history_playlists_favorites_search)
+    );
+    assert_eq!(
+        value["p2Capabilities"]["backgroundAudioMiniPlayer"],
+        json!(for_parity.background_audio_mini_player)
+    );
+    assert_eq!(
+        value["p2Capabilities"]["mediaSession"],
+        json!(for_parity.media_session)
+    );
+    assert_eq!(value["platformCapabilities"]["externalFfmpeg"], false);
+    assert_eq!(value["platformCapabilities"]["externalYtdlp"], false);
+    for key in [
+        "glslShadersMpvFilters",
+        "ytdlpStreamResolution",
+        "ffmpegCliDependentFeatures",
+    ] {
+        assert_eq!(value["exemptions"][key]["supported"], false);
+    }
+
+    // Unknown future parity strings remain preserved alongside the new flags.
+    let mut customized = value;
+    customized["parityCapabilities"]["features"] =
+        json!(["library_scan", "future_p2_feature", "search"]);
+    let parsed: BridgeCapabilitiesResponse = serde_json::from_value(customized).unwrap();
+    assert!(parsed.parity_capabilities.declares("future_p2_feature"));
+    assert_eq!(
+        parsed.parity_capabilities.unknown_features(),
+        vec!["future_p2_feature".to_string()]
+    );
+
+    // Undeclared groups reject their actions instead of silently succeeding.
+    let none = ParityCapabilities::none();
+    for (action, expected) in [
+        (BridgeAction::ListLibraryFolders, "media library"),
+        (BridgeAction::ListHistory, "playback history"),
+        (BridgeAction::ListSavedPlaylists, "saved playlists"),
+        (BridgeAction::ToggleCurrentFavorite, "favorites"),
+        (
+            BridgeAction::GlobalSearch {
+                query: "x".to_string(),
+            },
+            "global search",
+        ),
+    ] {
+        let err = validate_content_action(&action, &none, &caps).unwrap_err();
+        assert!(err.starts_with("invalid_action:"), "{err}");
+        assert!(err.contains(expected), "{err}");
+    }
+    let declared = caps.parity_capabilities();
+    assert!(validate_content_action(&BridgeAction::ListLibraryFolders, &declared, &caps).is_ok());
+
+    // Network media references remain gated by the network capability.
+    let mut offline = caps.clone();
+    offline.supports_network = false;
+    let err = validate_content_action(
+        &BridgeAction::PlayHistory {
+            uri: "https://example.com/a.m3u8".to_string(),
+        },
+        &declared,
+        &offline,
+    )
+    .unwrap_err();
+    assert!(err.contains("INTERNET"), "{err}");
+
+    // Path/name validation rejects malformed or unsafe actions cleanly.
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join("media");
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("list.m3u");
+    std::fs::write(&file, "#EXTM3U\n").unwrap();
+    let caps = AvPlayerCapabilities::ohos_v1();
+    let ok = validate_content_action(
+        &BridgeAction::AddLibraryFolder {
+            path: folder.to_string_lossy().to_string(),
+        },
+        &declared,
+        &caps,
+    );
+    assert!(ok.is_ok(), "{ok:?}");
+    for invalid in [
+        BridgeAction::AddLibraryFolder {
+            path: "relative/media".to_string(),
+        },
+        BridgeAction::AddLibraryFolder {
+            path: "/sandbox/../escape".to_string(),
+        },
+        BridgeAction::AddLibraryFolder {
+            path: folder.join("missing").to_string_lossy().to_string(),
+        },
+        BridgeAction::ScanLibraryFolder {
+            folder_id: None,
+            path: None,
+        },
+        BridgeAction::ScanLibraryFolder {
+            folder_id: Some(1),
+            path: Some(folder.to_string_lossy().to_string()),
+        },
+        BridgeAction::RemoveLibraryFolder { id: 0 },
+        BridgeAction::CreateSavedPlaylist {
+            name: "   ".to_string(),
+        },
+        BridgeAction::CreateSavedPlaylist {
+            name: "__lumina_saved_queue__".to_string(),
+        },
+        BridgeAction::ImportM3u {
+            path: folder.join("missing.m3u").to_string_lossy().to_string(),
+            enqueue: false,
+        },
+        BridgeAction::ExportM3u {
+            path: folder.join("out.txt").to_string_lossy().to_string(),
+        },
+        BridgeAction::AddMediaTag {
+            uri: uri_non_empty(),
+            tag: "   ".to_string(),
+        },
+        BridgeAction::PlayLibraryItem {
+            uri: "relative.mp4".to_string(),
+        },
+        BridgeAction::PlayLibraryItem {
+            uri: "/sandbox/../escape.mp4".to_string(),
+        },
+        BridgeAction::PlayLibraryItem {
+            uri: "file:///sandbox/../escape.mp4".to_string(),
+        },
+        BridgeAction::DeleteHistory {
+            uri: " ".to_string(),
+        },
+    ] {
+        assert!(
+            validate_content_action(&invalid, &declared, &caps).is_err(),
+            "expected invalid action to be rejected: {invalid:?}"
+        );
+    }
+    assert!(
+        validate_bridge_action(
+            &BridgeAction::ExportM3u {
+                path: folder.join("out.m3u").to_string_lossy().to_string(),
+            },
+            &caps
+        )
+        .is_ok()
+    );
+}
+
+fn uri_non_empty() -> String {
+    "/sandbox/media/a.mp4".to_string()
+}
+
+#[test]
+fn snapshot_old_payload_defaults_and_new_wire_shape() {
+    let backend = Arc::new(AvPlayerBackend::new());
+    let mut controller = new_controller(&backend);
+    run(
+        &mut controller,
+        &backend,
+        BridgeAction::QueryHistory { limit: Some(25) },
+    );
+    run(
+        &mut controller,
+        &backend,
+        BridgeAction::SetLibraryFilter {
+            filter: LibraryFilter {
+                limit: 0,
+                ..LibraryFilter::default()
+            },
+        },
+    );
+    let snap = snapshot(&controller, &backend);
+    let value: Value = serde_json::to_value(&snap).unwrap();
+    assert!(value.get("library_folders").is_some());
+    assert!(value.get("library_items").is_some());
+    assert!(value.get("library_scan").is_some());
+    assert!(value.get("history").is_some());
+    assert!(value.get("continue_watching").is_some());
+    assert!(value.get("saved_playlists").is_some());
+    assert!(value.get("favorites").is_some());
+    assert!(value.get("media_tags").is_some());
+    assert!(value.get("all_tags").is_some());
+    assert!(value.get("global_search").is_some());
+    assert!(value.get("smart_playlists").is_some());
+    assert_eq!(value["is_favorite"], false);
+    assert_eq!(value["library_scan"]["status"], "idle");
+    assert_eq!(value["library_filter"]["limit"], 500);
+    assert_eq!(value["history_limit"], 25);
+    let round_trip: BridgeSnapshot = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(round_trip, snap);
+
+    // Old snapshot payloads without any P2 content fields decode to safe
+    // defaults (empty lists, idle scan, default filter/history limit).
+    let mut legacy = value;
+    let object = legacy.as_object_mut().unwrap();
+    for key in [
+        "library_filter",
+        "library_folders",
+        "library_items",
+        "library_item_match_count",
+        "library_scan",
+        "history_limit",
+        "history",
+        "continue_watching",
+        "saved_playlists",
+        "favorites_query",
+        "favorites",
+        "media_tags",
+        "all_tags",
+        "global_search_query",
+        "global_search",
+        "smart_playlists",
+        "custom_smart_playlists",
+        "is_favorite",
+    ] {
+        object.remove(key);
+    }
+    let legacy_snapshot: BridgeSnapshot = serde_json::from_value(legacy).unwrap();
+    assert_eq!(legacy_snapshot.content.library_folders, Vec::new());
+    assert_eq!(legacy_snapshot.content.library_items, Vec::new());
+    assert_eq!(
+        legacy_snapshot.content.library_scan,
+        LibraryScanView::default()
+    );
+    assert_eq!(legacy_snapshot.content.history_limit, 200);
+    assert_eq!(
+        legacy_snapshot.content.library_filter,
+        LibraryFilter::default()
+    );
+    assert!(!legacy_snapshot.is_favorite);
+}
+
+#[test]
+fn ohos_content_ui_contract_docs_localization_and_resource_parity() {
+    let index_ets = include_str!("../../../ohos/entry/src/main/ets/pages/Index.ets");
+    let localization = include_str!("../../../ohos/entry/src/main/ets/common/Localization.ets");
+    let bridge_dts = include_str!("../../../ohos/entry/src/main/ets/types/lumina_ohos_bridge.d.ts");
+    let base_strings =
+        include_str!("../../../ohos/entry/src/main/resources/base/element/string.json");
+    let zh_strings =
+        include_str!("../../../ohos/entry/src/main/resources/zh_CN/element/string.json");
+    let catalog = include_str!("../../../crates/lumina-ui/assets/i18n_catalog.tsv");
+    let catalog_keys: HashSet<&str> = catalog
+        .lines()
+        .filter(|line| !line.starts_with('#') && !line.trim().is_empty())
+        .filter_map(|line| line.split('\t').next())
+        .collect();
+
+    // Bridge declaration documents every additive P2 content snapshot field
+    // and action family consumed by the shell.
+    for token in [
+        "library_filter",
+        "library_folders",
+        "library_items",
+        "library_scan",
+        "history_limit",
+        "continue_watching",
+        "saved_playlists",
+        "favorites",
+        "media_tags",
+        "all_tags",
+        "global_search",
+        "smart_playlists",
+        "custom_smart_playlists",
+        "scan_library_folder",
+        "apply_library_scan",
+        "set_library_filter",
+        "play_saved_playlist",
+        "enqueue_saved_playlist",
+        "import_m3u",
+        "export_m3u",
+        "toggle_favorite",
+        "global_search",
+        "play_smart_playlist",
+        "create_custom_smart_playlist",
+    ] {
+        assert!(
+            bridge_dts.contains(token),
+            "lumina_ohos_bridge.d.ts is missing content token '{token}'"
+        );
+    }
+
+    // New entry points use capability gating, Prism catalog/local l10n keys,
+    // Prism theme accent methods, and focus/picker guards for text inputs.
+    for token in [
+        "this.contentSection()",
+        "this.l10n('Library'",
+        "this.l10n('History'",
+        "this.l10n('Saved'",
+        "this.l10n('Favorites'",
+        "this.l10n('GlobalSearchTitle'",
+        "this.l10n('SmartPlaylists'",
+        "this.l10n('WelcomeContinueWatching'",
+        "this.l10n('P2ClearHistoryConfirm'",
+        "this.l10n('ohos.content.remove'",
+        "this.l10n('ohos.playlist.addCurrent'",
+        ".enabled(this.librarySupported",
+        ".enabled(this.favoriteSupported",
+        ".enabled(this.searchSupported",
+        ".enabled(this.historySupported",
+        ".enabled(this.playlistsSupported",
+        "this.accentSoft()",
+        "this.accentBorder()",
+        "this.pickerActive = true;",
+        "this.textInputFocused = true;",
+        "if (this.textInputFocused || this.pickerActive)",
+        "scan_library_folder",
+        "set_library_filter",
+        "play_saved_playlist",
+        "enqueue_saved_playlist",
+        "global_search",
+    ] {
+        assert!(
+            index_ets.contains(token),
+            "Index.ets content UI is missing expected token '{token}'"
+        );
+    }
+    assert!(
+        !index_ets.contains("action: 'scan_library_folder', folder_id: ids[i], path: '"),
+        "scan action must send folder_id with null path"
+    );
+
+    // Every Localization.ets key is either a Prism catalog id or an explicit
+    // ohos.* local addition pending a catalog request via Helm.
+    for line in localization.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("case '")
+            && let Some(key) = rest.split('\'').next()
+        {
+            assert!(
+                catalog_keys.contains(key) || key.starts_with("ohos."),
+                "Localization.ets key '{key}' is neither in the Prism catalog nor ohos.*"
+            );
+        }
+    }
+    for key in [
+        "Library",
+        "History",
+        "Saved",
+        "Favorites",
+        "GlobalSearchTitle",
+        "SmartPlaylistRecentlyAdded",
+        "WelcomeContinueWatching",
+        "FolderScanFinished",
+        "ohos.content.remove",
+        "ohos.playlist.addCurrent",
+    ] {
+        assert!(
+            localization.contains(&format!("case '{key}':")),
+            "Localization.ets missing case for '{key}'"
+        );
+    }
+
+    // Base and zh_CN string resources stay in exact name parity.
+    let base: Value = serde_json::from_str(base_strings).unwrap();
+    let zh: Value = serde_json::from_str(zh_strings).unwrap();
+    let names = |value: &Value| -> Vec<String> {
+        let mut names: Vec<String> = value["string"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["name"].as_str().unwrap().to_string())
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(names(&base), names(&zh));
+}

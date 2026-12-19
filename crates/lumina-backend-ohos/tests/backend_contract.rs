@@ -1553,6 +1553,12 @@ fn capability_response_adds_parity_p2_platform_and_fixed_exemptions() {
         serde_json::json!([
             "subtitle_discovery",
             "subtitle_basic_styling",
+            "library_scan",
+            "library_resume",
+            "history",
+            "playlists",
+            "favorites",
+            "search",
             "themes",
             "locale",
             "shortcuts"
@@ -1560,7 +1566,12 @@ fn capability_response_adds_parity_p2_platform_and_fixed_exemptions() {
     );
     assert_eq!(value["p2Capabilities"]["themesLocale"], true);
     assert_eq!(value["p2Capabilities"]["keyboardPointerShortcuts"], true);
-    assert_eq!(value["p2Capabilities"]["mediaLibrary"], false);
+    assert_eq!(value["p2Capabilities"]["mediaLibrary"], true);
+    assert_eq!(
+        value["p2Capabilities"]["historyPlaylistsFavoritesSearch"],
+        true
+    );
+    assert_eq!(value["p2Capabilities"]["backgroundAudioMiniPlayer"], false);
     assert_eq!(value["p2Capabilities"]["mediaSession"], false);
     assert_eq!(value["platformCapabilities"]["externalFfmpeg"], false);
     assert_eq!(value["platformCapabilities"]["externalYtdlp"], false);
@@ -1683,6 +1694,12 @@ fn capability_response_adds_parity_p2_platform_and_fixed_exemptions() {
         vec![
             "subtitle_discovery".to_string(),
             "subtitle_basic_styling".to_string(),
+            "library_scan".to_string(),
+            "library_resume".to_string(),
+            "history".to_string(),
+            "playlists".to_string(),
+            "favorites".to_string(),
+            "search".to_string(),
             "themes".to_string(),
             "locale".to_string(),
             "shortcuts".to_string()
@@ -1692,8 +1709,8 @@ fn capability_response_adds_parity_p2_platform_and_fixed_exemptions() {
     let legacy = view.legacy_p2_platform();
     assert!(legacy.themes_locale);
     assert!(legacy.keyboard_pointer_shortcuts);
-    assert!(!legacy.media_library);
-    assert!(!legacy.history_playlists_favorites_search);
+    assert!(legacy.media_library);
+    assert!(legacy.history_playlists_favorites_search);
     assert!(!legacy.background_audio_mini_player);
     assert!(!legacy.media_session);
     let decisions = view.degradations(lumina_mobile_core::UiMobileShell::OhosArkTs);
@@ -1722,9 +1739,15 @@ fn capability_response_adds_parity_p2_platform_and_fixed_exemptions() {
         assert!(decision.exemption().is_some());
     }
     let library_decision = find_decision("media_library");
-    assert!(!library_decision.is_supported());
+    assert!(library_decision.is_supported());
+    assert_eq!(library_decision.reason_key(), None);
+    let history_decision = find_decision("history_playlists_favorites_search");
+    assert!(history_decision.is_supported());
+    assert_eq!(history_decision.reason_key(), None);
+    let background_decision = find_decision("background_audio_mini_player");
+    assert!(!background_decision.is_supported());
     assert_eq!(
-        library_decision.reason_key(),
+        background_decision.reason_key(),
         Some(lumina_mobile_core::UNSUPPORTED_CAPABILITY_REASON_KEY)
     );
 

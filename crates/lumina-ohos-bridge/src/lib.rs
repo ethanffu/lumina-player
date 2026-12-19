@@ -20,7 +20,7 @@ use lumina_backend_ohos::{
     AvPlayerBackend, AvPlayerCapabilities, BridgeCapabilitiesResponse, BridgeCapabilityMetadata,
     BridgeEvent, BridgeEventAssembler, BridgeEventsResponse, BridgeSnapshot, SubtitleCue,
     SubtitleStyle, execute_action_with_backend, parse_av_player_event, parse_bridge_action,
-    validate_bridge_action,
+    project_bridge_content, validate_bridge_action,
 };
 use lumina_core::config::{AppPaths, CONFIG_FILE_NAME, DATABASE_FILE_NAME, init_app_paths};
 use lumina_core::{
@@ -342,6 +342,11 @@ pub fn snapshot() -> napi_ohos::Result<String> {
                     end_secs: Some(cue.end_secs),
                 });
         let subtitle_candidates = state.backend.subtitle_candidates().candidates;
+        let content = project_bridge_content(
+            &state.controller,
+            &state.backend.content_state(),
+            &state.backend.library_scan_view(),
+        );
         let snapshot = BridgeSnapshot::project_full(
             state.controller.snapshot(),
             state.controller.playlist(),
@@ -353,7 +358,8 @@ pub fn snapshot() -> napi_ohos::Result<String> {
             config.subtitles.auto_load,
             active_subtitle_cue,
             subtitle_candidates,
-        );
+        )
+        .with_content(content);
         serialize(&snapshot)
     })
 }

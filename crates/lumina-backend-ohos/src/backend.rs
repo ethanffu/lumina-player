@@ -20,6 +20,7 @@ use crate::avplayer::{
     AVPLAYER_VOLUME_MAX_PERCENT, AvPlayerCapabilities, AvPlayerEvent, AvPlayerEventKind,
     AvPlayerOp, AvPlayerOpKind, AvPlayerState, ViewportSize, validate_media_source,
 };
+use crate::content::{ContentSessionState, LibraryScanView};
 use crate::subtitles::{
     ExternalSubtitleCandidate, SubtitleDiscoveryResult, SubtitleFormat, discover_for_media,
     is_supported_subtitle_path, language_from_filename,
@@ -66,6 +67,8 @@ struct Inner {
     next_external_subtitle_id: i64,
     selected_external_subtitle_id: Option<i64>,
     subtitle_discovery: SubtitleDiscoveryResult,
+    content_state: ContentSessionState,
+    library_scan: LibraryScanView,
 }
 
 impl Inner {
@@ -92,6 +95,8 @@ impl Inner {
             next_external_subtitle_id: EXTERNAL_SUBTITLE_TRACK_ID_BASE,
             selected_external_subtitle_id: None,
             subtitle_discovery: SubtitleDiscoveryResult::default(),
+            content_state: ContentSessionState::default(),
+            library_scan: LibraryScanView::default(),
         }
     }
 
@@ -685,6 +690,33 @@ impl AvPlayerBackend {
     /// Current logical viewport updated by `ResizeViewport`.
     pub fn viewport(&self) -> ViewportSize {
         self.lock_inner().viewport
+    }
+
+    /// Current P2 library/history/favorites/search query state for snapshots.
+    pub fn content_state(&self) -> ContentSessionState {
+        self.lock_inner().content_state.clone()
+    }
+
+    /// Mutate the P2 query state (filter/search/limit updates).
+    pub fn update_content_state<F: FnOnce(&mut ContentSessionState)>(&self, update: F) {
+        let mut inner = self.lock_inner();
+        update(&mut inner.content_state);
+        inner.content_state = inner.content_state.clone().normalized();
+    }
+
+    /// Replace the P2 query state (normalized).
+    pub fn set_content_state(&self, state: ContentSessionState) {
+        self.lock_inner().content_state = state.normalized();
+    }
+
+    /// Most recent library scan progress view (defaults to idle).
+    pub fn library_scan_view(&self) -> LibraryScanView {
+        self.lock_inner().library_scan.clone()
+    }
+
+    /// Record the latest library scan progress view.
+    pub fn set_library_scan_view(&self, view: LibraryScanView) {
+        self.lock_inner().library_scan = view;
     }
 
     /// Record the ArkTS-owned XComponent surface id bound to the AVPlayer host.

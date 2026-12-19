@@ -20,6 +20,7 @@
 pub mod avplayer;
 mod backend;
 pub mod bridge;
+pub mod content;
 pub mod subtitles;
 
 pub use avplayer::{
@@ -37,6 +38,17 @@ pub use bridge::{
     PlatformCapabilitiesProjection, SubtitleCueTracker, execute_action,
     execute_action_with_backend, ohos_shortcut, ohos_shortcuts, parse_av_player_event,
     parse_bridge_action, validate_bridge_action,
+};
+pub use content::{
+    BridgeContentSnapshot, CONTINUE_WATCHING_LIMIT, ContentSessionState, CustomSmartPlaylistView,
+    DEFAULT_HISTORY_LIMIT, DEFAULT_LIBRARY_ITEM_LIMIT, FavoriteView, GlobalSearchHitView,
+    HistoryEntryView, LibraryFilter, LibraryFolderView, LibraryItemResumeView, LibraryItemView,
+    LibraryProbeView, LibraryScanView, LibraryThumbnailView, MAX_HISTORY_LIMIT,
+    MAX_LIBRARY_ITEM_LIMIT, MediaTagView, SavedPlaylistItemView, SavedPlaylistView,
+    SmartPlaylistView, execute_apply_library_scan, execute_export_m3u, execute_scan_library_folder,
+    execute_toggle_favorite, execute_update_media_tag, favorite_items, library_filter_items,
+    open_or_enqueue_items, project_bridge_content, validate_content_action,
+    validate_media_reference,
 };
 pub use subtitles::{
     ExternalSubtitleCandidate, SubtitleAlignment, SubtitleCue, SubtitleDiscoveryResult,
