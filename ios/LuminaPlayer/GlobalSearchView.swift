@@ -100,7 +100,8 @@ struct GlobalSearchView: View {
     }
 
     private func searchRow(_ hit: GlobalSearchHit) -> some View {
-        HStack(spacing: 12) {
+        let detail = hit.localizedSubtitle(locale: model.appLocale)
+        return HStack(spacing: 12) {
             Button {
                 model.playSearchHit(hit)
             } label: {
@@ -109,8 +110,8 @@ struct GlobalSearchView: View {
                         .font(.body)
                         .foregroundStyle(.primary)
                         .lineLimit(2)
-                    if !hit.subtitle.isEmpty {
-                        Text(hit.subtitle)
+                    if !detail.isEmpty {
+                        Text(detail)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)

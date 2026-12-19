@@ -760,6 +760,9 @@ fn advertised_capabilities_match_swift_host_handlers() {
                 "LazyVGrid",
                 "refreshLibrary",
                 "loadMoreLibrary",
+                "localizedLabel(locale:",
+                "isFavorite: item.favorite",
+                "ZStack(alignment: .topTrailing)",
             ],
         ),
         (
@@ -796,6 +799,7 @@ fn advertised_capabilities_match_swift_host_handlers() {
                 "playSearchHit",
                 "enqueueSearchHit",
                 "orderedGroups",
+                "localizedSubtitle(locale:",
             ],
         ),
     ] {
@@ -814,9 +818,36 @@ fn advertised_capabilities_match_swift_host_handlers() {
         "i18nKey",
         "addLibraryFolder",
         "queryLibrary",
+        "favoriteMembership",
+        "MetadataProbeSanitizer.result",
+        "dismissNotice",
+        "UnsupportedM3u",
+        "NoCurrentMedia",
     ] {
         assert!(model.contains(marker), "AppModel missing {marker}");
     }
+    let content_view = read_repo_file("ios/LuminaPlayer/ContentView.swift");
+    assert!(content_view.contains("noticeText"));
+    assert!(content_view.contains("P2NoticeBanner"));
+    let components = read_repo_file("ios/LuminaPlayer/P2Components.swift");
+    assert!(components.contains("struct P2NoticeBanner"));
+    let media_library = read_repo_file("ios/LuminaPlayer/MediaLibraryView.swift");
+    assert!(
+        !media_library.contains("model.isFavorite(uri:"),
+        "library hearts must use item.favorite / unfiltered membership"
+    );
+    let localization = read_repo_file("ios/LuminaCoreKit/Sources/LuminaCoreKit/Localization.swift");
+    for canonical in ["Delete", "AddCurrent", "Remove"] {
+        assert!(
+            localization.contains(&format!("\"{canonical}\": LocalizedEntry")),
+            "missing canonical Prism key {canonical} in L10n"
+        );
+    }
+    assert!(!localization.contains("\"IOSDelete\": LocalizedEntry"));
+    assert!(!localization.contains("\"IOSAddCurrentToPlaylist\": LocalizedEntry"));
+    assert!(localization.contains("public enum AppKeyAliases"));
+    assert!(localization.contains("playlistsTitle = \"IOSPlaylistsTitle\""));
+    assert!(localization.contains("\"IOSPlaylistsTitle\": LocalizedEntry"));
 }
 
 fn extract_swift_string_literal<'a>(line: &'a str, marker: &str) -> Option<&'a str> {
@@ -963,6 +994,76 @@ fn ios_user_visible_literals_are_localized_and_catalog_synced() {
         xcstring_value_diffs.is_empty(),
         "Localizable.xcstrings value drift:\n{}",
         xcstring_value_diffs.join("\n")
+    );
+
+    // Report Prism keys referenced by implemented parity features and bridge
+    // OSD localization mappings that are absent from the iOS catalog.
+    let parity_text = read_repo_file("crates/lumina-ui/assets/parity_feature_keys.tsv");
+    let implemented_parity: std::collections::BTreeSet<&str> =
+        lumina_backend_ios::IOS_IMPLEMENTED_PARITY_FEATURES
+            .into_iter()
+            .map(lumina_mobile_core::UiParityFeature::as_str)
+            .collect();
+    let mut missing_parity_keys = Vec::new();
+    for line in parity_text.lines() {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((feature, keys)) = line.split_once('\t') else {
+            continue;
+        };
+        if !implemented_parity.contains(feature) {
+            continue;
+        }
+        for key in keys.split(',') {
+            if !catalog_keys.contains(key) {
+                missing_parity_keys.push(format!("{feature}:{key}"));
+            }
+        }
+    }
+    assert!(
+        missing_parity_keys.is_empty(),
+        "Prism parity feature keys absent from the iOS catalog: {missing_parity_keys:?}"
+    );
+    let bridge_source = read_repo_file("crates/lumina-backend-ios/src/bridge.rs");
+    let osd_start = bridge_source
+        .find("fn osd_i18n")
+        .expect("bridge must define osd_i18n");
+    let osd_end = bridge_source
+        .find("fn osd_kind_and_text")
+        .expect("bridge must define osd_kind_and_text");
+    let osd_block = &bridge_source[osd_start..osd_end];
+    let osd_parts: Vec<&str> = osd_block.split('"').collect();
+    let mut missing_osd_keys = Vec::new();
+    for part in osd_parts.iter().skip(1).step_by(2) {
+        let key = part.trim_start_matches('@');
+        if key.starts_with("Osd") && !catalog_keys.contains(key) {
+            missing_osd_keys.push(key.to_string());
+        }
+    }
+    assert!(
+        missing_osd_keys.is_empty(),
+        "Prism OSD keys absent from the iOS catalog: {missing_osd_keys:?}"
+    );
+    let shared_catalog_keys = [
+        "Remove",
+        "Delete",
+        "AddCurrent",
+        "ImportMedia",
+        "ImportComplete",
+        "ImportFailed",
+        "ScanFailed",
+        "NoCurrentMedia",
+        "UnsupportedM3u",
+        "PlaylistImportFailed",
+    ];
+    let missing_shared: Vec<&str> = shared_catalog_keys
+        .into_iter()
+        .filter(|key| !catalog_keys.contains(*key))
+        .collect();
+    assert!(
+        missing_shared.is_empty(),
+        "shared Prism catalog keys absent from the iOS catalog: {missing_shared:?}"
     );
 
     let ui_files = [

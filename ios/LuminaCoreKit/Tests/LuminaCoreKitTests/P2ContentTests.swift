@@ -199,7 +199,7 @@ final class P2ContentTests: XCTestCase {
             {
               "kind": "saved_playlist",
               "hits": [
-                {"kind": "saved_playlist", "title": "Clip Mix", "uri": "", "subtitle": "2 items", "playlist_id": 9}
+                {"kind": "saved_playlist", "title": "Clip Mix", "uri": "", "subtitle": "2 items", "playlist_id": 9, "playlist_item_count": 2}
               ]
             },
             {
@@ -217,8 +217,19 @@ final class P2ContentTests: XCTestCase {
         XCTAssertEqual(search.hits(for: .savedPlaylist).count, 1)
         XCTAssertEqual(search.hits(for: .library).first?.title, "Clip")
         XCTAssertTrue(search.hits(for: .savedPlaylist).first?.isPlaylistReference == true)
+        XCTAssertEqual(search.hits(for: .savedPlaylist).first?.playlistItemCount, 2)
         XCTAssertEqual(search.playableHits.count, 1)
         XCTAssertEqual(search.playableHits.first?.title, "Clip")
+        XCTAssertEqual(
+            search.hits(for: .savedPlaylist).first?.localizedSubtitle(locale: .en),
+            "2 items"
+        )
+        XCTAssertEqual(
+            search.hits(for: .savedPlaylist).first?.localizedSubtitle(locale: .zhCn),
+            "2 个项目"
+        )
+        XCTAssertEqual(search.hits(for: .library).first?.localizedSubtitle(locale: .en), "Video")
+        XCTAssertEqual(search.hits(for: .library).first?.localizedSubtitle(locale: .zhCn), "视频")
     }
 
     func testSnapshotEventAndResponseDecodeWithLegacyFallback() throws {
@@ -470,7 +481,12 @@ final class P2ContentTests: XCTestCase {
         XCTAssertEqual(GlobalSearchCategory.allCases.count, 5)
 
         let requiredKeys = [
-            "IOSPlaylistsTitle", "IOSDelete", "LibrarySortAscending", "LibrarySortDescending",
+            "IOSPlaylistsTitle", "Delete", "Remove", "AddCurrent",
+            "ImportMedia", "ImportComplete", "ImportFailed", "ScanFailed",
+            "NoCurrentMedia", "UnsupportedM3u", "PlaylistImportFailed",
+            "OsdPlaylistAlreadyExists", "OsdPlaylistRenameFailed",
+            "OsdPlaylistNameUnavailable", "OsdInvalidPlaylistName",
+            "LibrarySortAscending", "LibrarySortDescending",
             "P2LibraryScan", "P2LibraryScanHint", "P2ResumePrompt", "P2ResumeAction", "P2StartOver",
             "P2ClearHistory", "P2ClearHistoryConfirm", "P2RemoveFromHistory", "History",
             "P2SearchPlaylistsPlaceholder", "Playlist", "PlaylistSaveTitle",
@@ -495,6 +511,132 @@ final class P2ContentTests: XCTestCase {
         XCTAssertEqual(L10n.format("OsdLibraryScanComplete", locale: .en, ["12"]), "Library scan complete: 12 items")
         XCTAssertEqual(L10n.format("OsdLibraryScanComplete", locale: .zhCn, ["12"]), "媒体库扫描完成：12 个项目")
         XCTAssertEqual(L10n.format("IOSDeletePlaylistMessage", locale: .en, ["Mix"]), "Delete Mix? This cannot be undone.")
-        XCTAssertTrue(L10n.catalog.count >= 350)
+        XCTAssertTrue(L10n.catalog.count >= 395)
+        XCTAssertFalse(L10n.hasKey("IOSDelete"))
+        XCTAssertFalse(L10n.hasKey("IOSAddCurrentToPlaylist"))
+        XCTAssertTrue(L10n.hasKey("Delete"))
+        XCTAssertTrue(L10n.hasKey("AddCurrent"))
+        XCTAssertTrue(L10n.hasKey("Remove"))
     }
+
+    func testFilteredFavoritesDoNotHideLibraryMembershipOrHeartState() {
+        let entries = [
+            FavoriteEntry(uri: "/sandbox/a.mp4", title: "Alpha", mediaKind: "video", addedAt: 2),
+            FavoriteEntry(uri: "/sandbox/b.mp3", title: "Beta", mediaKind: "audio", addedAt: 1),
+        ]
+        var membership = FavoriteMembership()
+        membership.replace(entries: entries)
+        let filtered = FavoritesFilter.filtered(entries, query: "alpha")
+        XCTAssertEqual(filtered.map(\.uri), ["/sandbox/a.mp4"])
+        // Filtering the Favorites screen must not drop the unfiltered membership.
+        XCTAssertTrue(membership.contains("/sandbox/a.mp4"))
+        XCTAssertTrue(membership.contains("/sandbox/b.mp3"))
+        let libraryItem = LibraryMediaItem(
+            id: 1,
+            uri: "/sandbox/b.mp3",
+            title: "Beta",
+            mediaKind: "audio",
+            favorite: true
+        )
+        XCTAssertTrue(libraryItem.favorite)
+        XCTAssertTrue(membership.contains(libraryItem.uri))
+        membership.set("/sandbox/b.mp3", favorite: false)
+        XCTAssertFalse(membership.contains("/sandbox/b.mp3"))
+        XCTAssertTrue(membership.contains("/sandbox/a.mp4"))
+
+        let search = GlobalSearchHit(
+            kind: "favorite",
+            title: "Beta",
+            uri: "/sandbox/b.mp3",
+            subtitle: "Audio",
+            mediaKind: "audio"
+        )
+        XCTAssertEqual(search.localizedSubtitle(locale: .en), "Audio")
+        XCTAssertEqual(search.localizedSubtitle(locale: .zhCn), "音频")
+        let playlistOne = GlobalSearchHit(
+            kind: "saved_playlist",
+            title: "Mix",
+            uri: "",
+            subtitle: "1 items",
+            playlistId: 4,
+            playlistItemCount: 1
+        )
+        XCTAssertEqual(playlistOne.localizedSubtitle(locale: .en), "1 item")
+        XCTAssertEqual(playlistOne.localizedSubtitle(locale: .zhCn), "1 个项目")
+        let historyHit = GlobalSearchHit(
+            kind: "history",
+            title: "A",
+            uri: "/sandbox/a.mp4",
+            subtitle: "0:30 / 1:40",
+            mediaKind: "video"
+        )
+        XCTAssertEqual(historyHit.localizedSubtitle(locale: .zhCn), "0:30 / 1:40")
+    }
+
+    func testLibrarySortLabelsIncludeDirectionAndDiffer() {
+        XCTAssertEqual(LibrarySortOption.titleAsc.localizedLabel(locale: .en), "Name · Ascending")
+        XCTAssertEqual(LibrarySortOption.titleDesc.localizedLabel(locale: .en), "Name · Descending")
+        XCTAssertEqual(LibrarySortOption.durationDesc.localizedLabel(locale: .en), "Duration · Descending")
+        XCTAssertEqual(LibrarySortOption.durationAsc.localizedLabel(locale: .zhCn), "时长 · 升序")
+        XCTAssertEqual(LibrarySortOption.recentlyAdded.localizedLabel(locale: .en), "Recent")
+        let labels = Set(LibrarySortOption.allCases.map { $0.localizedLabel(locale: .en) })
+        XCTAssertEqual(labels.count, LibrarySortOption.allCases.count)
+    }
+
+    func testMetadataProbeSanitizerRejectsNonFiniteValuesButKeepsValidDimensions() {
+        XCTAssertNil(MetadataProbeSanitizer.sanitizeDuration(.nan))
+        XCTAssertNil(MetadataProbeSanitizer.sanitizeDuration(.infinity))
+        XCTAssertNil(MetadataProbeSanitizer.sanitizeDuration(-1.0))
+        XCTAssertNil(MetadataProbeSanitizer.sanitizeDuration(0.0))
+        XCTAssertEqual(MetadataProbeSanitizer.sanitizeDuration(120.5), 120.5)
+        XCTAssertNil(MetadataProbeSanitizer.sanitizeDimension(.nan))
+        XCTAssertNil(MetadataProbeSanitizer.sanitizeDimension(.infinity))
+        XCTAssertNil(MetadataProbeSanitizer.sanitizeDimension(-10.0))
+        XCTAssertNil(MetadataProbeSanitizer.sanitizeDimension(0.0))
+        XCTAssertEqual(MetadataProbeSanitizer.sanitizeDimension(1920.0), 1920)
+        XCTAssertEqual(MetadataProbeSanitizer.sanitizeDimension(719.6), 720)
+
+        let invalidDurationWithDimensions = MetadataProbeSanitizer.result(
+            durationSecs: .nan,
+            width: 1280.0,
+            height: 720.0
+        )
+        XCTAssertNil(invalidDurationWithDimensions.durationSecs)
+        XCTAssertEqual(invalidDurationWithDimensions.width, 1280)
+        XCTAssertEqual(invalidDurationWithDimensions.height, 720)
+        XCTAssertFalse(invalidDurationWithDimensions.isEmpty)
+
+        let allInvalid = MetadataProbeSanitizer.result(
+            durationSecs: .infinity,
+            width: .nan,
+            height: -5.0
+        )
+        XCTAssertTrue(allInvalid.isEmpty)
+        XCTAssertEqual(
+            MetadataProbeSanitizer.result(durationSecs: 42.0, width: 640.0, height: 360.0),
+            VideoProbeResult(durationSecs: 42.0, width: 640, height: 360)
+        )
+    }
+
+    func testConflictNoticeKeysAreLocalizedInBothLocales() {
+        XCTAssertEqual(
+            L10n.format("OsdPlaylistAlreadyExists", locale: .en, ["Mix"]),
+            "Playlist already exists: Mix"
+        )
+        XCTAssertEqual(
+            L10n.format("OsdPlaylistAlreadyExists", locale: .zhCn, ["Mix"]),
+            "播放列表已存在：Mix"
+        )
+        XCTAssertEqual(
+            L10n.format("OsdPlaylistRenameFailed", locale: .en, ["boom"]),
+            "Failed to rename playlist: boom"
+        )
+        XCTAssertEqual(
+            L10n.format("OsdInvalidPlaylistName", locale: .zhCn, []),
+            "无效的播放列表名称"
+        )
+        XCTAssertEqual(L10n.string("UnsupportedM3u", locale: .en), "Choose an .m3u or .m3u8 playlist")
+        XCTAssertEqual(L10n.string("UnsupportedM3u", locale: .zhCn), "请选择 .m3u 或 .m3u8 播放列表")
+    }
+
 }

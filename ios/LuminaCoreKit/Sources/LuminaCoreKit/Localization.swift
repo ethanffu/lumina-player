@@ -41,6 +41,15 @@ public struct LocalizedEntry: Codable, Equatable, Sendable {
     }
 }
 
+/// Central aliases for additive iOS-only keys that have a pending shared Prism
+/// counterpart, so a key swap is a one-line change. Sort-direction ids already
+/// match the Prism item 76 ids (`LibrarySortAscending`/`LibrarySortDescending`);
+/// the standalone Playlists title swaps from `IOSPlaylistsTitle` to
+/// `PlaylistsTitle` when item 76 lands.
+public enum AppKeyAliases {
+    public static let playlistsTitle = "IOSPlaylistsTitle"
+}
+
 /// Stable localization lookups for the iOS shell.
 ///
 /// Unknown/missing keys degrade to their English key id (never crash), and an
@@ -75,6 +84,7 @@ public enum L10n {
         "ActionVolumeDown": LocalizedEntry(en: "Volume Down", zhCn: "音量减"),
         "ActionVolumeUp": LocalizedEntry(en: "Volume Up", zhCn: "音量加"),
         "Add": LocalizedEntry(en: "Add", zhCn: "添加"),
+        "AddCurrent": LocalizedEntry(en: "Add Current", zhCn: "添加当前项"),
         "All": LocalizedEntry(en: "All", zhCn: "全部"),
         "AllTags": LocalizedEntry(en: "All Tags", zhCn: "全部标签"),
         "AppName": LocalizedEntry(en: "Lumina Player", zhCn: "Lumina Player"),
@@ -94,6 +104,7 @@ public enum L10n {
         "CtxOpenUrl": LocalizedEntry(en: "Open URL…", zhCn: "打开链接…"),
         "CtxSettings": LocalizedEntry(en: "Settings…", zhCn: "设置…"),
         "CtxSubtitles": LocalizedEntry(en: "Subtitles…", zhCn: "字幕…"),
+        "Delete": LocalizedEntry(en: "Delete", zhCn: "删除"),
         "EmptyPlaylist": LocalizedEntry(en: "Empty playlist", zhCn: "空播放列表"),
         "Enqueue": LocalizedEntry(en: "Enqueue", zhCn: "加入队列"),
         "ExemptActionUnavailable": LocalizedEntry(en: "Unavailable on this platform", zhCn: "此平台不可用"),
@@ -136,7 +147,6 @@ public enum L10n {
         "HistoryEmptyHint": LocalizedEntry(en: "Media you play shows up here with its resume position.", zhCn: "播放过的媒体会连同续播位置显示在这里。"),
         "HistoryNoMatches": LocalizedEntry(en: "No matching history", zhCn: "没有匹配的历史记录"),
         "HistoryNoMatchesHint": LocalizedEntry(en: "Clear the search to see all recent items.", zhCn: "清除搜索以查看所有最近记录。"),
-        "IOSAddCurrentToPlaylist": LocalizedEntry(en: "Add Current", zhCn: "添加当前项"),
         "IOSAddFilesToQueue": LocalizedEntry(en: "Add Files to Queue", zhCn: "添加文件到队列"),
         "IOSAddToQueue": LocalizedEntry(en: "Add to Queue", zhCn: "添加到队列"),
         "IOSAddUrlTitle": LocalizedEntry(en: "Add URL", zhCn: "添加链接"),
@@ -153,7 +163,6 @@ public enum L10n {
         "IOSBridgeVersionError": LocalizedEntry(en: "{0}: {1}", zhCn: "{0}：{1}"),
         "IOSChooseSubtitleFolder": LocalizedEntry(en: "Choose Folder for Sidecars…", zhCn: "选择外挂字幕文件夹…"),
         "IOSClearQueue": LocalizedEntry(en: "Clear Queue", zhCn: "清空队列"),
-        "IOSDelete": LocalizedEntry(en: "Delete", zhCn: "删除"),
         "IOSDeletePlaylistMessage": LocalizedEntry(en: "Delete {0}? This cannot be undone.", zhCn: "删除 {0}？此操作无法撤销。"),
         "IOSDeletePlaylistTitle": LocalizedEntry(en: "Delete Playlist", zhCn: "删除播放列表"),
         "IOSDirectUrlSection": LocalizedEntry(en: "Direct URL / HLS", zhCn: "直链 / HLS"),
@@ -183,6 +192,9 @@ public enum L10n {
         "IOSSubtitleNeedsFolderAccess": LocalizedEntry(en: "This sidecar is outside the active security scope. Choose its folder or load the subtitle file…", zhCn: "此外挂字幕不在当前安全作用域内。请选择其文件夹或加载字幕文件…"),
         "IOSSubtitleSearchFolders": LocalizedEntry(en: "Scoped subtitle folders", zhCn: "已授权的字幕文件夹"),
         "IOSUrlRequired": LocalizedEntry(en: "Enter a URL to open.", zhCn: "请输入要打开的链接。"),
+        "ImportComplete": LocalizedEntry(en: "Imported media into the library folder", zhCn: "已将媒体导入媒体库文件夹"),
+        "ImportFailed": LocalizedEntry(en: "Failed to import media into the library folder", zhCn: "导入媒体到媒体库文件夹失败"),
+        "ImportMedia": LocalizedEntry(en: "Import Media…", zhCn: "导入媒体…"),
         "InfoAudioTracks": LocalizedEntry(en: "Audio tracks", zhCn: "音轨"),
         "InfoNo": LocalizedEntry(en: "No", zhCn: "否"),
         "InfoSubtitleTracks": LocalizedEntry(en: "Subtitle tracks", zhCn: "字幕轨"),
@@ -206,6 +218,7 @@ public enum L10n {
         "LoadExternalSubtitle": LocalizedEntry(en: "Load External Subtitle…", zhCn: "加载外部字幕…"),
         "LoadingEllipsis": LocalizedEntry(en: "Loading…", zhCn: "加载中…"),
         "Next": LocalizedEntry(en: "Next", zhCn: "下一首"),
+        "NoCurrentMedia": LocalizedEntry(en: "Open media first", zhCn: "请先打开媒体"),
         "NowPlaying": LocalizedEntry(en: "Now Playing", zhCn: "正在播放"),
         "Off": LocalizedEntry(en: "Off", zhCn: "关闭"),
         "On": LocalizedEntry(en: "On", zhCn: "开启"),
@@ -311,6 +324,7 @@ public enum L10n {
         "PlaylistExport": LocalizedEntry(en: "Export M3U", zhCn: "导出 M3U"),
         "PlaylistExported": LocalizedEntry(en: "Playlist exported", zhCn: "播放列表已导出"),
         "PlaylistImport": LocalizedEntry(en: "Import M3U", zhCn: "导入 M3U"),
+        "PlaylistImportFailed": LocalizedEntry(en: "Failed to import playlist", zhCn: "导入播放列表失败"),
         "PlaylistNameEmpty": LocalizedEntry(en: "Playlist name cannot be empty", zhCn: "播放列表名称不能为空"),
         "PlaylistNamePlaceholder": LocalizedEntry(en: "Playlist name", zhCn: "播放列表名称"),
         "PlaylistOverwriteHint": LocalizedEntry(en: "A playlist with this name already exists. Saving will replace its items.", zhCn: "已存在同名播放列表。保存将替换其中的项目。"),
@@ -340,6 +354,7 @@ public enum L10n {
         "SavedEmptyHint": LocalizedEntry(en: "Save the current queue as a named playlist or create a new one.", zhCn: "将当前队列保存为命名播放列表，或新建一个。"),
         "SavedNewPlaylist": LocalizedEntry(en: "New Playlist", zhCn: "新建播放列表"),
         "SavedSaveQueue": LocalizedEntry(en: "Save Queue", zhCn: "保存队列"),
+        "ScanFailed": LocalizedEntry(en: "Library scan failed", zhCn: "媒体库扫描失败"),
         "Scanning": LocalizedEntry(en: "Scanning…", zhCn: "正在扫描…"),
         "Search": LocalizedEntry(en: "Search", zhCn: "搜索"),
         "SearchFavoritesPlaceholder": LocalizedEntry(en: "Search favorites…", zhCn: "搜索收藏…"),
@@ -433,6 +448,7 @@ public enum L10n {
         "TranscriptEmptyHint": LocalizedEntry(en: "Load an .srt, .vtt or .ass file from the Subtitles menu or drop it onto the player.", zhCn: "从字幕菜单加载 .srt、.vtt 或 .ass 文件，或将文件拖入播放器。"),
         "TranscriptLoadSubtitle": LocalizedEntry(en: "Load Subtitle…", zhCn: "加载字幕…"),
         "Unknown": LocalizedEntry(en: "Unknown", zhCn: "未知"),
+        "UnsupportedM3u": LocalizedEntry(en: "Choose an .m3u or .m3u8 playlist", zhCn: "请选择 .m3u 或 .m3u8 播放列表"),
         "Video": LocalizedEntry(en: "Video", zhCn: "视频"),
         "Volume": LocalizedEntry(en: "Volume", zhCn: "音量"),
         "WelcomeOpenFile": LocalizedEntry(en: "Open File", zhCn: "打开文件"),

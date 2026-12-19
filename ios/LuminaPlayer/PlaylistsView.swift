@@ -40,7 +40,7 @@ struct PlaylistsView: View {
                 playlistContent
             }
         }
-        .navigationTitle(model.t("IOSPlaylistsTitle"))
+        .navigationTitle(model.t(AppKeyAliases.playlistsTitle))
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Menu {
@@ -151,7 +151,7 @@ struct PlaylistsView: View {
             titleVisibility: .visible,
             presenting: playlistPendingDelete
         ) { playlist in
-            Button(model.t("IOSDelete"), role: .destructive) {
+            Button(model.t("Delete"), role: .destructive) {
                 model.deleteSavedPlaylist(playlist)
                 playlistPendingDelete = nil
             }
@@ -363,7 +363,7 @@ struct PlaylistsView: View {
                 Button {
                     model.appendCurrentToPlaylist(playlist)
                 } label: {
-                    Label(model.t("IOSAddCurrentToPlaylist"), systemImage: "plus.circle")
+                    Label(model.t("AddCurrent"), systemImage: "plus.circle")
                 }
                 Divider()
                 Button {
@@ -385,7 +385,7 @@ struct PlaylistsView: View {
                 Button(role: .destructive) {
                     playlistPendingDelete = playlist
                 } label: {
-                    Label(model.t("IOSDelete"), systemImage: "trash")
+                    Label(model.t("Delete"), systemImage: "trash")
                 }
             } label: {
                 Image(systemName: "ellipsis.circle")
@@ -429,7 +429,7 @@ struct PlaylistsView: View {
                             .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.borderless)
-                    .accessibilityLabel(Text(model.t("IOSDelete")))
+                    .accessibilityLabel(Text(model.t("Delete")))
                     .pointerFeedback()
                 }
             }

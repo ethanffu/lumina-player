@@ -115,6 +115,7 @@ final class AppModel {
     var historyQuery = ""
     var favorites: [FavoriteEntry] = []
     var favoriteQuery = ""
+    private var favoriteMembership = FavoriteMembership()
     var savedPlaylists: [SavedPlaylist] = []
     var selectedPlaylistID: Int64?
     var selectedPlaylistItems: [SavedPlaylistItem] = []
@@ -1085,17 +1086,20 @@ final class AppModel {
                 let duration = try? await asset.load(.duration)
                 let videoTracks = try? await asset.loadTracks(withMediaType: .video)
                 let naturalSize = try? await videoTracks?.first?.load(.naturalSize)
-                let durationSecs = duration.map { $0.seconds }
-                let width = naturalSize.map { Int($0.width.rounded()) }
-                let height = naturalSize.map { Int($0.height.rounded()) }
+                let probe = MetadataProbeSanitizer.result(
+                    durationSecs: duration.map { $0.seconds },
+                    width: naturalSize.map { Double($0.width) },
+                    height: naturalSize.map { Double($0.height) }
+                )
+                guard !probe.isEmpty else { return }
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
                     let action = BridgeAction.updateProbedVideoMetadata(
                         uri: uri,
                         expectedModifiedAt: expectedModified,
-                        durationSecs: durationSecs,
-                        videoWidth: width,
-                        videoHeight: height
+                        durationSecs: probe.durationSecs,
+                        videoWidth: probe.width,
+                        videoHeight: probe.height
                     )
                     if let result = self.send(action, silent: true),
                        result.metadataOutcome == "updated" {
@@ -1229,6 +1233,10 @@ final class AppModel {
     }
 
     func appendCurrentToPlaylist(_ playlist: SavedPlaylist) {
+        guard snapshot?.source != nil else {
+            errorMessage = t("NoCurrentMedia")
+            return
+        }
         let response = send(.appendCurrentToPlaylist(playlistId: playlist.id), silent: true)
         applyPlaylistResponse(response, refreshItemsFor: playlist.id)
     }
@@ -1279,6 +1287,11 @@ final class AppModel {
     func importM3uFile(_ url: URL, enqueue: Bool) {
         guard supportsPlaylists else {
             errorMessage = t("IOSLibraryUnsupported")
+            return
+        }
+        let ext = url.pathExtension.lowercased()
+        guard ext == "m3u" || ext == "m3u8" else {
+            errorMessage = t("UnsupportedM3u")
             return
         }
         let scoped = acquireScopedAccess(url)
@@ -1334,9 +1347,10 @@ final class AppModel {
 
     func refreshFavorites() {
         guard isBridgeReady, supportsFavorites else { return }
-        if let response = send(.listFavorites(query: favoriteQuery), silent: true),
+        if let response = send(.listFavorites(query: ""), silent: true),
            let entries = response.favorites {
             favorites = entries
+            favoriteMembership.replace(entries: entries)
         }
     }
 
@@ -1370,7 +1384,7 @@ final class AppModel {
     }
 
     func isFavorite(uri: String) -> Bool {
-        favorites.contains(where: { $0.uri == uri })
+        favoriteMembership.contains(uri)
             || (snapshot?.source?.storageURI == uri && (snapshot?.isFavorite ?? false))
     }
 
@@ -1662,6 +1676,10 @@ final class AppModel {
 
     func dismissError() {
         errorMessage = nil
+    }
+
+    func dismissNotice() {
+        noticeText = nil
     }
 
     /// Acquire a security-scoped resource once per path and retain it until

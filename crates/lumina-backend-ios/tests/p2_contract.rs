@@ -440,6 +440,18 @@ fn saved_playlists_crud_queue_save_and_m3u_roundtrip() {
     assert!(has_osd_key(&duplicate, "OsdPlaylistAlreadyExists"));
     assert_eq!(duplicate.saved_playlists.unwrap().len(), 1);
 
+    // Duplicate create reports an error-classified localized OSD.
+    let duplicate_create = dispatch(
+        &mut controller,
+        &backend,
+        json!({"action": "create_saved_playlist", "name": "P2 Mix"}),
+    );
+    assert!(duplicate_create.events.iter().any(|event| matches!(
+        event,
+        BridgeEvent::Osd { kind, i18n_key: Some(key), .. }
+            if kind == "error" && key == "OsdPlaylistAlreadyExists"
+    )));
+
     // Create + rename + items + append + remove.
     let created = dispatch(
         &mut controller,
@@ -453,6 +465,38 @@ fn saved_playlists_crud_queue_save_and_m3u_roundtrip() {
         .find(|playlist| playlist.name == "Empty Mix")
         .unwrap()
         .id;
+
+    let conflicting_rename = dispatch(
+        &mut controller,
+        &backend,
+        json!({"action": "rename_saved_playlist", "playlist_id": empty_id, "name": "P2 Mix"}),
+    );
+    assert!(
+        conflicting_rename.events.iter().any(|event| matches!(
+            event,
+            BridgeEvent::Osd { kind, i18n_key: Some(key), .. }
+                if kind == "error" && key == "OsdPlaylistRenameFailed"
+        )),
+        "events: {:?}",
+        conflicting_rename.events
+    );
+    let invalid_rename = dispatch(
+        &mut controller,
+        &backend,
+        json!({"action": "rename_saved_playlist", "playlist_id": empty_id, "name": "__lumina_saved_queue__"}),
+    );
+    assert!(invalid_rename.events.iter().any(|event| matches!(
+        event,
+        BridgeEvent::Osd { kind, i18n_key: Some(key), .. }
+            if kind == "error" && key == "OsdInvalidPlaylistName"
+    )));
+    assert!(
+        conflicting_rename
+            .saved_playlists
+            .unwrap()
+            .iter()
+            .any(|playlist| playlist.id == empty_id && playlist.name == "Empty Mix")
+    );
 
     let renamed = dispatch(
         &mut controller,
@@ -729,7 +773,7 @@ fn favorites_global_search_queue_ops_and_smart_playlists() {
     dispatch(
         &mut controller,
         &backend,
-        json!({"action": "create_saved_playlist", "name": "Search Mix"}),
+        json!({"action": "save_queue_as_playlist", "name": "Search Mix"}),
     );
 
     let search = dispatch(
@@ -755,6 +799,7 @@ fn favorites_global_search_queue_ops_and_smart_playlists() {
     }
     assert_eq!(search.groups[1].hits[0].title, "SearchClip");
     assert!(search.groups[4].hits[0].playlist_id.is_some());
+    assert_eq!(search.groups[4].hits[0].playlist_item_count, Some(2));
 
     let empty_search = dispatch(
         &mut controller,
@@ -773,17 +818,13 @@ fn favorites_global_search_queue_ops_and_smart_playlists() {
         json!({"action": "sort_queue", "sort_by": "title_desc"}),
     );
     assert!(sorted.events.contains(&BridgeEvent::PlaylistChanged));
-    assert!(has_osd_key(&sorted, "OsdQueueSorted"));
-    let last = BridgeActionOutcome {
-        events: vec![BridgeEvent::Osd {
-            kind: "info".to_string(),
-            text: "Queue sorted: Z–A".to_string(),
-            i18n_key: Some("OsdQueueSorted".to_string()),
-            i18n_args: vec!["@OsdQueueSortTitleDesc".to_string()],
-        }],
-        ..Default::default()
-    };
-    assert!(has_osd_key(&last, "OsdQueueSorted"));
+    assert!(sorted.events.iter().any(|event| matches!(
+        event,
+        BridgeEvent::Osd { kind, i18n_key: Some(key), i18n_args, .. }
+            if kind == "info"
+                && key == "OsdQueueSorted"
+                && i18n_args == &vec!["@OsdQueueSortTitleDesc".to_string()]
+    )));
 
     let reversed = dispatch(
         &mut controller,

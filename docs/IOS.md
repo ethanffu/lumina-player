@@ -73,10 +73,12 @@ specifics.
   `crates/lumina-ui/assets/theme_tokens.tsv` (`lumina-ui.theme-tokens.v1`),
   the localized catalog derived from
   `crates/lumina-ui/assets/i18n_catalog.tsv`
-  (`lumina-ui.i18n-catalog.v1`, 388 keys: 294 exact Prism copies plus 94
+  (`lumina-ui.i18n-catalog.v1`, 395 keys: 304 exact Prism copies plus 91
   additive iOS-only keys with English fallback; includes P2 content screens,
-  history/playlist/favorite/search/smart-playlist chrome and the Prism `Osd*`
-  keys for localized bridge events), and the shared `ShortcutMapping` table. `BridgeCapabilities`
+  history/playlist/favorite/search/smart-playlist chrome, the Prism `Osd*`
+  keys for localized bridge events, and the shared Prism #149 content keys
+  such as `Delete`/`Remove`/`AddCurrent`), and the shared
+  `ShortcutMapping` table. `BridgeCapabilities`
   decodes the additive `playbackCapabilities`, `uiCapabilities`,
   `parityCapabilities`, `p2Capabilities` and `exemptions` fields as optional so
   legacy bridge JSON still works; canonical parity/generic views take
@@ -129,7 +131,18 @@ specifics.
   and localized OSD handling via `i18n_key`/`i18n_args`. Remaining
   user-visible errors/notices/statuses are localized through
   `model.t`/`model.tf`; unknown keys degrade to key ids and legacy events
-  without `i18n_key` keep their text.
+  without `i18n_key` keep their text. Root `ContentView` renders
+  `noticeText` in a localized `P2NoticeBanner`; conflict/not-found playlist
+  OSDs (`PlaylistAlreadyExists`, `InvalidPlaylistName`,
+  `PlaylistNameUnavailable`, `PlaylistRenameFailed`, `PlaylistItemNotFound`,
+  `PlaylistNotFound`) are classified as `error` and surface through the
+  error banner too. Library hearts use the per-item Rust `favorite` flag,
+  while `FavoriteMembership` retains unfiltered favorites for toggle labels;
+  the Favorites screen filters locally so search never corrupts membership.
+  Global search row details localize Video/Audio and saved-playlist
+  `ItemCountOne`/`ItemCountMany` from structured DTO fields, sort menus show
+  localized field + direction, and AVFoundation probe values are sanitized to
+  finite positive numbers (skipping the action only when all fields are nil).
 - `Player/AVPlayerHost.swift`: owns `AVPlayer`/`AVPlayerItem`, executes queued
   `IosOp`s (`load` local path/direct URL, `play`/`pause`/`stop`/`release`,
   absolute zero-tolerance `seek`, volume 0–100% -> 0.0–1.0, mute, speed/rate,
@@ -523,21 +536,32 @@ theme/locale rendering and persistence, signing/TestFlight/App Store remain
 - **Locale**: in-app `AppLocale::{en,zh_cn}` independent of the system
   language; `L10n` lookup table is generated from
   `crates/lumina-ui/assets/i18n_catalog.tsv` (`lumina-ui.i18n-catalog.v1`;
-  388 keys in the iOS catalog = 294 exact Prism copies including P2 content
-  screens/history/playlist/favorite/search/smart-playlist chrome and mapped
-  `Osd*` keys, plus 94 additive iOS-only keys for settings/bridge/library/URL
-  chrome, subtitle folder access, ±10 s seek labels, generic Delete/Remove/
-  Playlists-title labels and library folder/dialog copy), and
+  395 keys in the iOS catalog = 304 exact Prism copies including P2 content
+  screens/history/playlist/favorite/search/smart-playlist chrome, mapped
+  `Osd*` keys and the reconciled Prism #149 shared content keys
+  (`Delete`/`Remove`/`AddCurrent`/`ImportMedia`/`ImportComplete`/
+  `ImportFailed`/`ScanFailed`/`NoCurrentMedia`/`UnsupportedM3u`/
+  `PlaylistImportFailed`), plus 91 additive iOS-only keys for
+  settings/bridge/library/URL chrome, subtitle folder access, ±10 s seek
+  labels, Playlists-title/sort-direction labels and library folder/dialog
+  copy), and
   `Localizable.xcstrings` is generated from the same entries. All
   user-visible copy in `LibraryView`/`URLInputSheet`, the W-A2 content
   screens, `AppModel` errors, notices and bridge status, Player/Settings/
   Subtitle views and exempt explanations routes through `model.t`/`model.tf`;
   a Rust static coverage test fails on hardcoded user-visible literals, unknown
-  keys, catalog vs `Localizable.xcstrings` key/value drift, or Prism-copied
-  `L10n` value drift from `i18n_catalog.tsv`. Prism key requests deferred:
-  generic `Delete`/`Remove`/`Ascending`/`Descending` and a standalone
-  Playlists title key have no Prism catalogue entry yet and use additive
-  iOS-only keys (reported to Helm/Prism, not divergent Prism ids). Unknown keys degrade to the key id and
+  keys, catalog vs `Localizable.xcstrings` key/value drift, Prism-copied
+  `L10n` value drift from `i18n_catalog.tsv`, or Prism parity-feature/OSD/
+  #149 content keys absent from the iOS catalog. Prism #149 reconciliation:
+  canonical `Delete`, `Remove`, and `AddCurrent` now replace the former
+  additive `IOSDelete`/`Remove`/`IOSAddCurrentToPlaylist` ids, and all ten
+  #149 content keys are present (unused import-media copy keys are reserved in
+  the catalog). Remaining additive iOS-only requests deferred to Helm/Prism:
+  sort direction labels `Ascending`/`Descending`
+  (`LibrarySortAscending`/`LibrarySortDescending`) and a standalone
+  Playlists title key (`IOSPlaylistsTitle`, aliased through
+  `AppKeyAliases.playlistsTitle` so the shared `PlaylistsTitle` from Prism
+  item 76 can be swapped in one step). Unknown keys degrade to the key id and
   missing Chinese copy degrades to English; never crashes.
 - **Persistence**: theme/locale changes call bridge `set_appearance`
   (`[appearance]` in config.toml) and mirror into UserDefaults; subtitle style
@@ -629,15 +653,19 @@ theme/locale rendering and persistence, signing/TestFlight/App Store remain
   `capability_honesty` rejects any advertised content capability without a
   Swift codec + AppModel + screen handler.
 - **Localization**: all new/touched copy uses Prism key ids where available and
-  additive iOS-only keys otherwise (388 keys total = 294 Prism exact copies +
-  94 additive). Deferred Prism requests: generic `Delete`/`Remove`/
-  `Ascending`/`Descending` and a standalone Playlists title key have no Prism
-  catalog id yet; iOS uses additive keys (`IOSDelete`, `Remove`,
-  `LibrarySortAscending`, `LibrarySortDescending`, `IOSPlaylistsTitle`) and
-  will keep them unless Prism adds canonical ids (reported to Helm/Prism).
-  `Osd*` bridge events carry `i18n_key`/`i18n_args`; the Rust drift test now
-  also asserts Prism-copied `L10n` and `Localizable.xcstrings` values match
-  `i18n_catalog.tsv` exactly.
+  additive iOS-only keys otherwise (395 keys total = 304 Prism exact copies +
+  91 additive). Reconciliations with Prism #149: canonical `Delete`, `Remove`
+  and `AddCurrent` replace former additive `IOSDelete`/`Remove`/
+  `IOSAddCurrentToPlaylist` ids, the ten shared #149 content keys are present
+  in the iOS catalog, and the Rust drift guard reports Prism parity/OSD/shared
+  content keys absent from iOS. Remaining additive iOS-only requests deferred
+  to Helm/Prism: sort direction labels (`LibrarySortAscending`/
+  `LibrarySortDescending`) and a standalone Playlists title key
+  (`IOSPlaylistsTitle` via `AppKeyAliases.playlistsTitle`; Prism item 76 is
+  adding shared `LibrarySortAscending`/`LibrarySortDescending`/`PlaylistsTitle`
+  for a one-step swap). `Osd*` bridge events carry `i18n_key`/`i18n_args`;
+  root `ContentView` renders localized notices and conflict/not-found OSDs are
+  error-classified.
 
 ## Implemented vs UNVERIFIED checklist (simulator/device)
 

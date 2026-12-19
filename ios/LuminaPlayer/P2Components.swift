@@ -57,6 +57,31 @@ struct P2ErrorBanner: View {
     }
 }
 
+/// Shared inline notice banner used by the root shell for localized P2
+/// status/confirmation feedback (scan complete, save/rename, queue ops, M3U).
+struct P2NoticeBanner: View {
+    let message: String
+    let onDismiss: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "info.circle.fill")
+                .foregroundStyle(.blue)
+            Text(message)
+                .font(.footnote)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.caption)
+            }
+            .buttonStyle(.borderless)
+            .pointerFeedback()
+        }
+        .padding(10)
+        .background(Color.blue.opacity(0.12))
+    }
+}
+
 /// Placeholder artwork tile used by library grid/list rows. iOS does not
 /// implement seek-thumbnail/artwork extraction, so tiles stay placeholder-only
 /// (capability honesty: no `seek_thumbnails` claim).

@@ -24,6 +24,13 @@ struct ContentView: View {
         .tint(model.accentColor)
         .preferredColorScheme(model.preferredColorScheme)
         .environment(\.locale, Locale(identifier: model.appLocale.localeIdentifier))
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if let notice = model.noticeText, !notice.isEmpty {
+                P2NoticeBanner(message: notice) {
+                    model.dismissNotice()
+                }
+            }
+        }
         .shortcutKeyBridge(model: model)
     }
 
@@ -32,7 +39,7 @@ struct ContentView: View {
         case .library: return model.t("Library")
         case .queue: return model.t("Queue")
         case .history: return model.t("History")
-        case .playlists: return model.t("IOSPlaylistsTitle")
+        case .playlists: return model.t(AppKeyAliases.playlistsTitle)
         case .favorites: return model.t("Favorites")
         case .search: return model.t("Search")
         case .player: return model.t("NowPlaying")
