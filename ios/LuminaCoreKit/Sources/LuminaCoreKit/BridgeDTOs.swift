@@ -392,8 +392,9 @@ public struct ExemptionStatus: Codable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         reason = try container.decodeIfPresent(String.self, forKey: .reason) ?? ""
-        reasonKey = try container.decodeIfPresent(String.self, forKey: .reasonKey)
-            ?? try container.decodeIfPresent(String.self, forKey: .reasonKeyCamel) ?? ""
+        let snakeKey = try container.decodeIfPresent(String.self, forKey: .reasonKey)
+        let camelKey = try container.decodeIfPresent(String.self, forKey: .reasonKeyCamel)
+        reasonKey = snakeKey ?? camelKey ?? ""
         // Any attempted supported: true claim is ignored.
         supported = false
     }
