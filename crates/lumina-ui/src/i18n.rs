@@ -1436,6 +1436,18 @@ catalog! {
     SaveEqPresetPlaceholder => "My EQ preset", "我的均衡器预设";
     SaveEqPresetNameEmpty => "Preset name cannot be empty", "预设名称不能为空";
 
+    // W-A2 shared content/library/playlist keys (Lantern request)
+    Remove => "Remove", "移除";
+    Delete => "Delete", "删除";
+    AddCurrent => "Add Current", "添加当前项";
+    ImportMedia => "Import Media…", "导入媒体…";
+    ImportComplete => "Imported media into the library folder", "已将媒体导入媒体库文件夹";
+    ImportFailed => "Failed to import media into the library folder", "导入媒体到媒体库文件夹失败";
+    ScanFailed => "Library scan failed", "媒体库扫描失败";
+    NoCurrentMedia => "Open media first", "请先打开媒体";
+    UnsupportedM3u => "Choose an .m3u or .m3u8 playlist", "请选择 .m3u 或 .m3u8 播放列表";
+    PlaylistImportFailed => "Failed to import playlist", "导入播放列表失败";
+
     // --- Mobile parity P2: core experience ---
     @P2 P2SubtitleDiscovery => "Subtitle discovery", "字幕发现";
     @P2 P2SubtitleDiscoveryHint => "Find sidecar and online subtitles for the current media", "为当前媒体查找同目录及在线字幕";
@@ -3586,6 +3598,63 @@ mod tests {
             translate(Locale::En, Key::CapabilityExternalFfmpegUnavailable),
             "External ffmpeg is unavailable on this platform"
         );
+    }
+
+    #[test]
+    fn wa2_shared_catalog_keys_are_pinned_for_lantern_contract() {
+        let expected = [
+            (Key::Remove, "Remove", "Remove", "移除"),
+            (Key::Delete, "Delete", "Delete", "删除"),
+            (Key::AddCurrent, "AddCurrent", "Add Current", "添加当前项"),
+            (
+                Key::ImportMedia,
+                "ImportMedia",
+                "Import Media…",
+                "导入媒体…",
+            ),
+            (
+                Key::ImportComplete,
+                "ImportComplete",
+                "Imported media into the library folder",
+                "已将媒体导入媒体库文件夹",
+            ),
+            (
+                Key::ImportFailed,
+                "ImportFailed",
+                "Failed to import media into the library folder",
+                "导入媒体到媒体库文件夹失败",
+            ),
+            (
+                Key::ScanFailed,
+                "ScanFailed",
+                "Library scan failed",
+                "媒体库扫描失败",
+            ),
+            (
+                Key::NoCurrentMedia,
+                "NoCurrentMedia",
+                "Open media first",
+                "请先打开媒体",
+            ),
+            (
+                Key::UnsupportedM3u,
+                "UnsupportedM3u",
+                "Choose an .m3u or .m3u8 playlist",
+                "请选择 .m3u 或 .m3u8 播放列表",
+            ),
+            (
+                Key::PlaylistImportFailed,
+                "PlaylistImportFailed",
+                "Failed to import playlist",
+                "导入播放列表失败",
+            ),
+        ];
+        for (key, id, en, zh) in expected {
+            assert_eq!(key.stable_id(), id);
+            assert_eq!(key.category(), KeyCategory::Common);
+            assert_eq!(translate(Locale::En, key), en);
+            assert_eq!(translate(Locale::ZhCn, key), zh);
+        }
     }
 
     #[test]
