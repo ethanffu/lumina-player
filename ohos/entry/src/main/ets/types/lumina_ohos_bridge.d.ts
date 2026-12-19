@@ -65,7 +65,30 @@ declare module 'liblumina_ohos_bridge.so' {
      * end_secs} | null), subtitle_candidates ([{uri, display_name, language,
      * format, size_bytes, match_score}]), shortcuts ([{id, chord, action,
      * label_key}]), parityCapabilities, p2Capabilities, platformCapabilities
-     * and exemptions (same additive shapes as capabilities()).
+     * and exemptions (same additive shapes as capabilities()). Additive W-A2
+     * content fields are flattened at the top level in snake_case:
+     * is_favorite, library_filter {kind, query, sort, watched, tag, limit},
+     * library_folders [{id, path, added_at, last_scanned_at, item_count}],
+     * library_items [{id, folder_id, uri, title, artist, album, media_kind,
+     *   duration_secs, video_width, video_height, file_size, modified_at,
+     *   scanned_at, tags, favorite, resume {position_secs, duration_secs,
+     *   progress_percent, resumable, updated_at, watched}, thumbnail {width,
+     *   height, bucket_width_secs, available}, probe {duration_secs,
+     *   video_width, video_height, metadata_empty}}],
+     * library_item_match_count, library_scan {status, total_files,
+     *   scanned_files, imported_entries, skipped_files, failed_files,
+     *   progress_percent, message, folder_id}, history_limit, history and
+     * continue_watching [{uri, title, duration_secs, position_secs,
+     *   progress_percent, resumable, watched, audio_track, subtitle_track,
+     *   secondary_subtitle_track, play_count, updated_at, media_kind}],
+     * saved_playlists [{id, name, item_count, updated_at, items [{uri, title,
+     *   duration_secs, start_secs, end_secs}]}], favorites_query, favorites
+     * [{uri, title, media_kind, added_at}], media_tags [{uri, tags}], all_tags,
+     * global_search_query, global_search [{kind, category_key, title, uri,
+     * subtitle, playlist_id, media_kind, duration_secs, source}],
+     * smart_playlists [{kind, name_key, item_count}] and
+     * custom_smart_playlists [{...rule fields, item_count}]. Missing legacy
+     * fields decode to safe defaults (empty lists, idle scan, default limits).
      */
     snapshot(): string;
     /**
@@ -102,6 +125,43 @@ declare module 'liblumina_ohos_bridge.so' {
      * - shortcut {id}: dispatch one discoverable controller shortcut
      *   (window/navigation shortcut ids are handled by ArkTS).
      *
+     * Additive W-A2 media library actions:
+     * - list_library_folders / add_library_folder {path} /
+     *   remove_library_folder {id}
+     * - scan_library_folder {folder_id?|path?} (exactly one): shared
+     *   lumina-core recursive scan (max depth 16, hidden/non-media skipped) and
+     *   LibraryDb sync; apply_library_scan {folder_id, items} applies host items.
+     * - set_library_filter {filter: {kind?, query?, sort?, watched?, tag?,
+     *   limit?}}; play_library / enqueue_library (current filter);
+     *   play_library_item {uri} / enqueue_library_item {uri};
+     *   add_media_tag {uri, tag} / remove_media_tag {uri, tag}.
+     * History/playlists/favorites/search actions:
+     * - list_history / query_history {limit?} / delete_history {uri} /
+     *   clear_history / play_history {uri} / enqueue_history {uri}
+     * - list_saved_playlists / create_saved_playlist {name} /
+     *   rename_saved_playlist {id, name} / delete_saved_playlist {id} /
+     *   add_current_to_saved_playlist {playlist_id} /
+     *   save_queue_as_playlist {name, overwrite?} /
+     *   remove_saved_playlist_item {playlist_id, position} /
+     *   play_saved_playlist {playlist_id, position?} /
+     *   enqueue_saved_playlist {playlist_id} /
+     *   import_m3u {path, enqueue?} / export_m3u {path}
+     * - toggle_favorite {uri, title?, media_kind?} / toggle_current_favorite /
+     *   remove_favorite {uri} / query_favorites {query} /
+     *   play_favorites {query?} / enqueue_favorites {query?}
+     * - global_search {query}
+     * - play_smart_playlist {kind} / enqueue_smart_playlist {kind} /
+     *   create_custom_smart_playlist {draft} /
+     *   update_custom_smart_playlist {id, draft} /
+     *   delete_custom_smart_playlist {id} / play_custom_smart_playlist {id} /
+     *   enqueue_custom_smart_playlist {id}
+     * Queue operations:
+     * - sort_queue {sort_by: "title_asc"|"title_desc"|"duration_asc"|"duration_desc"} /
+     *   reverse_queue / deduplicate_queue / move_playlist_item {from, to}
+     * Sandbox paths must be absolute local paths or file:// URIs without `..`
+     * traversal. Actions are capability-gated on the canonical parity flags
+     * (library_scan, library_resume, history, playlists, favorites, search).
+     *
      * Invalid JSON/actions fail with invalid_json:/invalid_action: prefixes.
      */
     dispatch(actionJson: string): string;
@@ -114,6 +174,10 @@ declare module 'liblumina_ohos_bridge.so' {
      * - subtitles_discovered {candidates}
      * - subtitle_cue_changed {text: string|null, start_secs: number|null,
      *   end_secs: number|null}
+     * `osd` events may additively carry `message_key` (Prism catalog/local i18n
+     * key id) and `message_args` (ordered template arguments) so the shell can
+     * localize content/queue feedback; older/other OSD events omit both fields
+     * and keep the legacy `kind`/`text` shape.
      */
     pollEvents(): string;
     /**

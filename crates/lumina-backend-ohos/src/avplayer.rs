@@ -271,16 +271,25 @@ impl AvPlayerCapabilities {
     /// Subtitle discovery/styling flags are derived from the shared
     /// `PlaybackCapabilities` projection via `lumina-core`; the platform-level
     /// theme/locale and keyboard/pointer shortcut groups are declared by this
-    /// shell because they have no `BackendFeature` mapping. Unimplemented
-    /// groups (library, history/playlists/favorites/search, background audio,
-    /// mini player, media session, P3 features and exemptions) stay absent so
-    /// consumers degrade/hide them instead of assuming support.
+    /// shell because they have no `BackendFeature` mapping. The W-A2 P2 media
+    /// library (scan/resume) and history/playlists/favorites/search groups are
+    /// declared only because the bridge actions, shared `LibraryDb`
+    /// persistence and host contract tests implement them. Unimplemented
+    /// groups (background audio, mini player, media session, P3 features and
+    /// exemptions) stay absent so consumers degrade/hide them instead of
+    /// assuming support.
     pub fn parity_capabilities(&self) -> ParityCapabilities {
         let mut features = self
             .shared_playback_capabilities()
             .parity_capabilities()
             .features;
         features.extend([
+            ParityFeature::LibraryScan,
+            ParityFeature::LibraryResume,
+            ParityFeature::History,
+            ParityFeature::Playlists,
+            ParityFeature::Favorites,
+            ParityFeature::Search,
             ParityFeature::Themes,
             ParityFeature::Locale,
             ParityFeature::Shortcuts,
