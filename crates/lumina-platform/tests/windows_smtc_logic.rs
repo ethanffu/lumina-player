@@ -273,6 +273,115 @@ fn state_helpers_normalize_metadata_timeline_and_rate() {
 }
 
 #[test]
+fn artwork_sanitization_normalizes_and_rejects_invalid_values() {
+    // Absent, empty, whitespace-only and control-character values are rejected.
+    assert_eq!(smtc_logic::sanitize_artwork_url(None), None);
+    assert_eq!(smtc_logic::sanitize_artwork_url(Some("")), None);
+    assert_eq!(smtc_logic::sanitize_artwork_url(Some("   \t\n")), None);
+    assert_eq!(
+        smtc_logic::sanitize_artwork_url(Some("file:///C:/a\n.png")),
+        None
+    );
+    assert_eq!(
+        smtc_logic::sanitize_artwork_url(Some("file:///C:/a b.png")),
+        None
+    );
+    assert_eq!(
+        smtc_logic::sanitize_artwork_url(Some("javascript:alert(1)")),
+        None
+    );
+    assert_eq!(
+        smtc_logic::sanitize_artwork_url(Some("relative\\cover.jpg")),
+        None
+    );
+    let overlong = format!(
+        "file:///C:/{}.png",
+        "a".repeat(smtc_logic::MAX_ARTWORK_URL_LEN)
+    );
+    assert_eq!(smtc_logic::sanitize_artwork_url(Some(&overlong)), None);
+
+    // Accepted URIs are trimmed and preserved.
+    assert_eq!(
+        smtc_logic::sanitize_artwork_url(Some("  file:///C:/Music/cover%20art.jpg  ")).as_deref(),
+        Some("file:///C:/Music/cover%20art.jpg")
+    );
+    assert_eq!(
+        smtc_logic::sanitize_artwork_url(Some("https://example.com/cover.png")).as_deref(),
+        Some("https://example.com/cover.png")
+    );
+    assert_eq!(
+        smtc_logic::sanitize_artwork_url(Some("HTTP://example.com/cover.png")).as_deref(),
+        Some("HTTP://example.com/cover.png")
+    );
+
+    // Local Windows drive, UNC and POSIX paths normalize to file:// URIs and
+    // are idempotent once normalized.
+    let drive =
+        smtc_logic::sanitize_artwork_url(Some("C:\\Music\\专辑 #1.png")).expect("drive path");
+    assert_eq!(drive, "file:///C:/Music/%E4%B8%93%E8%BE%91%20%231.png");
+    assert_eq!(
+        smtc_logic::sanitize_artwork_url(Some(&drive)).as_deref(),
+        Some(drive.as_str())
+    );
+    assert_eq!(
+        smtc_logic::sanitize_artwork_url(Some("D:/covers/front.jpg")).as_deref(),
+        Some("file:///D:/covers/front.jpg")
+    );
+    assert_eq!(
+        smtc_logic::sanitize_artwork_url(Some("\\\\server\\share\\cover art.jpg")).as_deref(),
+        Some("file://server/share/cover%20art.jpg")
+    );
+    assert_eq!(
+        smtc_logic::sanitize_artwork_url(Some("//server/share/front.jpg")).as_deref(),
+        Some("file://server/share/front.jpg")
+    );
+    assert_eq!(smtc_logic::sanitize_artwork_url(Some("\\\\")), None);
+    assert_eq!(
+        smtc_logic::sanitize_artwork_url(Some("/home/user/cover art.png")).as_deref(),
+        Some("file:///home/user/cover%20art.png")
+    );
+}
+
+#[test]
+fn artwork_change_detection_matches_sanitized_values() {
+    assert!(smtc_logic::same_artwork(None, None));
+    assert!(smtc_logic::same_artwork(None, Some("")));
+    assert!(smtc_logic::same_artwork(None, Some("   \t\n")));
+    // Invalid/relative values normalize to None and equal no artwork.
+    assert!(smtc_logic::same_artwork(Some(" "), Some("relative.jpg")));
+    assert!(smtc_logic::same_artwork(Some("javascript:alert(1)"), None));
+
+    // Setting, changing, or clearing valid artwork is a metadata refresh.
+    assert!(!smtc_logic::same_artwork(
+        None,
+        Some("file:///C:/Music/cover.jpg")
+    ));
+    assert!(!smtc_logic::same_artwork(
+        Some("file:///C:/Music/a.jpg"),
+        Some("file:///C:/Music/b.jpg")
+    ));
+    assert!(!smtc_logic::same_artwork(
+        Some("C:\\Music\\cover.jpg"),
+        None
+    ));
+
+    // Representation-only changes normalize to the same artwork URI.
+    assert!(smtc_logic::same_artwork(
+        Some("file:///C:/Music/cover.jpg"),
+        Some("  file:///C:/Music/cover.jpg  ")
+    ));
+    assert!(smtc_logic::same_artwork(
+        Some("C:\\Music\\cover.jpg"),
+        Some("file:///C:/Music/cover.jpg")
+    ));
+    let normalized = smtc_logic::sanitize_artwork_url(Some("C:\\Music\\cover.jpg"));
+    assert!(smtc_logic::same_artwork(
+        normalized.as_deref(),
+        Some("file:///C:/Music/cover.jpg")
+    ));
+}
+
+#[test]
 fn significant_change_detection_skips_redundant_updates() {
     let base = state();
     assert!(base.same_significant(&base.clone()));

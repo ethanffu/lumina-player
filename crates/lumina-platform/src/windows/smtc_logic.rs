@@ -3,9 +3,9 @@
 //! This module has no `windows` / WinRT imports so it can be compiled and
 //! tested on Linux from `crates/lumina-platform/tests/windows_smtc_logic.rs`
 //! with `#[path = "../src/windows/smtc_logic.rs"] mod smtc_logic;`. It maps
-//! shared playback statuses and buttons, normalizes metadata/timeline values,
-//! and classifies WinRT/COM errors; [`super::smtc`] performs the actual WinRT
-//! calls.
+//! shared playback statuses and buttons, normalizes metadata/timeline/artwork
+//! values, and classifies WinRT/COM errors; [`super::smtc`] performs the
+//! actual WinRT calls.
 //!
 //! Note for the `#[path]` test harness: the module refers to
 //! `crate::PlatformCommand`; within the library crate that is the crate-root
@@ -29,6 +29,11 @@ pub const DURATION_EPSILON_SECS: f64 = 0.001;
 
 /// Tolerance for treating two playback rates as equal.
 pub const RATE_EPSILON: f64 = 0.001;
+
+/// Maximum accepted artwork path/URL length. SMTC thumbnails only need a
+/// short local or remote URI; overlong values are rejected before they reach
+/// `Windows.Foundation.Uri`.
+pub const MAX_ARTWORK_URL_LEN: usize = 4096;
 
 /// Minimum accepted playback rate (aligned with `lumina_core::backend::MIN_SPEED`).
 pub const MIN_PLAYBACK_RATE: f64 = 0.25;
@@ -161,6 +166,103 @@ pub fn sanitize_metadata(title: &str, artist: Option<&str>, album: Option<&str>)
         artist: artist.and_then(sanitize_text),
         album: album.and_then(sanitize_text),
     }
+}
+
+/// Percent-encode a filesystem path for use in a `file://` URI while keeping
+/// `/` separators and ASCII unreserved characters readable.
+fn encode_path_into(out: &mut String, path: &str) {
+    for &byte in path.as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/') {
+            out.push(byte as char);
+        } else {
+            use std::fmt::Write as _;
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+}
+
+fn is_drive_path(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
+}
+
+/// Sanitize an optional artwork path or URL for the SMTC display updater
+/// thumbnail.
+///
+/// Trims surrounding whitespace, rejects empty/control-character values and
+/// normalizes local absolute paths into percent-encoded `file://` URIs:
+///
+/// * `file://`, `http://` and `https://` URIs are trimmed and returned
+///   unchanged (internal whitespace/control characters are rejected);
+/// * Windows drive paths (`C:\...`, `C:/...`) become
+///   `file:///C:/...` with `/` separators and percent-encoding;
+/// * UNC paths (`\\server\share\...` or `//server/share/...`) become
+///   `file://server/share/...` with percent-encoding;
+/// * POSIX absolute paths (`/...`) become `file:///...` (useful for tests);
+/// * relative paths and unsupported schemes return `None` instead of passing
+///   an invalid URI to `Windows.Foundation.Uri`.
+///
+/// The function is idempotent for accepted URIs/outputs.
+pub fn sanitize_artwork_url(raw: Option<&str>) -> Option<String> {
+    sanitize_artwork_text(raw?)
+}
+
+/// Artwork equality for cached/next SMTC updates: values are normalized with
+/// [`sanitize_artwork_url`] before comparing so whitespace/invalid-only
+/// representation changes do not trigger a redundant metadata refresh.
+pub fn same_artwork(previous: Option<&str>, next: Option<&str>) -> bool {
+    sanitize_artwork_url(previous) == sanitize_artwork_url(next)
+}
+
+fn sanitize_artwork_text(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_ARTWORK_URL_LEN {
+        return None;
+    }
+    if trimmed.chars().any(char::is_control) {
+        return None;
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    let is_uri_scheme = |prefix: &str| lower.starts_with(prefix);
+    if is_uri_scheme("file://") || is_uri_scheme("http://") || is_uri_scheme("https://") {
+        if trimmed.chars().any(char::is_whitespace) {
+            return None;
+        }
+        return Some(trimmed.to_string());
+    }
+    if trimmed.contains("://") {
+        // Unsupported URI scheme (for example javascript: or custom handlers).
+        return None;
+    }
+    if is_drive_path(trimmed) {
+        let drive = &trimmed[..1];
+        let rest = trimmed[2..].replace('\\', "/");
+        let mut out = format!("file:///{drive}:");
+        encode_path_into(&mut out, &rest);
+        return (out.len() <= MAX_ARTWORK_URL_LEN).then_some(out);
+    }
+    if trimmed.starts_with("\\\\") || trimmed.starts_with("//") {
+        let rest = trimmed[2..].replace('\\', "/");
+        let (host, path) = rest.split_once('/').unwrap_or((rest.as_str(), ""));
+        if host.is_empty() {
+            return None;
+        }
+        let mut out = String::from("file://");
+        encode_path_into(&mut out, host);
+        out.push('/');
+        encode_path_into(&mut out, path);
+        return (out.len() <= MAX_ARTWORK_URL_LEN).then_some(out);
+    }
+    if trimmed.starts_with('/') {
+        let mut out = String::from("file://");
+        encode_path_into(&mut out, trimmed);
+        return (out.len() <= MAX_ARTWORK_URL_LEN).then_some(out);
+    }
+    None
 }
 
 /// Text mapped to `VideoDisplayProperties::SetSubtitle`.
