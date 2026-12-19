@@ -21,16 +21,14 @@
 //! `set_active` from a different thread will not clear the execution state
 //! previously set on the original thread.
 //!
-//! # Compass wiring request
+//! # Wiring status
 //!
-//! Adds `Win32_System_Power` to the existing `windows-sys` target dependency
-//! for `SetThreadExecutionState`. In `crates/lumina-platform/src/lib.rs`:
-//! add `#[cfg(target_os = "windows")] windows_inhibitor:
-//! Option<windows::inhibit::Inhibitor>` and a matching `inhibit_active` flag
-//! to `PlatformBridge`, initialize `Some(windows::inhibit::Inhibitor::start())`
-//! in `start_with_channel`, update it from `PlatformBridge::update` using the
-//! same `Playing && source.is_some()` condition as Linux, and call
-//! `shutdown()` from `PlatformBridge::shutdown` on the same UI thread.
+//! `PlatformBridge` in `crates/lumina-platform/src/lib.rs` owns the Windows
+//! `Inhibitor` and `inhibit_active` flag, initializes it in
+//! `start_with_channel`, drives it from `update` using the same
+//! `Playing && source.is_some()` condition as Linux, and calls `shutdown()` on
+//! the UI thread; the shared `windows-sys` dependency includes
+//! `Win32_System_Power`.
 
 use std::sync::{Mutex, MutexGuard};
 

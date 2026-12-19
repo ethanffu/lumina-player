@@ -1,7 +1,7 @@
 # Windows platform
 
 Status: **Phase 4 Windows pilot — platform modules merged and wired into the app; unsigned
-Windows packaging/release skeleton merged in PR #78; Windows P1 and P2 manual verification
+Windows packaging/release skeleton merged in PR #78; Windows P1, P2 and P3 manual verification
 checklists added; Windows runtime/device validation pending (2026-12-18, main `61864be`).** Since the
 foundation landed, `main` has merged the cross-platform compile checks (PR #14), the
 packaging/assets foundation (PR #16), Windows resource embedding, file-URI normalization and Job
@@ -30,6 +30,18 @@ limitations and exact shared-layer requests, and adds Windows-owned P2 pure-logi
 tests under `crates/lumina-platform/tests/windows_*.rs`; it does not change production code,
 packaging assets, workflows or shared crates.
 
+This P3-parity PR implements the Rudder-owned Windows fixes from the P2/P3 audit within
+`crates/lumina-platform/src/windows/**` and `docs/WINDOWS.md`: application-icon loading for
+tray/notifications with embedded-resource → `ExtractIconW` → `IDI_APPLICATION` fallback and
+correct `HICON` lifetime, `TaskbarCreated` handling for the tray and hidden balloon anchor
+(hidden top-level worker windows, so Explorer's broadcast is received), balloon click-to-raise plumbing (`DesktopNotifier::start_with_commands`; shared bridge
+wiring still requested), watcher `FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM` filtering, SMTC
+`SmtcMediaType` plus seek/position, rate, shuffle and auto-repeat handlers, stale module-doc
+cleanup, capability-honesty documentation, the Windows P3 manual verification checklist and
+exact shared-layer requests. It does not modify shared crates, Cargo manifests/lockfile,
+`lumina-app`, assets/packaging or workflow files; real Windows 10/11 device/runtime behavior
+remains **UNVERIFIED**.
+
 ## Merged work map
 
 | PR | Change |
@@ -48,6 +60,7 @@ packaging assets, workflows or shared crates.
 | #60 | `PlatformBridge` and `lumina-app` wiring for IPC, watcher, power, idle inhibit, always-on-top, tray, notifications and SMTC `attach_window`. |
 | #63 | `windows-test` job (`Windows platform tests`, `cargo test -p lumina-platform --tests --locked` on `windows-latest`). |
 | #78 | Unsigned Windows packaging/release skeleton: portable zip + NSIS + WiX MSI, `check-version-parity.sh`, `provision-libmpv.ps1`, `release-windows.yml`; removed the duplicate `RT_MANIFEST` resource and unused draft manifest; hosted `windows-latest` build/packaging validation passed. |
+| P3 parity (this PR) | Rudder-owned Windows fixes: `windows/app_icon.rs` + tray/notify app icon/TaskbarCreated/click-to-raise plumbing, watcher hidden/system attributes, SMTC media type/seek/rate/shuffle/repeat handlers, stale module docs, Windows P3 acceptance checklist and shared-owner requests (`docs/WINDOWS.md`). |
 
 ## Current Windows state (verified from the Linux checkout)
 
@@ -88,7 +101,12 @@ packaging assets, workflows or shared crates.
 - **Cross-platform gating:** `lumina-backend-mpv` gates EGL/GL dependencies and `renderer_egl`
   to Linux desktop; other targets use the cross-platform software renderer (`renderer_sw.rs`,
   `MPV_RENDER_API_TYPE_SW`). On non-Linux targets `lumina-app` selects `gpui_platform` without
-  Wayland/X11 features.
+  Wayland/X11 features. On Windows the software renderer is the only renderer until a
+  Rudder-owned `renderer_windows.rs` lands; GLSL shaders (`glsl-shaders` needs a GPU VO), deband,
+  motion interpolation, HDR/tone-mapping presentation (8-bit `bgra`/`bgr0` output only) and the
+  audio visualizer feed (Unix-FIFO-only `analysis.rs`, no-op on non-Unix) are **not functional**
+  on the Windows software renderer even though `PlaybackCapabilities::desktop_full` still
+  advertises them (shared capability-gating request below).
 - **libmpv linking:** `libmpv2-sys 4.0.1` uses pregenerated bindings and emits
   `cargo:rustc-link-lib=mpv` with no pkg-config/header probe, so Windows linking needs a
   provisioned import library (`mpv.lib` / `libmpv.dll.a`) and a runtime `libmpv-2.dll` next to
@@ -165,6 +183,12 @@ packaging assets, workflows or shared crates.
 - **Still platform-limited / unverified on Windows:**
   - `lumina-backend-mpv` audio analysis (`analysis.rs`) is Unix-FIFO-only; non-Unix targets
     compile a no-op `AnalysisControl` stub, so the audio visualizer feed is inactive on Windows.
+  - The Windows software renderer is SDR 8-bit `bgra`/`bgr0` only: GLSL shader chains, deband,
+    motion interpolation, HDR/tone-mapping presentation and the visualizer are not functional
+    on Windows until `renderer_windows.rs` and the Windows analysis branch land. The backend
+    still reports `PlaybackCapabilities::desktop_full` (all `BackendFeature`s), so UI menus and
+    settings currently appear enabled; treat those features as non-functional on Windows and
+    expect the capability-honesty shared request below to hide/disable them.
   - `detect_subtitle_font` returns the trimmed preferred font unchanged on non-Linux targets (no
     `fc-match`/`fc-list` probes); libmpv/harfbuzz font matching is unverified on Windows.
   - `lumina-app/src/main.rs` `configure_numeric_locale()` is a non-Unix no-op; libmpv's required
@@ -187,10 +211,11 @@ compiled on Linux via `#[path]` in integration tests (and recompiled/run on Wind
 | `inhibit` / `inhibit_logic` (#34) | `Inhibitor::{start, set_active, is_active, shutdown}` using `SetThreadExecutionState` with `ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED` while active and `ES_CONTINUOUS` on release; thread-affine and idempotent. Pure logic tested by `tests/windows_power_inhibit_logic.rs`. |
 | `power` / `power_logic` (#34) | `suspend_blocking` via `SetSuspendState(false, false, false)` and `lock_screen_blocking` via `LockWorkStation`; returns clean non-fatal `PlatformError::Other` on failure with Win32 error classification. Pure logic tested by `tests/windows_power_inhibit_logic.rs`. |
 | `always_on_top` / `always_on_top_logic` (#34) | `set_always_on_top_hwnd(hwnd, enabled)` toggles `WS_EX_TOPMOST` while preserving other extended-style bits (`Get/SetWindowLongPtrW`) and updates z-order with `SetWindowPos` (`SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOOWNERZORDER`); rejects null HWND. Pure logic tested by `tests/windows_power_inhibit_logic.rs`. |
-| `tray` / `tray_logic` (#40) | `TrayService::{start, update, is_watcher_active, shutdown}` on a dedicated message-only window thread using `Shell_NotifyIconW`; menu actions Show/Hide, Play/Pause, Next, Previous and Quit map to `PlatformCommand`; localized tooltip/menu labels and shell-restart re-add. Pure logic tested by `tests/windows_tray_notify_logic.rs`. |
-| `notify` / `notify_logic` (#40) | `DesktopNotifier::{start, notify, shutdown}` presenting track changes as `Shell_NotifyIconW` balloons (`NIF_INFO`) anchored to a hidden message-only window; best-effort (never panics), localized fallback formatting and Win32 buffer truncation. Balloons do not display artwork (`ARTWORK_PATH_SUPPORTED = false`). Pure logic tested by `tests/windows_tray_notify_logic.rs`. |
-| `watcher` / `watcher_logic` (#35) | `LibraryWatcher::{start, start_with_debounce, set_folders, shutdown}` using the `notify` crate recursive Windows watcher with a ~1.5 s debounce; emits `PlatformCommand::LibraryFolderChanged`. Pure logic covers debounce, case-insensitive Windows root containment (including UNC/verbatim paths), hidden paths and event normalization (`tests/windows_watcher_logic.rs`). |
-| `smtc` / `smtc_logic` (#44) | `SmtcService::{start(hwnd, sender), update, shutdown}` obtains controls via `CLSID_SystemMediaTransportControlsInterop::GetForWindow` on a COM STA, updates metadata/playback status/timeline/rate only on significant changes, maps hardware/UI buttons (Play, Pause, Stop, Next, Previous) to `PlatformCommand`, and reports non-fatal classified errors. Pure logic tested by `tests/windows_smtc_logic.rs`. Artwork via `Storage_Streams` is deferred. |
+| `app_icon` (P3) | `AppIcon::load()` prefers the embedded `1 ICON` resource (`LoadIconW(module, 1)`), then `ExtractIconW` from the running executable, then shared `IDI_APPLICATION`; tracks ownership so only extracted handles are destroyed via `DestroyIcon` on drop (shared resource/system icons are never destroyed). `AppIconSource` exposes the chosen source for debug logging. |
+| `tray` / `tray_logic` (#40, P3) | `TrayService::{start, update, is_watcher_active, shutdown}` on a dedicated hidden top-level window thread (created without `WS_VISIBLE`, never shown, and not an `HWND_MESSAGE` message-only window so Explorer broadcasts reach it) using `Shell_NotifyIconW`; menu actions Show/Hide, Play/Pause, Next, Previous and Quit map to `PlatformCommand`; localized tooltip/menu labels. Loads the app icon through `app_icon::AppIcon`, registers `RegisterWindowMessageW("TaskbarCreated")` and re-adds the icon with the latest/last state when the broadcast arrives (Explorer-restart recovery remains device-UNVERIFIED), and falls back to `NIM_ADD` when `NIM_MODIFY` fails. Pure message-dispatch/menu/icon logic tested by `tests/windows_tray_notify_logic.rs`. |
+| `notify` / `notify_logic` (#40, P3) | `DesktopNotifier::{start, start_with_commands, notify, shutdown}` presenting track changes as `Shell_NotifyIconW` balloons (`NIF_INFO`) anchored to a hidden top-level window (never shown, not message-only so broadcasts reach it); best-effort (never panics), localized fallback formatting and Win32 buffer truncation. Uses `app_icon::AppIcon`, registers `TaskbarCreated` to reset the hidden anchor when the broadcast arrives (Explorer-restart recovery remains device-UNVERIFIED), and handles balloon callback clicks (`NIN_BALLOONUSERCLICK` / legacy `WM_LBUTTONUP`) to send `PlatformCommand::Raise` when started with a command sender (`start_with_commands`). `PlatformBridge` still calls `start()` without a sender (shared request below), so click-to-raise is inactive in the app until wired. Balloons do not display artwork (`ARTWORK_PATH_SUPPORTED = false`); WinRT toasts are deferred pending Compass-owned `windows` crate features. Pure message-dispatch/formatting/click logic tested by `tests/windows_tray_notify_logic.rs`. |
+| `watcher` / `watcher_logic` (#35, P3) | `LibraryWatcher::{start, start_with_debounce, set_folders, shutdown}` using the `notify` crate recursive Windows watcher with a ~1.5 s debounce; emits `PlatformCommand::LibraryFolderChanged`. Resolves `MetadataExt::file_attributes` for event paths and their ancestors below the watched root and ignores `FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM` entries (in addition to dot-prefixed components); injectable via `record_event_changes_with_attributes`/`WatchPathInfo`. Pure logic covers debounce, case-insensitive Windows root containment (including UNC/verbatim paths), hidden attributes/paths and event normalization (`tests/windows_watcher_logic.rs`); a Windows-only unit test in `watcher.rs` covers hidden/system ancestor directories and watched-root exclusion. |
+| `smtc` / `smtc_logic` (#44, P3) | `SmtcService::{start(hwnd, sender), update, update_with_media_type, shutdown}` obtains controls via `CLSID_SystemMediaTransportControlsInterop::GetForWindow` on a COM STA, updates metadata/playback status/timeline/rate only on significant changes, maps hardware/UI buttons (Play, Pause, Stop, Next, Previous) to `PlatformCommand`, and reports non-fatal classified errors. Also forwards `PlaybackPositionChangeRequested` → `SetPositionMicros`, `PlaybackRateChangeRequested` → `SetRate` (clamped), `ShuffleEnabledChangeRequested` → `SetShuffle`, and `AutoRepeatModeChangeRequested` → `SetLoopStatus` best-effort; SMTC has no volume-change-request event. `update` defaults to `SmtcMediaType::Music`; `update_with_media_type` accepts `Video` (title + artist/album subtitle, always written/cleared when absent) once the shared contract forwards media kind. Pure logic tested by `tests/windows_smtc_logic.rs`. Artwork via `Storage_Streams` remains deferred. |
 
 ## Rollout status (Phase A/B/C)
 
@@ -373,7 +398,11 @@ this docs PR edits only that file.
   (`vswhere`/`dumpbin`/`lib`) for `provision-libmpv.ps1`. These are not installed by repository
   scripts; the release workflow downloads pinned NSIS and installs pinned WiX/libmpv inputs.
 - Windows target dependencies are already declared in Cargo manifests/lockfile (PR #22, #25,
-  #41, #56); no new dependency is requested here.
+  #41, #56); no new dependency is requested here. The P3 fixes reuse the existing
+  `windows-sys` features (`Win32_UI_Shell::ExtractIconW`, `Win32_UI_WindowsAndMessaging::{LoadIconW,
+  DestroyIcon, RegisterWindowMessageW}`, `Win32_System_LibraryLoader::GetModuleFileNameW`) and the
+  existing `windows` `Media` feature for SMTC change events; WinRT toast features and SMTC
+  `Storage_Streams` artwork remain Compass-owned `Cargo.toml` requests below.
 
 ### Runtime payload
 
@@ -478,6 +507,29 @@ this docs PR edits only that file.
   `windows_watcher_logic.rs`; no production code, shared crates, root manifests/lockfile,
   `assets/windows/**`, `packaging/windows/**` or workflow files changed; `git diff --check` clean;
   relative links in this file resolve; workflow YAML unchanged (re-parsed for validation).
+- [x] Windows P3 parity fixes (this PR, including Tier 2 review follow-up): production changes
+  are limited to `crates/lumina-platform/src/windows/**` (new `app_icon.rs`; updated
+  `tray.rs`/`tray_logic.rs`, `notify.rs`/`notify_logic.rs`, `watcher.rs`/`watcher_logic.rs`,
+  `smtc.rs`/`smtc_logic.rs`, plus stale module-doc cleanup in
+  `always_on_top.rs`/`inhibit.rs`/`power.rs`), the Windows pure-logic test suites
+  (`tests/windows_tray_notify_logic.rs`, `tests/windows_watcher_logic.rs`,
+  `tests/windows_smtc_logic.rs`) and `docs/WINDOWS.md`; no shared crates, Cargo manifests/lockfile,
+  `lumina-app`, assets/packaging or workflows changed. Tray/notify worker windows are hidden
+  top-level windows (null parent, no `WS_VISIBLE`, never shown; not `HWND_MESSAGE`) so Explorer's
+  broadcast `TaskbarCreated` reaches them; pure message-dispatch tests cover `TaskbarCreated` and
+  window message classification, plus localized tooltip/balloon behavior, balloon click lparams,
+  watcher `FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM` filtering with an injectable
+  `WatchPathInfo` resolver, a Windows-only hidden/system ancestor + watched-root-exclusion test in
+  `watcher.rs`, SMTC `SmtcMediaType`/position ticks/rate clamp/shuffle/auto-repeat command mapping
+  and the video subtitle-clearing helper. Verified locally on the x64 Windows development host
+  (not a clean Windows 10/11 device): `cargo test -p lumina-platform --tests --locked` (all
+  platform suites pass, including the new P3 tests), `cargo check --workspace --all-targets
+  --locked`, `cargo clippy -p lumina-platform --all-targets --locked` (no new warnings in changed
+  files; pre-existing `lib.rs` unused-import and named-pipe warnings remain) and `cargo fmt --all
+  -- --check`; hosted CI (`Format, lint and test`; `Windows compile check`; `Windows platform
+  tests`) is the merge gate. Real Windows 10/11 device/Explorer/COM/libmpv runtime behavior
+  (including Explorer-restart broadcast recovery) and all P3 checklist items remain
+  **UNVERIFIED**.
 
 ### Windows runner/device-only (hosted-runner build/packaging ran on PR #78; device/runtime NOT yet run — treat as UNVERIFIED)
 
@@ -871,10 +923,11 @@ executes it on a real Windows 10/11 x64 host/device and records the evidence.
   artifact SHA-256, exact steps and observed result for every run.
 - **Known P2 limitations and deferred items (record honestly, not as regressions):**
   - **SMTC artwork (`Storage_Streams`) is deferred.** Now Playing shows sanitized metadata and a
-    timeline only; no artwork/thumbnail or app media id is pushed, and the display updater media
-    type is `Music` for both audio and video. The shared `PlatformBridge::update` Windows arm
-    currently discards `art_url` (request below). Verify missing artwork as the expected deferred
-    behavior.
+    timeline only; no artwork/thumbnail or app media id is pushed. `SmtcService::update` defaults
+    to `Music` because the shared `PlatformBridge::update`/`SmtcState` contract lacks a media-kind
+    field; `update_with_media_type(SmtcMediaType::Video)` is implemented and tested but the shared
+    Windows arm still does not forward video/audio kind or `art_url` (request below). Verify
+    missing artwork as the expected deferred behavior.
   - **"Follow System" language uses POSIX environment variables only.**
     `Language::resolve_locale` checks `LC_ALL`, `LC_MESSAGES` and `LANG`; standard Windows
     PowerShell/Explorer launches normally do not set these, so `Follow System` is expected to
@@ -885,11 +938,19 @@ executes it on a real Windows 10/11 x64 host/device and records the evidence.
     `detect_subtitle_font` returns the configured preferred font unchanged (no `fc-match`/
     `fc-list` equivalent on Windows); CJK/missing-font fallback and libmpv/harfbuzz font matching
     must be observed on the device and recorded.
-  - **Tray icon uses the Win32 default application icon.** `tray.rs` loads `IDI_APPLICATION`
-    (not the embedded Lumina `.ico`); confirm the icon appears in the notification area and
-    record any branding issue. Shell-restart recovery re-adds the icon on the next tray state
-    update (`NIM_MODIFY` failure fallback to `NIM_ADD`), not via a registered
-    `TaskbarCreated` message; test with a track/tooltip change after restarting Explorer.
+  - **Tray/notification icons prefer the embedded Lumina icon.** `app_icon::AppIcon::load`
+    tries the embedded `1 ICON` resource, then `ExtractIconW` from the current executable, then
+    `IDI_APPLICATION`; confirm the notification-area icon and balloon anchor show the Lumina icon
+    on a device and record the source (`app_icon.source()` debug log). Both worker windows are
+    hidden top-level windows (null parent, never shown; not `HWND_MESSAGE`, because message-only
+    windows do not receive broadcasts) that register `RegisterWindowMessageW("TaskbarCreated")`;
+    when the broadcast arrives the tray re-adds its icon with the latest/last state and the hidden
+    balloon anchor resets for the next notification (the `NIM_MODIFY` → `NIM_ADD` fallback
+    remains). Explorer-restart broadcast recovery is device-UNVERIFIED; verify by restarting
+    Explorer and observing logs/icon. Balloon click-to-raise is implemented in `notify.rs`
+    (`DesktopNotifier::start_with_commands`), but shared `PlatformBridge` still calls `start()`
+    without a command sender, so clicks are ignored in the app until the shared wiring request
+    below lands.
   - **Close-to-tray minimizes via GPUI on Windows.** `hide_to_tray` sets the hidden flag and
     calls `window.minimize_window()` (the Linux/Niri park path does not apply); `show_from_tray`
     calls `activate_window()` and focuses the window. Confirm restore/focus and whether the
@@ -1176,8 +1237,9 @@ logs, screenshots/short recording and pass criteria), prepare:
   track; a second top-level window to confirm always-on-top; optionally ability to restart
   `explorer.exe` to test shell recovery; P1 section 6 for base fullscreen checks.
 - **Steps:**
-  1. Launch the app and inspect the notification area: confirm the tray icon appears (currently
-     `IDI_APPLICATION` default icon), hover tooltip shows `title\nartist · album` for a playing
+  1. Launch the app and inspect the notification area: confirm the tray icon appears using the
+     embedded Lumina icon when available (fallback `ExtractIconW`, then `IDI_APPLICATION`), hover
+     tooltip shows `title\nartist · album` for a playing
      track or the localized `Lumina Player`/fallback text, and right-click menu shows localized
      dynamic `Show`/`Hide`, `Play`/`Pause`, `Next`, `Previous`, `Quit`. Click menu `Play`/`Pause`,
      `Next`, `Previous` and confirm playback/queue changes and dynamic label updates; left-click
@@ -1191,8 +1253,10 @@ logs, screenshots/short recording and pass criteria), prepare:
      behavior and record whether a taskbar button remains. Disable close-to-tray and close again:
      app exits cleanly. With Explorer stopped/unavailable (or tray not added), confirm the app
      degrades gracefully without panic/hang and close exits (tray inactive). Restart Explorer while
-     the app is running, then trigger a track/tooltip change and confirm the icon recovers via
-     `NIM_ADD` fallback; note if no state update occurs so recovery is not observed.
+     the app is running and confirm the hidden top-level tray worker window receives the
+     `TaskbarCreated` broadcast and re-adds the icon (or via `NIM_ADD` on the next update if
+     registration failed); record whether immediate broadcast recovery occurs and note any
+     failure.
   3. Enter Mini Player from a playing video using `Ctrl+M`, title-bar button or stage context menu;
      verify localized `Mini Player` OSD, exit from fullscreen if fullscreen, sidebar/menus/modals/
      stats hidden, window resized to 420px wide with aspect-derived height clamped `180–320px`,
@@ -1247,12 +1311,16 @@ logs, screenshots/short recording and pass criteria), prepare:
      updates each change (status, metadata, timeline/rate) without stale fields. Confirm
      sub-second progress drift does not trigger redundant updates/errors in debug logs.
   2. Test controls from the overlay and hardware media keys: Play, Pause, Play/Pause toggle,
-     Stop, Next, Previous. Confirm each maps to the app action, the overlay/tray/title bar stay in
+     Stop, Next, Previous. Also exercise system seek/position change, playback rate change,
+     shuffle and auto-repeat requests if the Windows 10/11 overlay exposes them (mapped to
+     `SetPositionMicros`, `SetRate`, `SetShuffle`, `SetLoopStatus`; SMTC has no volume-request
+     event). Confirm each maps to the app action, the overlay/tray/title bar stay in
      sync, and unsupported buttons (fast-forward/rewind/record/channel/unknown) are ignored without
      crash or stuck state. Rapidly press play/pause/next/previous and seek during rapid input;
      confirm no hang, COM error flood or missed cleanup.
   3. Metadata edge cases: switch to video with metadata and confirm overlay title/artist/album
-     (media type is reported as Music for both audio and video); test a file with missing
+     (media type is reported as `Music` by default until the shared media-kind contract forwards
+     `Video` to `update_with_media_type`; record the observed behavior); test a file with missing
      title/artist/album and confirm title fallback `Lumina Player` and cleared optional fields;
      test a live/unknown-duration stream and confirm all-zero timeline/seek limits with position
      reset to zero while metadata/status still update; test a metadata-less local file and stale
@@ -1270,8 +1338,9 @@ logs, screenshots/short recording and pass criteria), prepare:
      tray/balloon notifications do not break the media session.
 - **Expected result:** SMTC session appears in Windows Now Playing/media overlay/lock screen and
   updates metadata, playback status, timeline and playback rate significantly on play/pause/
-  seek/track/rate/stop; overlay/hardware controls map to Play/Pause/Stop/Next/Previous and
-  unsupported buttons are ignored; sanitization/fallback/unknown-duration behavior is correct;
+  seek/track/rate/stop; overlay/hardware controls map to Play/Pause/Stop/Next/Previous (plus
+  best-effort position/rate/shuffle/auto-repeat requests where exposed) and unsupported buttons are
+  ignored; sanitization/fallback/unknown-duration behavior is correct;
   artwork is honestly absent (deferred), shutdown clears/disables controls and releases COM
   cleanly; failures are non-fatal and classified. No crash, hang, stale metadata, duplicate
   session or orphaned process.
@@ -1283,7 +1352,8 @@ logs, screenshots/short recording and pass criteria), prepare:
 ### P2 shared-layer requests and remaining non-local test gaps (not edited by this PR)
 
 These shared-layer changes/tests are outside Windows-owned paths; request them through Helm →
-Compass (no shared files are modified by this PR):
+Compass (no shared files are modified by this PR). The P3-specific shared-owner requests (Compass,
+Chord, Prism, Beacon) with current file/line references are in the P3 checklist section above.
 
 - **Windows system locale detection for `Language::System` (`crates/lumina-core/src/config.rs`):**
   `Language::resolve_locale` currently resolves `System` only from `LC_ALL`/`LC_MESSAGES`/`LANG`.
@@ -1319,10 +1389,431 @@ Compass (no shared files are modified by this PR):
   this PR cover only the std-only state/mapping/formatting/debounce layers; no shared test files
   are modified.
 
+## Windows P3 manual verification checklist
+
+Status: **UNVERIFIED on Windows 10/11 devices.** This checklist covers all 11 P3 feature-parity
+groups for the merged Windows pilot plus the P3 parity fixes in this PR. It extends — and does not
+duplicate — the build/link/resource, named-pipe, module-wiring, packaging, P1 and P2 checklists
+above. Every device item below must stay unchecked until a person executes it on a real Windows
+10/11 x64 host/device and records the evidence (Windows build + session type, commit SHA,
+artifact SHA-256, exact fixtures/steps, observed result, screenshots/logs).
+
+### Code-level status vs device validation (read before testing)
+
+- **Verified in hosted CI / Linux checks (not device UI validation):** workspace format, Clippy
+  and tests on Linux (`Format, lint and test`); `Windows compile check` (`cargo check
+  --workspace --all-targets --locked` on `windows-latest`); `Windows platform tests` (`cargo test
+  -p lumina-platform --tests --locked` on `windows-latest`), now including the P3 pure-logic
+  tests added in this PR for watcher hidden/system attribute filtering
+  (`windows_watcher_logic.rs`), SMTC media type/seek/rate/shuffle/auto-repeat mapping
+  (`windows_smtc_logic.rs`), and tray icon/TaskbarCreated/balloon click mapping
+  (`windows_tray_notify_logic.rs`); and the hosted `windows-latest` release-windows packaging job
+  on PR #78. Shared Linux workspace tests also cover P3 logic read-only in `lumina-core`
+  (subtitles/study tools, audio filters, video filters, analysis-free exports, profiles/chapters/
+  bookmarks, state/storage), `lumina-ui` (transcript, shaders, danmaku overlay, export dialogs,
+  profiles, stats) and `lumina-platform` helpers. **No CI job executes Win32/COM/Explorer/GPUI
+  runtime, libmpv playback/render output, ffmpeg/yt-dlp subprocesses or Windows device UI.**
+- **Requires a real Windows 10/11 x64 host/device (all items below UNVERIFIED):** every P3 group
+  below: subtitle extraction/search/write-back and rendering; audio engine audible behavior;
+  video transforms/crop/rotate/deinterlace output; HDR/SDR tone-mapping presentation; shader/
+  deband/interpolation behavior; seek-thumbnail worker/cache rendering; danmaku overlay; yt-dlp
+  resolution and process cleanup; ffmpeg export/contact sheets/subtitle burn-in/extraction;
+  profiles/chapter-skip/bookmarks flows; sleep timer/watch stats/continue-watching UI.
+- **Windows software-renderer limitations (honest current status, not regressions):**
+  - **GLSL shaders are non-functional on Windows.** `lumina-backend-mpv` always selects the
+    `MPV_RENDER_API_TYPE_SW` software renderer on non-Linux targets (`engine/mod.rs:1210–1287`),
+    and libmpv's `glsl-shaders` pipeline requires a GPU VO. `apply_glsl_shaders` is still called
+    and the UI/menus appear enabled because the backend still advertises
+    `BackendFeature::GlslShaders` through `PlaybackCapabilities::desktop_full`. Treat shader
+    presets/custom chains as non-functional until `crates/lumina-backend-mpv/src/renderer_windows.rs`
+    lands and shared capability gating omits the feature.
+  - **Deband / motion interpolation are non-functional on Windows until a GPU renderer and shared
+    capability gating land.** `deband`/`interpolation`/`video-sync` options are passed to libmpv,
+    but the software renderer is SDR 8-bit `bgra`/`bgr0` only and the features remain advertised
+    as desktop-full; record observed behavior and do not treat them as accepted parity.
+  - **HDR / tone-mapping presentation is limited to 8-bit SDR output.** `tone-mapping`,
+    `hdr-compute-peak` and color adjustments are set in mpv options, but `renderer_sw.rs` outputs
+    only 8-bit `bgra`/`bgr0` and there is no GPU/10-bit/HDR presentation path or explicit
+    `D3d11va`/D3D11 capability on Windows. Treat HDR/tone-mapping presentation as non-functional
+    for parity until `renderer_windows.rs` and the shared capability/hwdec contract land.
+  - **Audio visualizer is inactive on Windows.** `lumina-backend-mpv/src/analysis.rs:608–627`
+    compiles a no-op `AnalysisControl` on non-Unix targets and the auxiliary PCM feed is
+    Unix-FIFO-only, so spectrum/waveform views have no data while `BackendFeature::Visualizer` is
+    still advertised as desktop-full. Treat the visualizer as non-functional on Windows until the
+    Windows analysis branch and shared capability gating land.
+- **Other known P3 limitations/deferred items:**
+  - SMTC artwork (`Storage_Streams`) remains deferred; SMTC media type defaults to `Music` until
+    the shared `PlatformBridge::update`/`SmtcState` contract forwards media kind (`Video` path is
+    implemented in `SmtcService::update_with_media_type`); SMTC has no volume-change-request event;
+    position/rate/shuffle/auto-repeat handlers are best-effort and device-unverified.
+  - Notifications remain legacy `NIF_INFO` balloons (no WinRT toasts/artwork); balloon
+    click-to-raise needs the shared `PlatformBridge` call to `DesktopNotifier::start_with_commands`
+    (requested below) and is inactive in the app until then.
+  - Watcher hidden/system filtering is implemented for event paths and ancestors below the
+    watched root; library **scan** hidden/system skipping and tolerant `read_dir` errors remain a
+    Compass request (`lumina-core/src/library.rs`).
+  - yt-dlp temporary config owner-only hardening and `config.toml` ACL hardening are Unix-only;
+    Windows locale/font/CRT/manifest items remain shared requests.
+- **P3 prerequisites (in addition to P1/P2 prerequisites):**
+  - Subtitle fixtures: a video with styled ASS + embedded text tracks plus sidecar `.srt`/`.ass`
+    (including CJK/legacy codepage) and an optional OpenSubtitles API key/network for online
+    search; `ffmpeg.exe` on `PATH` or configured for embedded extraction.
+  - Audio/video fixtures: multi-track video and tagged audio for EQ/crossfade/gapless/ReplayGain/
+    channel mix; an HDR/10-bit clip and a 24fps/60fps clip for tone-mapping/deband/interpolation;
+    at least two `.glsl`/preset shader files; a longer audio/video for sleep timer and watch
+    stats.
+  - Library/export/stream fixtures: a folder with dot-prefixed and Windows `FILE_ATTRIBUTE_HIDDEN`/
+    `SYSTEM` entries, a sidecar/embedded `.xml`/`.json` danmaku file, a yt-dlp-resolvable URL
+    (with `yt-dlp.exe` present and absent), and export/contact-sheet fixtures; `ffmpeg.exe` with
+    `libx264`/`libass` where applicable.
+  - Profile/chapter/bookmark fixtures: a media file with chapters, saved playback profiles, and
+    bookmark export target; a clean/backed-up `library.db` and `config.toml`.
+
+### 1. Advanced subtitle tools (dual subtitles, delay/cue seek, write-back, transcript extraction, online search)
+
+- [ ] **Status: UNVERIFIED on Windows 10/11 device.**
+- **Code-level status:** Shared `lumina-core` subtitles/extraction/search and `lumina-ui`
+  transcript/cue logic have no Windows-specific branch beyond `cfg(unix)` temp-file/`O_NOFOLLOW`
+  handling; embedded ffmpeg extraction requires `ffmpeg.exe` (`platform_capabilities.rs`).
+  Subtitle rendering/font probing remains platform-limited on non-Linux (`detect_subtitle_font`).
+- **Steps:** Run P2 sections 1 and 4 for basic discovery/styling/track selection first; then
+  exercise primary/secondary dual subtitles of different languages, delay `Z`/`X` and write-back
+  to a writable external `.srt`/`.vtt`/`.ass` (confirm atomic shift, reload, delay reset to 0),
+  cue navigation `Ctrl+Left`/`Ctrl+Right` and menu parity, transcript tab search/click-to-seek/
+  line copy/copy-all/`Alt+R` with delay applied once, embedded text track extraction with
+  `ffmpeg.exe` present and absent (including bitmap track unsupported message/retry), and online
+  search with/without an API key including stale-result discard and non-UTF-8/CJK/legacy-codepage
+  files. Confirm a zero-cue/read-only/embedded track is refused non-fatally and the original file
+  is not corrupted.
+- **Expected result:** Dual subtitle rendering/color/position/scale/bold works and selecting the
+  same track in both roles clears the duplicate; delay, cue seek and write-back behave as
+  documented with localized OSD; transcript reflects the selected external/embedded track and
+  handles extraction success/failure/retry and stale results; online search/download reports
+  errors non-fatally and saves/loads results; CJK/legacy encodings render when fonts/codepages are
+  available (record any font-fallback/tofu issue as the shared font request, not parity).
+- **Evidence/notes capture:** track list, subtitle/transcript screenshots, delay/write-back file
+  timestamps and encoding samples, OSD/log lines, ffmpeg presence/absence and network/API-key
+  redaction notes.
+
+### 2. Audio engine (EQ, crossfade, gapless, ReplayGain, channel mix)
+
+- [ ] **Status: UNVERIFIED on Windows 10/11 device.**
+- **Code-level status:** EQ, crossfade, gapless, ReplayGain, audio channel mix, normalization and
+  audio-delay use shared mpv options/lavfi filter builders with no Windows `cfg` divergence;
+  `audio-device-list` uses mpv. Separate visualizer feed is a non-Unix no-op (see limitations).
+- **Steps:** With tagged multi-channel/multi-track audio fixtures, open Settings → Audio and
+  toggle/apply equalizer bands and presets, crossfade duration, gapless, ReplayGain mode,
+  normalization, channel mix and audio delay, then play and compare audible/visual state; toggle
+  each effect on/off live and across restart; switch output devices if multiple exist; exercise
+  play/pause/resume/stop transitions with crossfade and gapless transitions; verify invalid/
+  out-of-range UI values clamp and persist in `config.toml`.
+- **Expected result:** Each audio feature applies audibly and persists across restart; EQ bands/
+  presets, crossfade timing, gapless transitions, ReplayGain normalization, channel mix and delay
+  behave without crackle/hang/crash; audio device list reflects the Windows device set; no
+  regression to volume/speed/mute controls.
+- **Evidence/notes capture:** audio settings diff, device names, observed audible/OSD results,
+  logs for filter/device errors, and a separate note for visualizer inactivity (expected SW/Unix
+  limitation).
+
+### 3. Video transforms, crop, rotate and deinterlace
+
+- [ ] **Status: UNVERIFIED on Windows 10/11 device.**
+- **Code-level status:** Shared `filters.rs`/`commands.rs` paths; Windows always uses the software
+  renderer so `SetVideoTransform` uses `video-rotate=0` plus `@lumina_rotate` lavfi and crop lavfi;
+  deinterlace property is shared. No Windows-only branch beyond renderer selection; runtime
+  unverified.
+- **Steps:** Open a local video; exercise rotate (`R`/menu), zoom in/out/reset, pan/drag, crop
+  cycle/aspect presets and reset, deinterlace toggle on interlaced and progressive content, and
+  combine rotate+crop+zoom while playing/paused/fullscreen/Mini; verify OSD/persisted values and
+  reset-to-default; confirm rapid toggles during playback/seeks do not hang or corrupt frames.
+- **Expected result:** Rotate/crop/zoom/pan and deinterlace update the rendered frame with correct
+  orientation/cropping and localized OSD, clamp/reset properly, persist where configured, and keep
+  playback/seek responsive without crash or stale frames on the software renderer.
+- **Evidence/notes capture:** before/after frame screenshots for each transform, OSD text,
+  config/profile values, and logs for filter errors.
+
+### 4. HDR, tone mapping and color
+
+- [ ] **Status: UNVERIFIED on Windows 10/11 device.** **SW-renderer limitation: 8-bit SDR
+  presentation only; HDR output and GPU tone-mapping presentation are non-functional until
+  `renderer_windows.rs`.**
+- **Code-level status:** `tone-mapping`, `hdr-compute-peak` and color adjustments are shared mpv
+  options (`engine/mod.rs`), but `renderer_sw.rs` outputs only 8-bit `bgra`/`bgr0` and Windows
+  reports only `AutoSafe`/`Off` hwdec modes (no explicit `D3d11va`/GPU contract).
+- **Steps:** With an HDR10/10-bit clip and an SDR clip, open Settings → Video/Playback and cycle
+  tone-mapping modes (Auto/Clip/Hable/Reinhard/BT.2390/Spline) and color adjustments; observe the
+  rendered image/colors and OSD; toggle deinterlace/color reset; check the stats/info overlay and
+  `hwdec` mode; confirm settings persist and clamp; record whether the software renderer applies
+  any tone-mapping to SDR output and whether 10-bit/HDR output is absent as documented.
+- **Expected result:** Commands/state/UI operate without crash or hang and settings persist, but
+  the rendered output remains SDR 8-bit through the software renderer with no HDR/10-bit
+  presentation; no black screen, wrong color matrix corruption beyond expected SDR conversion or
+  filter error spam. Do not mark HDR parity passed until `renderer_windows.rs` and shared
+  capability/hwdec gating land.
+- **Evidence/notes capture:** clip metadata (`ffprobe`), screenshots of each tone-mapping mode on
+  both clips, stats/hwdec overlay, `config.toml` values and logs.
+
+### 5. GLSL shaders and mpv-only filters (deband, interpolation)
+
+- [ ] **Status: UNVERIFIED on Windows 10/11 device.** **SW-renderer limitation: GLSL shaders,
+  deband and motion interpolation are non-functional on the Windows software renderer until
+  `renderer_windows.rs` and shared capability gating land.**
+- **Code-level status:** `apply_glsl_shaders` is wired on all targets and `deband`/`interpolation`
+  options are set, but the only Windows renderer is `MPV_RENDER_API_TYPE_SW` (no GPU VO), while
+  `BackendFeature::{GlslShaders, Deband, Interpolation}` are still advertised via
+  `PlaybackCapabilities::desktop_full` (see capability-honesty requests below).
+- **Steps:** Open Settings → Video shader/shader-preset UI and stage context-menu entries;
+  import a `.glsl` preset, select/toggle each preset and clear it, toggle deband (`Shift+D`) and
+  motion interpolation at multiple playback speeds; open the info/stats overlay and watch for
+  mpv errors (`glsl-shaders`/VO failures), frame pacing changes, crash/hang or log spam; verify
+  persisted shader presets and toggles across restart; confirm menu/command-palette entries are
+  currently visible despite being non-functional on Windows SW (record this as a capability-gating
+  defect to be fixed by the shared capability request, not a hidden parity pass).
+- **Expected result:** The UI accepts/imports/persists selections without crash, but no GLSL
+  shader effect is applied and deband/interpolation provide no functional parity on the software
+  renderer; logs may show mpv shader/VO limitations. Mark the group UNVERIFIED/failing parity
+  until `renderer_windows.rs` + shared capability gating omit or implement these features and
+  hide/disable their controls.
+- **Evidence/notes capture:** shader file/preset list, settings screenshot, info stats, mpv/app
+  logs including any `glsl-shaders` errors, before/after frame screenshots and feature-advertising
+  observation.
+
+### 6. Seek thumbnails
+
+- [ ] **Status: UNVERIFIED on Windows 10/11 device.**
+- **Code-level status:** Shared `lumina-backend-mpv/src/thumbnail.rs` worker has no Windows `cfg`
+  and `local_path_mpv_url` supports `file:///C:/...`; Windows CI does not run shared backend/UI
+  tests or device rendering. Cache/LRU logic is covered by Linux tests only.
+- **Steps:** Open a local video (>30 s) and an audio/video playlist; hover/drag the seek bar and
+  open Library Grid thumbnails (cached and uncached media); observe thumbnail generation,
+  quantization, cache reuse across restart, LRU eviction under many items, missing/corrupt media
+  and rapid seeks; check logs for mpv/thumbnail worker failures; confirm no UI hang or GPU image
+  leak.
+- **Expected result:** Thumbnails generate off the UI thread with correct timestamps/aspect,
+  cache under the Windows data dir and reuse across restart, rapid seeks drop stale requests and
+  LRU evicts without crash/leak; unsupported/corrupt files fail non-fatally and fall back to the
+  placeholder.
+- **Evidence/notes capture:** screenshots of seek preview/Grid thumbnails, cache directory/
+  `library.db` evidence, timing/CPU/GPU observations and logs.
+
+### 7. Danmaku
+
+- [ ] **Status: UNVERIFIED on Windows 10/11 device.**
+- **Code-level status:** Shared `lumina-core/src/danmaku.rs` parser/layout and `lumina-ui`
+  overlay; no Windows `cfg` divergence; sidecar discovery is shared.
+- **Steps:** Open media with sidecar `.xml`/`.json` danmaku (and without a sidecar); toggle
+  danmaku visibility, change lane/speed/font/opacity/area/blocklist settings, seek/pause/resume,
+  test malformed/empty files, load a danmaku file via picker/drag-and-drop, and resize/fullscreen/
+  Mini; verify OSD and persistence across restart; observe CJK rendering.
+- **Expected result:** Danmaku loads, lays out, scrolls and clears without blocking playback or
+  crashing; settings apply live and persist; malformed/missing files report localized non-fatal
+  feedback; overlay stays aligned on resize/fullscreen/DPI.
+- **Evidence/notes capture:** danmaku fixture/screenshots, settings/OSD, malformed-file errors,
+  DPI/display info and logs.
+
+### 8. yt-dlp stream resolution
+
+- [ ] **Status: UNVERIFIED on Windows 10/11 device.**
+- **Code-level status:** Shared `stream.rs` binary discovery handles Windows `.exe`/PATH,
+  config-file quoting and `ytdl-raw-options`; Job Object process-tree kill is wired. Temp
+  yt-dlp config file is owner-only on Unix only (Windows ACL request). Windows-specific tests are
+  Linux-only or shell-only and not executed on Windows CI.
+- **Steps:** With `yt-dlp.exe` on `PATH` and configured via `[network] ytdl_path`, open URL modal,
+  choose stream quality, resolve a single URL and a playlist URL, enqueue/resolve with cancel/
+  close/stale-response scenarios; test with `yt-dlp.exe` absent and with an invalid path; test
+  proxy/custom headers/Referer/User-Agent setup (redact credentials) and cancel/kill a long
+  resolution to verify no orphaned child process; inspect temp config file ACL on Windows if
+  present.
+- **Expected result:** Resolution, quality drafting/persistence, playlist enqueue and localized
+  errors behave as documented; missing/malformed yt-dlp paths fail cleanly; cancels/timeouts
+  terminate the process tree without leftover processes; temp config contains no credentials in
+  argv and is removed on drop (record whether Windows ACL is weaker than Unix 0600 as a known
+  limitation).
+- **Evidence/notes capture:** yt-dlp version/path, URL/modal screenshots, resolved items, redacted
+  config, process list before/after cancel, logs and temp-file ACL observation.
+
+### 9. ffmpeg export, contact sheets, subtitle burn-in and embedded transcript extraction
+
+- [ ] **Status: UNVERIFIED on Windows 10/11 device.**
+- **Code-level status:** Shared export/contact-sheet/burn-in/embedded-extraction logic supports
+  `ffmpeg.exe` detection and Windows filter-path escaping (`export.rs`); Job Object kills child
+  trees; `contact_sheet_text.rs` uses `fontdb` system fonts (Segoe UI/Microsoft YaHei). Runtime
+  requires a Windows ffmpeg build with `libx264`/`libass` as needed.
+- **Steps:** With `ffmpeg.exe` present, use Export Clip to produce video/GIF/WebP, export a
+  contact sheet and burn in subtitles; run embedded subtitle transcript extraction from the
+  Subtitles/Transcript UI; test custom output paths/filenames with spaces/non-ASCII/special
+  characters and a subtitle file path with `:`/`\`; cancel/force-fail an export and confirm child
+  processes terminate and no partial file is left; repeat with `ffmpeg.exe` absent to verify
+  localized missing-ffmpeg guidance; verify probe fast path/`libx264`/`libass` checks.
+- **Expected result:** Exports succeed with valid media/contact sheets/burned subtitles and
+  report progress/completion via localized OSD; invalid paths/codecs/cancel/timeout fail
+  non-fatally with cleanup and process-tree termination; missing ffmpeg produces clear guidance;
+  filenames/escaping on Windows paths work.
+- **Evidence/notes capture:** ffmpeg version/encoders, input/output paths, produced file sizes/
+  `ffprobe`/visual inspection, OSD/logs, process list after cancel.
+
+### 10. Playback profiles, smart chapter skip and bookmarks
+
+- [ ] **Status: UNVERIFIED on Windows 10/11 device.**
+- **Code-level status:** Shared `profiles.rs`, `chapters.rs`, `bookmark_export.rs`, controller/UI
+  logic with no Windows `cfg` (only `cfg(unix)` tests); runtime unverified.
+- **Steps:** Create/edit/apply/delete playback profiles with overrides (video/audio/subtitle/
+  filters that exist on Windows), auto-apply rules, speed/hwdec/deband/interpolation overrides;
+  open a chaptered media and exercise chapter menu/previous/next, smart chapter skip modes and
+  OSD; add/remove/jump bookmarks and export them to a Windows path (including non-ASCII/space
+  paths), then re-import/inspect the file; restart and verify profile/bookmark/chapter-skip
+  persistence.
+- **Expected result:** Profiles validate/save/apply and persist; chapter navigation and smart
+  skip follow configured behavior with OSD; bookmarks seek accurately and export/import round-
+  trips on Windows paths; unsupported feature overrides are clamped/handled per shared rules
+  (record SW-renderer feature gaps honestly).
+- **Evidence/notes capture:** profile/chapter/bookmark screenshots or dialogs, config diff,
+  exported bookmark file, restart observations and logs.
+
+### 11. Sleep timer, watch stats and continue watching
+
+- [ ] **Status: UNVERIFIED on Windows 10/11 device.**
+- **Code-level status:** Shared controller/storage/UI state (sleep timer countdown/extend,
+  Pause vs Quit action, watch stats, resume/continue-watching rows) with no Windows `cfg`;
+  runtime timers/UI unverified. Power actions delegate to Windows `power.rs`.
+- **Steps:** Open/start a sleep timer with Pause and Quit modes, extend/cancel it, observe countdown
+  OSD and expiration behavior (including while paused/stopped); play several media items to
+  distinct positions to populate watch stats, History progress/play counts and Welcome
+  `Continue Watching`; test resume thresholds (first 5 s/last 10 s), restart persistence and
+  `Continue Watching` cards; in Quit mode confirm clean shutdown (and no unintended suspend on
+  Windows unless explicitly invoked via power action).
+- **Expected result:** Sleep timer counts down/extends/cancels and runs the chosen action
+  without hang; Pause stops playback and Quit exits cleanly; watch stats/continue-watching/history
+  persist across restart and resume obeys clamped thresholds; power actions report clean
+  non-fatal errors when rejected.
+- **Evidence/notes capture:** timer OSD/elapsed observations, `library.db`/`config.toml` relevant
+  rows (redacted), History/Continue Watching screenshots, restart and exit timing evidence.
+
+### P3 shared-layer requests (exact files/lines and desired changes; not edited by this PR)
+
+These changes are outside Rudder-owned paths; request them through Helm. Line references are on
+this branch (shared files unchanged from `main`).
+
+**Compass — shared core/platform/app/contracts:**
+
+1. **Windows UI-language probe for `Language::System`** — `crates/lumina-core/src/config.rs:774–800`
+   (`Language::resolve_locale`/`resolve_from_env` read only `LC_ALL`/`LC_MESSAGES`/`LANG`). Add a
+   `#[cfg(windows)]` probe of `GetUserDefaultUILanguage`/`GetUserDefaultLocaleName` mapping `zh*`
+   to `Language::ZhCn` and others to `En`, with pure tests and env overrides intact; add the
+   `windows-sys` `Win32_Globalization` feature to the Windows target dependency in
+   `crates/lumina-core/Cargo.toml:38` (currently only Job Object features).
+2. **Library scan hidden/system policy and tolerant `read_dir` errors** —
+   `crates/lumina-core/src/library.rs:196–290`: only `name.starts_with('.')` is skipped at line
+   231, and `std::fs::read_dir(&dir)?` at line 222 / `entry?` at line 225 propagate errors for
+   directories such as `System Volume Information`. Skip `FILE_ATTRIBUTE_HIDDEN | SYSTEM` and
+   system/reparse entries, decide/document tolerant skipping of inaccessible system directories
+   (or explicit non-fatal error policy) and add tests; watcher-side hidden/system filtering is
+   fixed in this PR (`windows/watcher_logic.rs`), scan-side is still open.
+3. **PlatformBridge artwork/media-kind/toast wiring + crate features** —
+   `crates/lumina-platform/src/lib.rs:593–633`: Windows `update` still has `let _ =
+   (playlist, art_url);` at line 604 and builds `SmtcState` without a media kind at lines 624–632.
+   Forward `art_url` (local artwork path/URL) into SMTC (e.g. a new field/helper on
+   `SmtcState`/`SmtcService::update` or `update_with_media_type`) and forward media kind so
+   video uses `SmtcMediaType::Video`; also change `windows::notify::DesktopNotifier::start()` at
+   line 421 to `start_with_commands(sender.clone())` so balloon click-to-raise sends
+   `PlatformCommand::Raise`. Add `windows` crate features in
+   `crates/lumina-platform/Cargo.toml:44–49`: `Storage_Streams` for SMTC
+   `RandomAccessStreamReference` artwork, and WinRT toast features `UI_Notifications` +
+   `Data_Xml_Dom` (and any required dependencies resolved by Cargo) for future toast
+   notifications; Rudder-owned `smtc.rs`/`notify.rs` will consume them.
+4. **Windows CRT numeric locale** — `crates/lumina-app/src/main.rs:74–84`: the non-Unix
+   `configure_numeric_locale()` is an empty no-op. Implement Windows CRT `setlocale(LC_NUMERIC,
+   "C")` (or `_configthreadlocale` + `setlocale`) before libmpv initialization and verify init
+   locale handling.
+5. **Windows ACL hardening for secrets** — `crates/lumina-core/src/config.rs:1760–1810`
+   (`open_config_temp_file`/`write_config_atomic` create `0600` only under `cfg(unix)`; non-Unix
+   only copies existing permissions) and `crates/lumina-core/src/stream.rs:343–416`
+   (`YtdlConfigFile::create_with_writer` sets `0600` only under `cfg(unix)`). Add owner-only
+   Windows DACL hardening for `config.toml`/temp files and the temp yt-dlp credentials config, or
+   record and document an explicit accepted-risk decision with tests.
+6. **Single-manifest Windows settings** — `crates/lumina-app/build.rs:1–20` embeds
+   `assets/windows/lumina-player.rc` (icon + VERSIONINFO only; no `RT_MANIFEST`), while GPUI's
+   default manifest supplies the single application manifest. Re-add `longPathAware`, UTF-8
+   `activeCodePage` and root `assemblyIdentity` via one upstream-compatible manifest mechanism
+   (do not add a second `RT_MANIFEST` resource to the `.rc`).
+7. **Capability honesty contract** — `crates/lumina-core/src/backend.rs:407–430`
+   (`BackendFeature::ALL` includes `ToneMapping`, `Deband`, `Interpolation`, `GlslShaders`,
+   `Visualizer`), `:544–560` (`PlaybackCapabilities::desktop_full` returns all features), and
+   `:1949–1951` (default `PlaybackBackend::capabilities()` returns `desktop_full`); also
+   `crates/lumina-core/src/config.rs:1913–1926` (`normalize_for_capabilities` only clamps
+   hwdec/volume/speed). Provide/consume a reduced capability set when the software renderer is
+   selected so GPU-dependent features are omitted or clamped, with tests; see Chord item 5 for
+   the backend override.
+
+**Chord — shared playback engine/analysis:**
+
+1. **Windows subtitle font fallback** — `crates/lumina-backend-mpv/src/engine/mod.rs:851–864`
+   (`detect_subtitle_font` returns the trimmed preferred font unchanged when not Linux desktop).
+   Add a Windows probe (DirectWrite/GDI or fontdb) for installed/preferred/CJK fallback fonts
+   with unit tests; keep Linux fontconfig behavior unchanged.
+2. **Windows audio-analysis branch** — `crates/lumina-backend-mpv/src/analysis.rs:608–627` compiles
+   a no-op `AnalysisControl` on non-Unix; the Linux `imp` module is FIFO-based. Implement a
+   Windows PCM analysis path (named pipe/child stdout or shared memory) and coordinate engine
+   hooks (`engine/mod.rs:165` visualizer_enabled and command wiring), or confirm ownership split
+   for a Rudder-owned new file and wire it.
+3. **Windows renderer hook / `renderer_windows.rs`** —
+   `crates/lumina-backend-mpv/src/engine/mod.rs:1210–1287` (`create_renderer` always uses
+   `SwRenderer` on non-Linux) and `crates/lumina-backend-mpv/src/lib.rs:26–27` (module
+   declarations). Accept/coordinate the planned Rudder-owned
+   `crates/lumina-backend-mpv/src/renderer_windows.rs` (WGL/ANGLE FBO+PBO), add target cfg wiring
+   and expose renderer kind so capability gating can tell GPU vs SW.
+4. **Explicit `D3d11va`/D3D11 hwdec contract** —
+   `crates/lumina-backend-mpv/src/engine/mod.rs:354–365` (`platform_hwdec_capabilities` adds only
+   `AutoSafe` + `Off` on Windows). Add the `D3d11va` (or equivalent) `HwDecMode` variant in
+   `crates/lumina-core/src/backend.rs` (Compass-owned contract) and report/validate it on
+   Windows.
+5. **Override `MpvBackend::capabilities()` on SW renderer** — `crates/lumina-backend-mpv/src/engine/mod.rs:364–394`
+   implements `PlaybackBackend` but does not override `capabilities()`, so it inherits
+   `PlaybackCapabilities::desktop_full` even on Windows/software renderer. Override
+   `capabilities()` to omit `Visualizer`, `GlslShaders`, `ToneMapping`, `Deband` and
+   `Interpolation` (and any other GPU-only/unsupported feature) whenever the active renderer is
+   `RendererKind::Software` (including Windows until `renderer_windows.rs`), with unit tests.
+
+**Prism — shared UI/GPUI:**
+
+1. **True Windows tray hide/restore and `Raise`** — `crates/lumina-ui/src/player/actions.rs:682–735`:
+   `hide_to_tray` calls `window.minimize_window()` at line 706 (taskbar button remains) and
+   `show_from_tray` calls `window.activate_window()`/`focus()` at lines 730–731. Implement
+   Windows hide/show/restore-to-foreground semantics (e.g. GPUI hide/SW_HIDE + `SW_RESTORE`/
+   foreground) and handle `PlatformCommand::Raise` restoring a minimized/hidden window
+   (`crates/lumina-ui/src/player/pump.rs:1720–1727,1831–1834` currently calls `cx.activate(true)`
+   only); add regression tests alongside `close_request_policy_respects_close_to_tray`
+   (`actions.rs:2088`).
+2. **Settings/menus/shortcuts gating for SW-renderer features** — existing capability checks
+   exist in `crates/lumina-ui/src/modals/settings_video.rs:29–40`,
+   `modals/settings_appearance.rs:14`, `modals/settings_profiles.rs:569–587`,
+   `controls/menus.rs:1884–2040`, `player/pump.rs:182–185,1456–1468` and
+   `modals/command_palette.rs:254,910`. Add missing action/keybinding gating in
+   `crates/lumina-ui/src/capabilities.rs:156–179` (`required_feature_for_action` only covers
+   `toggle_deband`, not visualizer/interpolation/GLSL/shader presets) and ensure the menu,
+   command palette, OSD/info overlays and keyboard shortcuts hide or disable Visualizer/GLSL/
+   deband/interpolation/HDR controls when the backend omits those features; add capability-gating
+   tests.
+
+**Beacon — Windows CI and quality gates:**
+
+1. **Expand Windows CI coverage** — `.github/workflows/cross-platform.yml:23–40` runs only
+   `cargo check --workspace --all-targets --locked` on Windows (no fmt/clippy/tests), and
+   `:112–127` (`windows-test`) runs only `cargo test -p lumina-platform --tests --locked`. Add
+   Windows `cargo fmt --check` and Clippy coverage (at least platform/core/UI or workspace with
+   documented pre-existing allowances), run `lumina-core`/`lumina-ui` logic tests on Windows
+   (headless-safe), execute the Windows-only `lumina-core` tests (for example
+   `crates/lumina-core/src/playlist.rs:1405`, `crates/lumina-core/src/process.rs:760`), and
+   consider a libmpv-provisioned `lumina-backend-mpv` check/build or existing release-windows
+   provisioning in PR validation. Do not update `docs/PARITY.md`/`docs/VERIFICATION.md` without
+   recorded device evidence; `release-windows.yml` remains `workflow_dispatch`/`v*` gated and
+   unsigned.
+
 ## Shared-change requests (history and remaining follow-ups)
 
-Requests 1-5 were completed by merged Compass/Rudder PRs; no shared files are modified by this
-P2 acceptance docs/tests PR. The P2 shared-layer requests above remain open follow-ups.
+Requests 1-5 were completed by merged Compass/Rudder PRs; this P3 parity PR modifies only
+Rudder-owned Windows paths/tests/docs. The P2 and P3 shared-layer requests above remain open
+follow-ups until their owning modules land changes.
 
 | # | Request | Status |
 | :--- | :--- | :--- |
@@ -1334,14 +1825,18 @@ P2 acceptance docs/tests PR. The P2 shared-layer requests above remain open foll
 
 ### Remaining requests/follow-ups (not yet implemented)
 
-- **Windows device validation (Rudder/owner):** execute the unchecked Phase C, Windows P1 and
-  Windows P2 manual verification checklists on real Windows 10/11 hosts and record results in
+- **Windows device validation (Rudder/owner):** execute the unchecked Phase C, Windows P1, P2
+  and P3 manual verification checklists on real Windows 10/11 hosts and record results in
   `docs/WINDOWS.md`; fix any defects found.
-- **Windows P2 shared-layer requests (Helm → Compass):** Windows `Language::System` locale
-  detection in `lumina-core`, forwarding `art_url` from shared `PlatformBridge::update` for SMTC
-  `Storage_Streams`, Windows subtitle-font fallback in `lumina-backend-mpv`, and any explicit
-  Windows tray hide/restore support confirmed needed by P2 section 5. See the P2 section's
-  "P2 shared-layer requests and remaining non-local test gaps" list for exact scope.
+- **Windows P2/P3 shared-layer requests (Helm → Compass/Chord/Prism/Beacon):** the exact
+  file/line requests are listed in the P3 checklist's "P3 shared-layer requests" section above:
+  Compass (Windows locale, library scan hidden/system + tolerant `read_dir`, `PlatformBridge`
+  artwork/media-kind/notifier-sender wiring + `Storage_Streams`/toast crate features, numeric CRT
+  locale, Windows ACL hardening, single-manifest settings, capability subset contract), Chord
+  (Windows font fallback, Windows PCM analysis branch, `renderer_windows.rs` hook, `D3d11va`
+  contract, `MpvBackend::capabilities()` SW gating), Prism (Windows tray true hide/restore +
+  `Raise`, settings/menus/shortcut capability gating) and Beacon (Windows fmt/Clippy/core-UI test
+  coverage). The P2 list above remains part of this scope.
 - **Manifest settings follow-up (open item):** re-add the settings from the removed draft
   `assets/windows/lumina-player.manifest` — `longPathAware`, UTF-8 `activeCodePage` and root
   `assemblyIdentity` — through an upstream-compatible single-manifest mechanism (for example
@@ -1362,23 +1857,25 @@ P2 acceptance docs/tests PR. The P2 shared-layer requests above remain open foll
   integration remain unvalidated; NSIS + portable zip remain the primary pilot formats (rationale
   in [`packaging/windows/README.md`](../packaging/windows/README.md)).
 - **SMTC artwork:** deferred (`Storage_Streams` not implemented); Now Playing shows metadata and
-  timeline only. Requires the shared `PlatformBridge::update` artwork-forwarding request plus
-  Windows-owned `smtc.rs` work described in the P2 shared-layer requests above.
+  timeline only. Requires the shared `PlatformBridge::update` artwork forwarding/media-kind
+  contract and `Storage_Streams` feature request plus Windows-owned `smtc.rs` work described in
+  the P2/P3 shared-layer requests above; the P3 PR already implements
+  `SmtcService::update_with_media_type` and the seek/rate/shuffle/auto-repeat handlers.
 - **Shared-layer additions for Windows:** planned `renderer_windows.rs` WGL/ANGLE wiring and
   `D3d11va` capability; Windows audio-analysis/visualizer branch (currently Unix FIFO-only);
   C numeric locale handling (`configure_numeric_locale` no-op on non-Unix); Windows system-locale
   detection for `Language::System` (currently POSIX env vars only); subtitle font
-  detection/fallback (`detect_subtitle_font` returns the preferred font on non-Linux); optional
-  Windows version-parity extension in `.github/scripts/check-release-versions.sh`.
+  detection/fallback (`detect_subtitle_font` returns the preferred font on non-Linux); SW-renderer
+  capability gating (`MpvBackend::capabilities()` omitting Visualizer/GlslShaders/ToneMapping/
+  Deband/Interpolation); Windows libmpv toast/WinRT features and `Storage_Streams`; Windows
+  config/yt-dlp ACL hardening; optional Windows version-parity extension in
+  `.github/scripts/check-release-versions.sh`.
 
 ## Proposed next Windows task
 
 Phase A and Phase B are already complete (PR #25/#56/#60 compile-check wiring and PR #63
 `windows-test` job with passing PR checks). The next task is Phase C plus packaging validation:
-run the Windows P1 manual verification checklist above (open local file/URL, playback controls,
-audio/subtitle tracks, settings persistence across restart, fullscreen, playlist and packaging
-smoke) and the Windows P2 manual verification checklist above (subtitles, library,
-history/playlists, theme/i18n, tray/Mini Player, SMTC media session) together with the detailed
+run the Windows P1, P2 and P3 manual verification checklists above together with the detailed
 module checklist (named-pipe forwarding/isolation/stability, SMTC, tray/notifications, idle
 inhibit, power, always-on-top, watcher, path/URI and process-tree behavior), and repeat
 `release-windows.yml`'s steps on a real Windows 10/11 device to validate

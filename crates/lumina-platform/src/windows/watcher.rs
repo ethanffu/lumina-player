@@ -9,6 +9,7 @@
 //! [`super::watcher_logic`] and avoiding the Linux-only `parking_lot`
 //! dependency.
 
+use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::thread::{self, JoinHandle};
@@ -18,7 +19,10 @@ use crossbeam_channel::{Receiver, Sender, unbounded};
 use notify::event::{AccessKind, AccessMode, CreateKind, EventKind, Flag, ModifyKind, RemoveKind};
 use notify::{Config, Event, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
 
-use super::watcher_logic::{DEFAULT_DEBOUNCE, Debounce, WatchEventKind, record_event_changes};
+use super::watcher_logic::{
+    DEFAULT_DEBOUNCE, Debounce, WatchEventKind, WatchPathInfo, path_is_under_root,
+    record_event_changes_with_attributes,
+};
 use crate::PlatformCommand;
 
 enum WatchCommand {
@@ -75,6 +79,33 @@ impl Drop for LibraryWatcher {
     fn drop(&mut self) {
         self.shutdown();
     }
+}
+
+fn file_attributes(path: &Path) -> u32 {
+    std::fs::symlink_metadata(path)
+        .map(|metadata| metadata.file_attributes())
+        .unwrap_or(0)
+}
+
+/// Raw file attributes for `path` and its ancestors below `root`.
+///
+/// A hidden/system directory marks its descendants as hidden for library
+/// watching even though NTFS does not inherit the hidden bit onto child
+/// files. The watched root itself is excluded, matching the dot-name rule
+/// that allows root components containing dots.
+fn attributes_below_root(path: &Path, root: &Path) -> u32 {
+    let mut combined = 0u32;
+    for ancestor in path.ancestors() {
+        if !path_is_under_root(ancestor, root) {
+            break;
+        }
+        if path_is_under_root(root, ancestor) {
+            // `ancestor` is the watched root (or above it).
+            break;
+        }
+        combined |= file_attributes(ancestor);
+    }
+    combined
 }
 
 fn normalize_event_kind(event: &Event) -> WatchEventKind {
@@ -171,14 +202,17 @@ fn worker(
             Some(Outcome::Event(event)) => match event {
                 Ok(event) => {
                     let kind = normalize_event_kind(&event);
-                    record_event_changes(
+                    record_event_changes_with_attributes(
                         kind,
                         &event.paths,
                         &roots,
                         &mut debounce,
                         Instant::now(),
-                        lumina_core::is_media_path,
-                        |path: &Path| path.is_dir(),
+                        |path, root| WatchPathInfo {
+                            attributes: attributes_below_root(path, root),
+                            is_media: lumina_core::is_media_path(path),
+                            is_dir: path.is_dir(),
+                        },
                     );
                 }
                 Err(err) => tracing::debug!(%err, "library watch event error"),
@@ -215,5 +249,92 @@ fn event_rx_result(
     match message {
         Ok(event) => Outcome::Event(event),
         Err(_) => Outcome::Disconnected,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::windows::watcher_logic::{
+        FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM, is_hidden_or_system_attributes,
+        path_triggers_watch_rescan_with_attributes,
+    };
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_NORMAL, SetFileAttributesW};
+
+    fn set_attributes(path: &Path, attributes: u32) {
+        let wide: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        // SAFETY: `wide` is a NUL-terminated UTF-16 path for the lifetime of
+        // the call; failure is asserted below.
+        let ok = unsafe { SetFileAttributesW(wide.as_ptr(), attributes) };
+        assert_ne!(ok, 0, "SetFileAttributesW failed for {}", path.display());
+    }
+
+    #[test]
+    fn attributes_below_root_includes_hidden_or_system_ancestors_but_excludes_root() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().join("Library");
+        std::fs::create_dir(&root).expect("create root");
+
+        // A file with normal attributes inside a hidden directory is still a
+        // hidden watch entry because its ancestor directory is hidden.
+        let hidden_dir = root.join("Hidden Album");
+        std::fs::create_dir(&hidden_dir).expect("create hidden dir");
+        let visible_file = hidden_dir.join("clip.mp4");
+        std::fs::write(&visible_file, b"x").expect("write media");
+        set_attributes(&visible_file, FILE_ATTRIBUTE_NORMAL);
+        set_attributes(&hidden_dir, FILE_ATTRIBUTE_HIDDEN);
+        let hidden_ancestor_attributes = attributes_below_root(&visible_file, &root);
+        assert!(
+            is_hidden_or_system_attributes(hidden_ancestor_attributes),
+            "expected hidden ancestor attributes, got {hidden_ancestor_attributes:#x}"
+        );
+        assert!(!path_triggers_watch_rescan_with_attributes(
+            WatchEventKind::CLOSE_WRITE,
+            &visible_file,
+            &root,
+            hidden_ancestor_attributes,
+            true,
+            false
+        ));
+
+        // System-attribute ancestors are filtered the same way.
+        let system_dir = root.join("System Cache");
+        std::fs::create_dir(&system_dir).expect("create system dir");
+        let visible_file = system_dir.join("clip2.mp4");
+        std::fs::write(&visible_file, b"x").expect("write media");
+        set_attributes(&visible_file, FILE_ATTRIBUTE_NORMAL);
+        set_attributes(&system_dir, FILE_ATTRIBUTE_SYSTEM);
+        let system_ancestor_attributes = attributes_below_root(&visible_file, &root);
+        assert!(
+            is_hidden_or_system_attributes(system_ancestor_attributes),
+            "expected system ancestor attributes, got {system_ancestor_attributes:#x}"
+        );
+
+        // The watched root itself is excluded from the attribute OR, matching
+        // the dot-prefix rule: a visible file inside a hidden root triggers.
+        let hidden_root = temp.path().join("Hidden Library");
+        std::fs::create_dir(&hidden_root).expect("create hidden root");
+        set_attributes(&hidden_root, FILE_ATTRIBUTE_HIDDEN);
+        let visible_media = hidden_root.join("song.mp3");
+        std::fs::write(&visible_media, b"x").expect("write media");
+        set_attributes(&visible_media, FILE_ATTRIBUTE_NORMAL);
+        let root_excluded_attributes = attributes_below_root(&visible_media, &hidden_root);
+        assert!(
+            !is_hidden_or_system_attributes(root_excluded_attributes),
+            "watched root attributes must be excluded, got {root_excluded_attributes:#x}"
+        );
+        assert!(path_triggers_watch_rescan_with_attributes(
+            WatchEventKind::CLOSE_WRITE,
+            &visible_media,
+            &hidden_root,
+            root_excluded_attributes,
+            true,
+            false
+        ));
     }
 }

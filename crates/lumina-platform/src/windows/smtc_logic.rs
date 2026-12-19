@@ -14,7 +14,7 @@
 
 use lumina_core::PlaybackStatus;
 
-use crate::PlatformCommand;
+use crate::{LoopStatus, PlatformCommand};
 
 /// Fallback title when no non-empty track title is available.
 pub const DEFAULT_TITLE: &str = "Lumina Player";
@@ -45,6 +45,34 @@ pub const BUTTON_ID_PAUSE: i32 = 1;
 pub const BUTTON_ID_STOP: i32 = 2;
 pub const BUTTON_ID_NEXT: i32 = 6;
 pub const BUTTON_ID_PREVIOUS: i32 = 7;
+
+/// Raw values of `Windows.Media.MediaPlaybackAutoRepeatMode`.
+pub const AUTO_REPEAT_MODE_NONE: i32 = 0;
+pub const AUTO_REPEAT_MODE_TRACK: i32 = 1;
+pub const AUTO_REPEAT_MODE_LIST: i32 = 2;
+
+/// Media type reported through `SystemMediaTransportControlsDisplayUpdater`.
+///
+/// The shared `PlatformBridge::update` / [`SmtcState`] contract currently has
+/// no media-kind field, so [`super::smtc::SmtcService::update`] defaults to
+/// `Music`; [`super::smtc::SmtcService::update_with_media_type`] accepts an
+/// explicit type once the shared contract forwards video/audio kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum SmtcMediaType {
+    #[default]
+    Music,
+    Video,
+}
+
+impl SmtcMediaType {
+    /// Stable lowercase label used in logs/tests.
+    pub const fn as_label(self) -> &'static str {
+        match self {
+            Self::Music => "music",
+            Self::Video => "video",
+        }
+    }
+}
 
 /// SMTC playback status (the shared `PlaybackStatus` collapses to these three
 /// values; idle/loading map to stopped).
@@ -133,6 +161,16 @@ pub fn sanitize_metadata(title: &str, artist: Option<&str>, album: Option<&str>)
         artist: artist.and_then(sanitize_text),
         album: album.and_then(sanitize_text),
     }
+}
+
+/// Text mapped to `VideoDisplayProperties::SetSubtitle`.
+///
+/// Video display properties have no artist/album fields, so the artist (or
+/// album when no artist exists) becomes the subtitle line. An absent value
+/// yields an empty string so callers can always write the property and clear
+/// stale subtitle text across metadata updates.
+pub fn video_subtitle_text<'a>(artist: Option<&'a str>, album: Option<&'a str>) -> &'a str {
+    artist.or(album).unwrap_or("")
 }
 
 /// Timeline values converted to Windows `TimeSpan` ticks (100 ns units).
@@ -354,6 +392,40 @@ pub fn command_for_button(button: SmtcButton) -> PlatformCommand {
 /// Map a raw `SystemMediaTransportControlsButton` id to [`PlatformCommand`].
 pub fn command_for_button_id(button_id: i32) -> Option<PlatformCommand> {
     SmtcButton::from_raw_id(button_id).map(command_for_button)
+}
+
+/// Convert a requested SMTC position in 100 ns `TimeSpan` ticks to whole
+/// microseconds, clamping negative values to zero.
+pub fn micros_from_ticks(ticks: i64) -> i64 {
+    if ticks <= 0 { 0 } else { ticks / 10 }
+}
+
+/// Map a `PlaybackPositionChangeRequested` position (100 ns ticks) to the
+/// shared track-relative seek command (microseconds).
+pub fn command_for_position_ticks(ticks: i64) -> PlatformCommand {
+    PlatformCommand::SetPositionMicros(micros_from_ticks(ticks))
+}
+
+/// Map a `PlaybackRateChangeRequested` rate to the shared speed command,
+/// clamped to the supported playback-rate range.
+pub fn command_for_rate_change(rate: f64) -> PlatformCommand {
+    PlatformCommand::SetRate(sanitize_rate(rate))
+}
+
+/// Map a `ShuffleEnabledChangeRequested` value to the shared shuffle command.
+pub fn command_for_shuffle_enabled(enabled: bool) -> PlatformCommand {
+    PlatformCommand::SetShuffle(enabled)
+}
+
+/// Map a raw `MediaPlaybackAutoRepeatMode` value to the shared loop-status
+/// command. Unknown values return `None`.
+pub fn command_for_auto_repeat_mode(mode: i32) -> Option<PlatformCommand> {
+    match mode {
+        AUTO_REPEAT_MODE_NONE => Some(PlatformCommand::SetLoopStatus(LoopStatus::None)),
+        AUTO_REPEAT_MODE_TRACK => Some(PlatformCommand::SetLoopStatus(LoopStatus::Track)),
+        AUTO_REPEAT_MODE_LIST => Some(PlatformCommand::SetLoopStatus(LoopStatus::Playlist)),
+        _ => None,
+    }
 }
 
 /// Classification of SMTC/COM/WinRT failures. All SMTC failures are non-fatal

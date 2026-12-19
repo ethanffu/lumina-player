@@ -578,3 +578,124 @@ fn p2_localized_tray_state_track_changes_and_balloon_limits() {
     const { assert!(!notify_logic::ARTWORK_PATH_SUPPORTED) };
     assert!(!body_text.contains("cover.jpg"));
 }
+
+#[test]
+fn p3_taskbar_created_registration_name_is_nul_terminated_utf16() {
+    let wide = tray_logic::taskbar_created_message_wide();
+    assert_eq!(wide.last(), Some(&0));
+    assert_eq!(wide.iter().filter(|&&unit| unit == 0).count(), 1);
+    let decoded = String::from_utf16(&wide[..wide.len() - 1]).expect("valid UTF-16 message name");
+    assert_eq!(decoded, "TaskbarCreated");
+}
+
+#[test]
+fn p3_tray_window_dispatch_classifies_taskbar_created_and_window_messages() {
+    use tray_logic::{TrayWindowDispatch, dispatch_tray_window_message};
+
+    let registered = 0xC123;
+    assert_eq!(
+        dispatch_tray_window_message(registered, registered),
+        TrayWindowDispatch::TaskbarCreated
+    );
+    // Registration failure/disabled id (0) and mismatches fall through.
+    assert_eq!(
+        dispatch_tray_window_message(registered, 0),
+        TrayWindowDispatch::Default
+    );
+    assert_eq!(
+        dispatch_tray_window_message(registered + 1, registered),
+        TrayWindowDispatch::Default
+    );
+    assert_eq!(
+        dispatch_tray_window_message(0x0001, 0),
+        TrayWindowDispatch::Create
+    );
+    assert_eq!(
+        dispatch_tray_window_message(tray_logic::WM_TRAY_UPDATE, 0),
+        TrayWindowDispatch::Update
+    );
+    assert_eq!(
+        dispatch_tray_window_message(tray_logic::WM_TRAY_CALLBACK, 0),
+        TrayWindowDispatch::Callback
+    );
+    assert_eq!(
+        dispatch_tray_window_message(tray_logic::WM_TRAY_SHUTDOWN, 0),
+        TrayWindowDispatch::Shutdown
+    );
+    assert_eq!(
+        dispatch_tray_window_message(tray_logic::WM_CLOSE_MESSAGE, 0),
+        TrayWindowDispatch::Shutdown
+    );
+    assert_eq!(
+        dispatch_tray_window_message(tray_logic::WM_DESTROY_MESSAGE, 0),
+        TrayWindowDispatch::Destroy
+    );
+    assert_eq!(
+        dispatch_tray_window_message(0xFFFF, 0),
+        TrayWindowDispatch::Default
+    );
+    // A registered TaskbarCreated id is matched before fixed message ids.
+    assert_eq!(
+        dispatch_tray_window_message(tray_logic::WM_TRAY_UPDATE, tray_logic::WM_TRAY_UPDATE),
+        TrayWindowDispatch::TaskbarCreated
+    );
+}
+
+#[test]
+fn p3_notify_window_dispatch_routes_show_callback_close_destroy_and_taskbar_created() {
+    use notify_logic::{NotifyWindowDispatch, dispatch_notify_window_message};
+
+    let registered = 0xC456;
+    assert_eq!(
+        dispatch_notify_window_message(registered, registered),
+        NotifyWindowDispatch::TaskbarCreated
+    );
+    assert_eq!(
+        dispatch_notify_window_message(registered, 0),
+        NotifyWindowDispatch::Default
+    );
+    assert_eq!(
+        dispatch_notify_window_message(registered - 1, registered),
+        NotifyWindowDispatch::Default
+    );
+    assert_eq!(
+        dispatch_notify_window_message(0x0001, 0),
+        NotifyWindowDispatch::Create
+    );
+    assert_eq!(
+        dispatch_notify_window_message(notify_logic::WM_NOTIFY_SHOW, 0),
+        NotifyWindowDispatch::Show
+    );
+    assert_eq!(
+        dispatch_notify_window_message(notify_logic::WM_NOTIFY_CALLBACK, 0),
+        NotifyWindowDispatch::Callback
+    );
+    assert_eq!(
+        dispatch_notify_window_message(notify_logic::WM_CLOSE_MESSAGE, 0),
+        NotifyWindowDispatch::Close
+    );
+    assert_eq!(
+        dispatch_notify_window_message(notify_logic::WM_DESTROY_MESSAGE, 0),
+        NotifyWindowDispatch::Destroy
+    );
+    assert_eq!(
+        dispatch_notify_window_message(0x1234, 0),
+        NotifyWindowDispatch::Default
+    );
+}
+
+#[test]
+fn p3_balloon_click_callback_mapping_raises_on_vista_and_legacy_clicks() {
+    assert_eq!(notify_logic::NIN_BALLOONUSERCLICK_CALLBACK_LPARAM, 1029);
+    assert_eq!(notify_logic::WM_LBUTTONUP_CALLBACK_LPARAM, 0x0202);
+    assert!(notify_logic::is_balloon_click_lparam(1029));
+    assert!(notify_logic::is_balloon_click_lparam(0x0202));
+    // Balloon show/hide/timeout events and unrelated mouse messages do not
+    // raise the window.
+    for other in [0, 1026, 1027, 1028, 0x0200, 0x0201, 0x0203, 0x0204] {
+        assert!(
+            !notify_logic::is_balloon_click_lparam(other),
+            "lparam {other:#x}"
+        );
+    }
+}

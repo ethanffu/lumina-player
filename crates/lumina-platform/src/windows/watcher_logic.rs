@@ -5,11 +5,12 @@
 //! `crates/lumina-platform/tests/windows_watcher_logic.rs` with
 //! `#[path = "../src/windows/watcher_logic.rs"] mod watcher_logic;`.
 //!
-//! The Windows watcher passes normalized [`WatchEventKind`] flags and
+//! The Windows watcher passes normalized [`WatchEventKind`] flags,
+//! `GetFileAttributes`/`MetadataExt::file_attributes` results and
 //! `lumina_core::is_media_path` / `Path::is_dir` results into these helpers.
-//! Path containment and hidden-component checks compare Windows paths
-//! case-insensitively and accept either `\` or `/` separators so the same
-//! logic can be exercised on a non-Windows host.
+//! Path containment, hidden-component checks and attribute checks compare
+//! Windows paths case-insensitively and accept either `\` or `/` separators so
+//! the same logic can be exercised on a non-Windows host.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -19,6 +20,27 @@ use std::time::{Duration, Instant};
 pub const DEFAULT_DEBOUNCE: Duration = Duration::from_millis(1500);
 /// Minimum wait handed to the worker timer so a due entry is always polled.
 pub const MIN_TICK_WAIT: Duration = Duration::from_millis(1);
+
+/// Win32 `FILE_ATTRIBUTE_HIDDEN` (`GetFileAttributes`/`MetadataExt`).
+pub const FILE_ATTRIBUTE_HIDDEN: u32 = 0x0000_0002;
+/// Win32 `FILE_ATTRIBUTE_SYSTEM` (`GetFileAttributes`/`MetadataExt`).
+pub const FILE_ATTRIBUTE_SYSTEM: u32 = 0x0000_0004;
+
+/// True when raw Windows file attributes mark an entry as hidden or system.
+pub fn is_hidden_or_system_attributes(attributes: u32) -> bool {
+    attributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0
+}
+
+/// Resolved per-path facts supplied by the platform watcher.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct WatchPathInfo {
+    /// Raw Windows file attributes (`MetadataExt::file_attributes`), or zero.
+    pub attributes: u32,
+    /// `lumina_core::is_media_path` result.
+    pub is_media: bool,
+    /// `Path::is_dir` result.
+    pub is_dir: bool,
+}
 
 /// Normalized `notify` event kind for the Windows watcher.
 ///
@@ -236,16 +258,31 @@ pub fn is_hidden_watch_path(path: &Path, root: &Path) -> bool {
         })
 }
 
-/// Decide whether one changed path should trigger a rescan for `root`.
-///
-/// Mirrors the shared Linux watcher policy: access events other than
-/// close-for-write are ignored, hidden paths are ignored, media files and
-/// structural folder/rename/removal events trigger, and directory paths can
-/// trigger create/modify/remove events without a media extension.
+/// Decide whether one changed path should trigger a rescan for `root` without
+/// consulting Windows file attributes (the legacy/pure-path policy).
 pub fn path_triggers_watch_rescan(
     kind: WatchEventKind,
     path: &Path,
     root: &Path,
+    is_media: bool,
+    is_dir: bool,
+) -> bool {
+    path_triggers_watch_rescan_with_attributes(kind, path, root, 0, is_media, is_dir)
+}
+
+/// Decide whether one changed path should trigger a rescan for `root`.
+///
+/// Mirrors the shared Linux watcher policy: access events other than
+/// close-for-write are ignored, hidden paths (dot-prefixed components or
+/// Windows `FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM` attributes supplied
+/// by the caller) are ignored, media files and structural folder/rename/
+/// removal events trigger, and directory paths can trigger
+/// create/modify/remove events without a media extension.
+pub fn path_triggers_watch_rescan_with_attributes(
+    kind: WatchEventKind,
+    path: &Path,
+    root: &Path,
+    attributes: u32,
     is_media: bool,
     is_dir: bool,
 ) -> bool {
@@ -255,7 +292,7 @@ pub fn path_triggers_watch_rescan(
     if kind.is_access() && !kind.is_close_write() {
         return false;
     }
-    if is_hidden_watch_path(path, root) {
+    if is_hidden_watch_path(path, root) || is_hidden_or_system_attributes(attributes) {
         return false;
     }
     if kind.is_close_write() {
@@ -267,7 +304,8 @@ pub fn path_triggers_watch_rescan(
     kind.structural || (kind.directory_fallback && is_dir)
 }
 
-/// Record every root affected by a normalized event into `debounce`.
+/// Record every root affected by a normalized event into `debounce` without
+/// Windows attribute filtering (the legacy/pure-path policy).
 pub fn record_event_changes(
     kind: WatchEventKind,
     paths: &[PathBuf],
@@ -277,6 +315,30 @@ pub fn record_event_changes(
     is_media: impl Fn(&Path) -> bool,
     is_dir: impl Fn(&Path) -> bool,
 ) {
+    record_event_changes_with_attributes(kind, paths, roots, debounce, now, |path, _root| {
+        WatchPathInfo {
+            attributes: 0,
+            is_media: is_media(path),
+            is_dir: is_dir(path),
+        }
+    })
+}
+
+/// Record every root affected by a normalized event into `debounce`.
+///
+/// `info` resolves the raw Windows attributes and media/directory facts for
+/// `(path, root)`; the Windows watcher ORs the attributes of the event path
+/// and its ancestors below the watched root, so changes inside hidden/system
+/// directories are ignored too. Non-Windows tests inject a deterministic
+/// closure.
+pub fn record_event_changes_with_attributes(
+    kind: WatchEventKind,
+    paths: &[PathBuf],
+    roots: &[PathBuf],
+    debounce: &mut Debounce,
+    now: Instant,
+    info: impl Fn(&Path, &Path) -> WatchPathInfo,
+) {
     if kind.rescan {
         for root in roots {
             debounce.record(root.clone(), now);
@@ -285,7 +347,15 @@ pub fn record_event_changes(
     }
     for path in paths {
         for root in roots_for_path(path, roots) {
-            if path_triggers_watch_rescan(kind, path, &root, is_media(path), is_dir(path)) {
+            let facts = info(path, &root);
+            if path_triggers_watch_rescan_with_attributes(
+                kind,
+                path,
+                &root,
+                facts.attributes,
+                facts.is_media,
+                facts.is_dir,
+            ) {
                 debounce.record(root, now);
             }
         }

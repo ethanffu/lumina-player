@@ -297,3 +297,60 @@ pub fn decide_icon_operation(
         }
     }
 }
+
+/// Encode Explorer's broadcast message name `TaskbarCreated` as a
+/// NUL-terminated UTF-16 string for `RegisterWindowMessageW`.
+pub fn taskbar_created_message_wide() -> Vec<u16> {
+    "TaskbarCreated"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect()
+}
+
+/// True when `msg` equals the message id returned by `RegisterWindowMessageW`
+/// for `TaskbarCreated` (`registered` is zero when registration failed).
+pub fn is_taskbar_created_message(msg: u32, registered: u32) -> bool {
+    registered != 0 && msg == registered
+}
+
+/// Win32 `WM_CREATE` (`0x0001`) mirrored for pure dispatch helpers/tests.
+pub const WM_CREATE_MESSAGE: u32 = 0x0001;
+/// Win32 `WM_DESTROY` (`0x0002`) mirrored for pure dispatch helpers/tests.
+pub const WM_DESTROY_MESSAGE: u32 = 0x0002;
+/// Win32 `WM_CLOSE` (`0x0010`) mirrored for pure dispatch helpers/tests.
+pub const WM_CLOSE_MESSAGE: u32 = 0x0010;
+
+/// Classification of messages delivered to the hidden top-level tray window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayWindowDispatch {
+    TaskbarCreated,
+    Create,
+    Update,
+    Callback,
+    Shutdown,
+    Destroy,
+    Default,
+}
+
+/// Classify a window message for the tray worker window procedure.
+///
+/// `registered_taskbar_created` is the id returned by `RegisterWindowMessageW`
+/// (zero when registration failed) and is checked before fixed message ids.
+/// The tray worker window must be a hidden top-level window (never shown, not
+/// `HWND_MESSAGE`) so Explorer's broadcast `TaskbarCreated` message reaches it.
+pub fn dispatch_tray_window_message(
+    msg: u32,
+    registered_taskbar_created: u32,
+) -> TrayWindowDispatch {
+    if is_taskbar_created_message(msg, registered_taskbar_created) {
+        return TrayWindowDispatch::TaskbarCreated;
+    }
+    match msg {
+        WM_CREATE_MESSAGE => TrayWindowDispatch::Create,
+        WM_TRAY_UPDATE => TrayWindowDispatch::Update,
+        WM_TRAY_CALLBACK => TrayWindowDispatch::Callback,
+        WM_TRAY_SHUTDOWN | WM_CLOSE_MESSAGE => TrayWindowDispatch::Shutdown,
+        WM_DESTROY_MESSAGE => TrayWindowDispatch::Destroy,
+        _ => TrayWindowDispatch::Default,
+    }
+}

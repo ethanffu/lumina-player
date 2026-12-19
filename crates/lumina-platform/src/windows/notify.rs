@@ -2,8 +2,11 @@
 //!
 //! No WinRT/Windows App SDK toast dependency is used: notifications are shown
 //! as classic notification-area balloons (`NIF_INFO`) anchored to a dedicated
-//! hidden, message-only window on its own worker thread. The public contract
-//! mirrors the Linux `DesktopNotifier`:
+//! hidden top-level window on its own worker thread. The window is created
+//! without `WS_VISIBLE` and is never shown; it uses a null parent instead of
+//! `HWND_MESSAGE` because message-only windows do not receive Explorer's
+//! broadcast `TaskbarCreated` message. The public contract mirrors the Linux
+//! `DesktopNotifier`:
 //!
 //! * [`DesktopNotifier::start`] spawns the notification worker;
 //! * [`DesktopNotifier::notify`] queues a [`TrackNotification`] without
@@ -22,6 +25,18 @@
 //! Artwork paths are not supported by `NIF_INFO` balloons (only a local
 //! `HICON` via `hBalloonIcon` + `NIIF_USER`); [`TrackNotification::image_path`]
 //! is retained for parity with the Linux formatter but is not displayed.
+//! WinRT toast notifications (artwork, activation identity) are not used
+//! because the `windows` crate features/target dependencies are owned by the
+//! shared manifest; see `docs/WINDOWS.md`.
+//!
+//! Clicking the balloon/notification icon callback forwards
+//! [`PlatformCommand::Raise`] when the notifier was started with a command
+//! sender ([`DesktopNotifier::start_with_commands`]); the shared
+//! `PlatformBridge` wiring is requested separately in `docs/WINDOWS.md`. The
+//! hidden top-level worker window also handles Explorer's `TaskbarCreated`
+//! broadcast by forgetting the dropped hidden anchor icon so the next balloon
+//! re-adds it on demand; Explorer-restart recovery remains unverified on a
+//! real Windows 10/11 device.
 //! Pure formatting/truncation logic lives in `crate::windows::notify_logic`.
 
 use std::collections::VecDeque;
@@ -33,6 +48,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use crossbeam_channel::Sender;
 use windows_sys::Win32::Foundation::{
     ERROR_CLASS_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, WPARAM,
 };
@@ -43,26 +59,23 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA,
-    GetMessageW, GetWindowLongPtrW, HICON, HWND_MESSAGE, IDI_APPLICATION, LoadIconW, MSG,
-    PostMessageW, PostQuitMessage, RegisterClassExW, SetWindowLongPtrW, TranslateMessage,
-    UnregisterClassW, WM_CLOSE, WM_CREATE, WM_DESTROY, WNDCLASSEXW,
+    GetMessageW, GetWindowLongPtrW, HICON, MSG, PostMessageW, PostQuitMessage, RegisterClassExW,
+    RegisterWindowMessageW, SetWindowLongPtrW, TranslateMessage, UnregisterClassW, WM_CLOSE,
+    WNDCLASSEXW,
 };
 
-use crate::windows::notify_logic;
+use crate::PlatformCommand;
+use crate::windows::app_icon;
+use crate::windows::notify_logic::{self, WM_NOTIFY_CALLBACK, WM_NOTIFY_SHOW};
 pub use crate::windows::notify_logic::{
     APP_ICON, APP_NAME, ARTWORK_PATH_SUPPORTED, NOTIFICATION_TIMEOUT_MS, TrackNotification,
     format_track_notification, format_track_notification_with_fallback,
 };
+use crate::windows::tray_logic;
 
 const SHUTDOWN_WAIT_TIMEOUT: Duration = Duration::from_millis(500);
 const NOTIFY_ICON_ID: u32 = 1;
 const MAX_PENDING_NOTIFICATIONS: usize = 32;
-/// Internal message that asks the worker to show the next queued notification
-/// (`WM_APP + 16`).
-const WM_NOTIFY_SHOW: u32 = 0x8000 + 16;
-/// Private callback message for the hidden balloon anchor icon
-/// (`WM_APP + 17`).
-const WM_NOTIFY_CALLBACK: u32 = 0x8000 + 17;
 
 static NEXT_CLASS_ID: AtomicU32 = AtomicU32::new(0);
 
@@ -76,8 +89,18 @@ pub struct DesktopNotifier {
 }
 
 impl DesktopNotifier {
-    /// Spawn the notification worker thread.
+    /// Spawn the notification worker thread without a UI command sender.
     pub fn start() -> Self {
+        Self::start_internal(None)
+    }
+
+    /// Spawn the notification worker thread with the shared UI command sender
+    /// so clicking a balloon/notification forwards [`PlatformCommand::Raise`].
+    pub fn start_with_commands(commands: Sender<PlatformCommand>) -> Self {
+        Self::start_internal(Some(commands))
+    }
+
+    fn start_internal(commands: Option<Sender<PlatformCommand>>) -> Self {
         let queue = Arc::new(Mutex::new(VecDeque::new()));
         let hwnd = Arc::new(AtomicUsize::new(0));
         let (done_tx, done_rx) = std::sync::mpsc::sync_channel::<()>(1);
@@ -87,7 +110,7 @@ impl DesktopNotifier {
         let thread = thread::Builder::new()
             .name("lumina-win-notify".into())
             .spawn(move || {
-                run_notifier(worker_queue, worker_hwnd);
+                run_notifier(worker_queue, worker_hwnd, commands);
                 let _ = done_tx.send(());
             })
             .ok();
@@ -115,8 +138,8 @@ impl DesktopNotifier {
         }
         let hwnd = self.hwnd.load(Ordering::SeqCst);
         if hwnd != 0 {
-            // SAFETY: hwnd is a live message-only window owned by the notify
-            // worker; PostMessageW fails harmlessly if it has been destroyed.
+            // SAFETY: hwnd is a live worker window owned by the notify thread;
+            // PostMessageW fails harmlessly if it has been destroyed.
             unsafe {
                 PostMessageW(hwnd as HWND, WM_NOTIFY_SHOW, 0, 0);
             }
@@ -200,13 +223,19 @@ fn has_pending(queue: &Mutex<VecDeque<TrackNotification>>) -> bool {
 
 struct NotifyWindowContext {
     queue: Arc<Mutex<VecDeque<TrackNotification>>>,
+    commands: Option<Sender<PlatformCommand>>,
     hwnd: HWND,
     hicon: HICON,
+    taskbar_created: u32,
     icon_added: bool,
     window_alive: bool,
 }
 
-fn run_notifier(queue: Arc<Mutex<VecDeque<TrackNotification>>>, hwnd_slot: Arc<AtomicUsize>) {
+fn run_notifier(
+    queue: Arc<Mutex<VecDeque<TrackNotification>>>,
+    hwnd_slot: Arc<AtomicUsize>,
+    commands: Option<Sender<PlatformCommand>>,
+) {
     let class_name = wide(&format!(
         "LuminaPlayerNotifyWindow_{}_{}",
         std::process::id(),
@@ -214,8 +243,11 @@ fn run_notifier(queue: Arc<Mutex<VecDeque<TrackNotification>>>, hwnd_slot: Arc<A
     ));
     // SAFETY: null module name requests the current executable's module.
     let module = unsafe { GetModuleHandleW(null()) };
-    // SAFETY: loads the shared system application icon.
-    let hicon = unsafe { LoadIconW(null_mut(), IDI_APPLICATION) };
+    let app_icon = app_icon::AppIcon::load();
+    let hicon = app_icon.handle();
+    let taskbar_created_message = tray_logic::taskbar_created_message_wide();
+    // SAFETY: message name is NUL-terminated UTF-16 and lives for the call.
+    let taskbar_created = unsafe { RegisterWindowMessageW(taskbar_created_message.as_ptr()) };
 
     let window_class = WNDCLASSEXW {
         cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
@@ -248,13 +280,19 @@ fn run_notifier(queue: Arc<Mutex<VecDeque<TrackNotification>>>, hwnd_slot: Arc<A
 
     let mut context = NotifyWindowContext {
         queue: queue.clone(),
+        commands,
         hwnd: null_mut(),
         hicon,
+        taskbar_created,
         icon_added: false,
         window_alive: false,
     };
-    // SAFETY: `context` stays alive on this stack frame until after the
-    // window is destroyed and the message loop exits.
+    // Hidden top-level window (null parent, no `WS_VISIBLE`, never shown):
+    // unlike an `HWND_MESSAGE` message-only window, it receives Explorer's
+    // broadcast `TaskbarCreated` message. `context` stays alive on this stack
+    // frame until after the window is destroyed and the message loop exits;
+    // `app_icon` outlives the window and its icon handle is used by
+    // `context.hicon`.
     let hwnd = unsafe {
         CreateWindowExW(
             0,
@@ -265,7 +303,7 @@ fn run_notifier(queue: Arc<Mutex<VecDeque<TrackNotification>>>, hwnd_slot: Arc<A
             0,
             0,
             0,
-            HWND_MESSAGE,
+            null_mut(),
             null_mut(),
             module,
             &context as *const NotifyWindowContext as *const c_void,
@@ -429,15 +467,32 @@ unsafe extern "system" fn notify_window_proc(
     // SAFETY: GWLP_USERDATA stores a pointer to the stack context in
     // `run_notifier`, which outlives this window and its message loop.
     let context_ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut NotifyWindowContext;
-    let context = if context_ptr.is_null() {
+    let mut context = if context_ptr.is_null() {
         None
     } else {
         // SAFETY: pointer is valid for the window's lifetime.
         Some(unsafe { &mut *context_ptr })
     };
+    let taskbar_created = context
+        .as_deref()
+        .map_or(0, |context| context.taskbar_created);
 
-    match msg {
-        WM_CREATE => {
+    match notify_logic::dispatch_notify_window_message(msg, taskbar_created) {
+        notify_logic::NotifyWindowDispatch::TaskbarCreated => {
+            if let Some(context) = context.as_deref_mut() {
+                // Explorer restarted and dropped the hidden anchor icon;
+                // forget it and let the next balloon re-add it on demand.
+                context.icon_added = false;
+                if has_pending(&context.queue) {
+                    // SAFETY: hwnd is live; schedule the next queued balloon.
+                    unsafe {
+                        PostMessageW(hwnd, WM_NOTIFY_SHOW, 0, 0);
+                    }
+                }
+            }
+            0
+        }
+        notify_logic::NotifyWindowDispatch::Create => {
             // SAFETY: lParam is a CREATESTRUCTW pointer for WM_CREATE, and
             // lpCreateParams is the context pointer passed to CreateWindowExW.
             let pointer = unsafe {
@@ -456,7 +511,7 @@ unsafe extern "system" fn notify_window_proc(
             }
             0
         }
-        WM_NOTIFY_SHOW => {
+        notify_logic::NotifyWindowDispatch::Show => {
             if let Some(context) = context {
                 show_next_notification(context);
                 if has_pending(&context.queue) {
@@ -468,7 +523,17 @@ unsafe extern "system" fn notify_window_proc(
             }
             0
         }
-        WM_CLOSE => {
+        notify_logic::NotifyWindowDispatch::Callback => {
+            if let Some(context) = context
+                && wparam as u32 == NOTIFY_ICON_ID
+                && notify_logic::is_balloon_click_lparam(lparam as u32)
+                && let Some(commands) = &context.commands
+            {
+                let _ = commands.send(PlatformCommand::Raise);
+            }
+            0
+        }
+        notify_logic::NotifyWindowDispatch::Close => {
             // Stop the loop; cleanup below removes the icon before destroying
             // the window so NIM_DELETE uses a valid hwnd.
             // SAFETY: PostQuitMessage has no preconditions.
@@ -477,7 +542,7 @@ unsafe extern "system" fn notify_window_proc(
             }
             0
         }
-        WM_DESTROY => {
+        notify_logic::NotifyWindowDispatch::Destroy => {
             if let Some(context) = context {
                 context.window_alive = false;
             }
@@ -487,7 +552,7 @@ unsafe extern "system" fn notify_window_proc(
             }
             0
         }
-        _ => {
+        notify_logic::NotifyWindowDispatch::Default => {
             // SAFETY: forwards unhandled messages to the default window proc.
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }

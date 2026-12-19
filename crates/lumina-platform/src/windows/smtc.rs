@@ -21,6 +21,17 @@
 //!   pass a live top-level window handle (`hwnd as isize`).
 //! * `ButtonPressed` forwards Play/Pause/Stop/Next/Previous as
 //!   [`PlatformCommand`] values on the supplied channel.
+//! * `PlaybackPositionChangeRequested`, `PlaybackRateChangeRequested`,
+//!   `ShuffleEnabledChangeRequested` and `AutoRepeatModeChangeRequested` are
+//!   forwarded as the matching shared [`PlatformCommand`] variants when the
+//!   OS exposes them (best-effort; subscription failures are logged at debug
+//!   level and do not prevent SMTC startup). SMTC has no volume-change-request
+//!   event; [`PlatformCommand::SetVolumePercent`] is therefore not emitted
+//!   from SMTC.
+//! * `DisplayUpdater::SetType` defaults to `Music` because the shared
+//!   `PlatformBridge::update` / `SmtcState` contract has no media-kind field;
+//!   [`SmtcService::update_with_media_type`] accepts an explicit
+//!   [`SmtcMediaType::Video`] once that shared contract forwards media kind.
 //!
 //! # Required target dependency (Compass/Helm Item 69)
 //!
@@ -80,7 +91,9 @@ use std::sync::Mutex;
 use crossbeam_channel::Sender;
 use windows::Foundation::{TimeSpan, TypedEventHandler};
 use windows::Media::{
-    MediaPlaybackStatus, MediaPlaybackType, SystemMediaTransportControls,
+    AutoRepeatModeChangeRequestedEventArgs, MediaPlaybackStatus, MediaPlaybackType,
+    PlaybackPositionChangeRequestedEventArgs, PlaybackRateChangeRequestedEventArgs,
+    ShuffleEnabledChangeRequestedEventArgs, SystemMediaTransportControls,
     SystemMediaTransportControlsButtonPressedEventArgs, SystemMediaTransportControlsDisplayUpdater,
     SystemMediaTransportControlsTimelineProperties,
 };
@@ -93,7 +106,9 @@ use windows::Win32::System::WinRT::ISystemMediaTransportControlsInterop;
 use windows::core::{GUID, HSTRING, Result as WindowsResult};
 
 use crate::windows::smtc_logic::{self, SmtcTimeline};
-pub use crate::windows::smtc_logic::{SmtcButton, SmtcMetadata, SmtcPlaybackStatus, SmtcState};
+pub use crate::windows::smtc_logic::{
+    SmtcButton, SmtcMediaType, SmtcMetadata, SmtcPlaybackStatus, SmtcState,
+};
 use crate::{PlatformCommand, PlatformError};
 
 /// `CLSID_SystemMediaTransportControlsInterop`
@@ -136,12 +151,45 @@ impl Drop for ComApartment {
     }
 }
 
+struct SmtcTokens {
+    button: Option<i64>,
+    position: Option<i64>,
+    rate: Option<i64>,
+    shuffle: Option<i64>,
+    repeat: Option<i64>,
+}
+
+impl SmtcTokens {
+    fn remove_all(&mut self, controls: &SystemMediaTransportControls) {
+        if let Some(token) = self.button.take() {
+            let _ = controls.RemoveButtonPressed(token);
+        }
+        if let Some(token) = self.position.take() {
+            let _ = controls.RemovePlaybackPositionChangeRequested(token);
+        }
+        if let Some(token) = self.rate.take() {
+            let _ = controls.RemovePlaybackRateChangeRequested(token);
+        }
+        if let Some(token) = self.shuffle.take() {
+            let _ = controls.RemoveShuffleEnabledChangeRequested(token);
+        }
+        if let Some(token) = self.repeat.take() {
+            let _ = controls.RemoveAutoRepeatModeChangeRequested(token);
+        }
+    }
+}
+
+struct CachedSmtcUpdate {
+    state: SmtcState,
+    media_type: SmtcMediaType,
+}
+
 struct SmtcInner {
     controls: SystemMediaTransportControls,
     updater: SystemMediaTransportControlsDisplayUpdater,
     timeline: SystemMediaTransportControlsTimelineProperties,
-    button_token: Option<i64>,
-    cache: Mutex<Option<SmtcState>>,
+    tokens: SmtcTokens,
+    cache: Mutex<Option<CachedSmtcUpdate>>,
 }
 
 /// Running SMTC provider. Dropping the service (or calling
@@ -183,10 +231,20 @@ impl SmtcService {
         })
     }
 
-    /// Push normalized playback state to SMTC. Redundant updates are skipped
-    /// and each WinRT property is only touched when its corresponding value
-    /// changed significantly.
+    /// Push normalized playback state to SMTC using the default `Music` media
+    /// type (the shared update contract has no media-kind field yet).
+    /// Redundant updates are skipped and each WinRT property is only touched
+    /// when its corresponding value changed significantly.
     pub fn update(&self, state: &SmtcState) {
+        self.update_with_media_type(state, SmtcMediaType::Music);
+    }
+
+    /// Push normalized playback state with an explicit media type.
+    ///
+    /// Switching between `Music` and `Video` always refreshes display
+    /// metadata. Redundant updates are skipped and each WinRT property is only
+    /// touched when its corresponding value changed significantly.
+    pub fn update_with_media_type(&self, state: &SmtcState, media_type: SmtcMediaType) {
         let Some(inner) = self.state.as_ref() else {
             return;
         };
@@ -196,21 +254,25 @@ impl SmtcService {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let previous = cache.as_ref();
-        if previous
-            .is_some_and(|previous| smtc_logic::same_significant_normalized(previous, &normalized))
-        {
+        if previous.is_some_and(|previous| {
+            previous.media_type == media_type
+                && smtc_logic::same_significant_normalized(&previous.state, &normalized)
+        }) {
             return;
         }
-        let metadata_changed = previous
-            .is_none_or(|previous| !smtc_logic::same_metadata_normalized(previous, &normalized));
-        let status_changed =
-            previous.is_none_or(|previous| previous.playback_status != normalized.playback_status);
-        let timeline_changed = previous
-            .is_none_or(|previous| !smtc_logic::same_timeline_normalized(previous, &normalized));
+        let metadata_changed = previous.is_none_or(|previous| {
+            previous.media_type != media_type
+                || !smtc_logic::same_metadata_normalized(&previous.state, &normalized)
+        });
+        let status_changed = previous
+            .is_none_or(|previous| previous.state.playback_status != normalized.playback_status);
+        let timeline_changed = previous.is_none_or(|previous| {
+            !smtc_logic::same_timeline_normalized(&previous.state, &normalized)
+        });
         let rate_changed = previous
-            .is_none_or(|previous| !smtc_logic::same_rate_normalized(previous, &normalized));
+            .is_none_or(|previous| !smtc_logic::same_rate_normalized(&previous.state, &normalized));
 
-        if metadata_changed && let Err(err) = apply_metadata(inner, &normalized) {
+        if metadata_changed && let Err(err) = apply_metadata(inner, &normalized, media_type) {
             tracing::debug!(%err, "SMTC metadata update failed");
         }
         if status_changed {
@@ -230,16 +292,17 @@ impl SmtcService {
             let err = windows_error("SetPlaybackRate", err);
             tracing::debug!(%err, "SMTC playback rate update failed");
         }
-        *cache = Some(normalized);
+        *cache = Some(CachedSmtcUpdate {
+            state: normalized,
+            media_type,
+        });
     }
 
-    /// Clear metadata, disable controls, unregister the button handler and
+    /// Clear metadata, disable controls, unregister all event handlers and
     /// release all WinRT/COM references. Idempotent; also called by `Drop`.
     pub fn shutdown(&mut self) {
         if let Some(mut inner) = self.state.take() {
-            if let Some(token) = inner.button_token.take() {
-                let _ = inner.controls.RemoveButtonPressed(token);
-            }
+            inner.tokens.remove_all(&inner.controls);
             let _ = inner.updater.ClearAll();
             let _ = inner.updater.Update();
             let _ = inner
@@ -301,7 +364,7 @@ fn create_controls(
     let timeline = SystemMediaTransportControlsTimelineProperties::new()
         .map_err(|err| windows_error("TimelineProperties", err))?;
 
-    let commands = sender;
+    let button_commands = sender.clone();
     let handler = TypedEventHandler::<
         SystemMediaTransportControls,
         SystemMediaTransportControlsButtonPressedEventArgs,
@@ -310,16 +373,93 @@ fn create_controls(
             && let Ok(button) = args.Button()
             && let Some(command) = smtc_logic::command_for_button_id(button.0)
         {
-            let _ = commands.send(command);
+            let _ = button_commands.send(command);
         }
         Ok(())
     });
     let button_token = controls
         .ButtonPressed(&handler)
         .map_err(|err| windows_error("ButtonPressed handler", err))?;
+    let mut tokens = SmtcTokens {
+        button: Some(button_token),
+        position: None,
+        rate: None,
+        shuffle: None,
+        repeat: None,
+    };
+
+    let position_commands = sender.clone();
+    let position_handler = TypedEventHandler::<
+        SystemMediaTransportControls,
+        PlaybackPositionChangeRequestedEventArgs,
+    >::new(move |_sender, args| {
+        if let Ok(args) = args.ok()
+            && let Ok(position) = args.RequestedPlaybackPosition()
+        {
+            let _ =
+                position_commands.send(smtc_logic::command_for_position_ticks(position.Duration));
+        }
+        Ok(())
+    });
+    tokens.position = subscribe_optional_event(
+        "PlaybackPositionChangeRequested",
+        controls.PlaybackPositionChangeRequested(&position_handler),
+    );
+
+    let rate_commands = sender.clone();
+    let rate_handler = TypedEventHandler::<
+        SystemMediaTransportControls,
+        PlaybackRateChangeRequestedEventArgs,
+    >::new(move |_sender, args| {
+        if let Ok(args) = args.ok()
+            && let Ok(rate) = args.RequestedPlaybackRate()
+        {
+            let _ = rate_commands.send(smtc_logic::command_for_rate_change(rate));
+        }
+        Ok(())
+    });
+    tokens.rate = subscribe_optional_event(
+        "PlaybackRateChangeRequested",
+        controls.PlaybackRateChangeRequested(&rate_handler),
+    );
+
+    let shuffle_commands = sender.clone();
+    let shuffle_handler = TypedEventHandler::<
+        SystemMediaTransportControls,
+        ShuffleEnabledChangeRequestedEventArgs,
+    >::new(move |_sender, args| {
+        if let Ok(args) = args.ok()
+            && let Ok(shuffle) = args.RequestedShuffleEnabled()
+        {
+            let _ = shuffle_commands.send(smtc_logic::command_for_shuffle_enabled(shuffle));
+        }
+        Ok(())
+    });
+    tokens.shuffle = subscribe_optional_event(
+        "ShuffleEnabledChangeRequested",
+        controls.ShuffleEnabledChangeRequested(&shuffle_handler),
+    );
+
+    let repeat_commands = sender.clone();
+    let repeat_handler = TypedEventHandler::<
+        SystemMediaTransportControls,
+        AutoRepeatModeChangeRequestedEventArgs,
+    >::new(move |_sender, args| {
+        if let Ok(args) = args.ok()
+            && let Ok(mode) = args.RequestedAutoRepeatMode()
+            && let Some(command) = smtc_logic::command_for_auto_repeat_mode(mode.0)
+        {
+            let _ = repeat_commands.send(command);
+        }
+        Ok(())
+    });
+    tokens.repeat = subscribe_optional_event(
+        "AutoRepeatModeChangeRequested",
+        controls.AutoRepeatModeChangeRequested(&repeat_handler),
+    );
 
     if let Err(err) = configure_controls(&controls) {
-        let _ = controls.RemoveButtonPressed(button_token);
+        tokens.remove_all(&controls);
         let _ = controls.SetIsPlayEnabled(false);
         let _ = controls.SetIsPauseEnabled(false);
         let _ = controls.SetIsStopEnabled(false);
@@ -333,9 +473,20 @@ fn create_controls(
         controls,
         updater,
         timeline,
-        button_token: Some(button_token),
+        tokens,
         cache: Mutex::new(None),
     })
+}
+
+fn subscribe_optional_event(name: &'static str, result: WindowsResult<i64>) -> Option<i64> {
+    match result {
+        Ok(token) => Some(token),
+        Err(err) => {
+            let err = windows_error(name, err);
+            tracing::debug!(%err, "SMTC optional event handler unavailable");
+            None
+        }
+    }
 }
 
 fn configure_controls(controls: &SystemMediaTransportControls) -> Result<(), PlatformError> {
@@ -363,27 +514,62 @@ fn configure_controls(controls: &SystemMediaTransportControls) -> Result<(), Pla
     Ok(())
 }
 
-fn apply_metadata(inner: &SmtcInner, state: &SmtcState) -> Result<(), PlatformError> {
+fn media_playback_type(media_type: SmtcMediaType) -> MediaPlaybackType {
+    match media_type {
+        SmtcMediaType::Music => MediaPlaybackType::Music,
+        SmtcMediaType::Video => MediaPlaybackType::Video,
+    }
+}
+
+fn apply_metadata(
+    inner: &SmtcInner,
+    state: &SmtcState,
+    media_type: SmtcMediaType,
+) -> Result<(), PlatformError> {
     inner
         .updater
-        .SetType(MediaPlaybackType::Music)
+        .SetType(media_playback_type(media_type))
         .map_err(|err| windows_error("set media type", err))?;
-    let music = inner
-        .updater
-        .MusicProperties()
-        .map_err(|err| windows_error("MusicProperties", err))?;
-    let title = HSTRING::from(state.title.as_str());
-    music
-        .SetTitle(&title)
-        .map_err(|err| windows_error("set title", err))?;
-    let artist = HSTRING::from(state.artist.as_deref().unwrap_or_default());
-    music
-        .SetArtist(&artist)
-        .map_err(|err| windows_error("set artist", err))?;
-    let album = HSTRING::from(state.album.as_deref().unwrap_or_default());
-    music
-        .SetAlbumTitle(&album)
-        .map_err(|err| windows_error("set album", err))?;
+    match media_type {
+        SmtcMediaType::Music => {
+            let music = inner
+                .updater
+                .MusicProperties()
+                .map_err(|err| windows_error("MusicProperties", err))?;
+            let title = HSTRING::from(state.title.as_str());
+            music
+                .SetTitle(&title)
+                .map_err(|err| windows_error("set title", err))?;
+            let artist = HSTRING::from(state.artist.as_deref().unwrap_or_default());
+            music
+                .SetArtist(&artist)
+                .map_err(|err| windows_error("set artist", err))?;
+            let album = HSTRING::from(state.album.as_deref().unwrap_or_default());
+            music
+                .SetAlbumTitle(&album)
+                .map_err(|err| windows_error("set album", err))?;
+        }
+        SmtcMediaType::Video => {
+            let video = inner
+                .updater
+                .VideoProperties()
+                .map_err(|err| windows_error("VideoProperties", err))?;
+            let title = HSTRING::from(state.title.as_str());
+            video
+                .SetTitle(&title)
+                .map_err(|err| windows_error("set video title", err))?;
+            // Video properties have no artist/album fields; surface the artist
+            // (or album when no artist exists) as the subtitle line. Always
+            // write the property (empty when absent) so stale subtitle text is
+            // cleared across metadata updates.
+            let subtitle_text =
+                smtc_logic::video_subtitle_text(state.artist.as_deref(), state.album.as_deref());
+            let subtitle = HSTRING::from(subtitle_text);
+            video
+                .SetSubtitle(&subtitle)
+                .map_err(|err| windows_error("set video subtitle", err))?;
+        }
+    }
     inner
         .updater
         .Update()
