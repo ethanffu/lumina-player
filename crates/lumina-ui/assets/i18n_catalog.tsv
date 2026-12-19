@@ -653,6 +653,9 @@ QueueDeduplicate	common	Deduplicate	去重
 LibrarySortName	common	Name	名称
 LibrarySortRecent	common	Recent	最近
 LibrarySortDuration	common	Duration	时长
+LibrarySortAscending	common	Ascending	升序
+LibrarySortDescending	common	Descending	降序
+PlaylistsTitle	common	Playlists	播放列表
 LibraryMatchedCount	common	{0} matched	{0} 项匹配
 LibraryLoadMore	common	Load more	加载更多
 StatsDeband	common	Debanding	去色带
