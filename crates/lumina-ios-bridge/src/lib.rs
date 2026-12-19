@@ -24,8 +24,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use crossbeam_channel::Receiver;
 use lumina_backend_ios::{
-    BridgeEvent, BridgeEventsResponse, BridgeSnapshot, IosBackend, IosCapabilities, execute_action,
-    parse_bridge_action, parse_ios_event,
+    AppearanceSnapshotDto, BridgeEvent, BridgeEventsResponse, BridgeSnapshot, IosBackend,
+    IosCapabilities, execute_host_action, parse_bridge_action, parse_ios_event,
 };
 use lumina_core::config::{AppPaths, CONFIG_FILE_NAME, DATABASE_FILE_NAME};
 use lumina_core::{
@@ -321,6 +321,7 @@ fn init_inner(options_json: &str) -> Result<String, String> {
     };
 
     let backend = Arc::new(IosBackend::new());
+    backend.set_initial_subtitle_config(&config.subtitles);
     let event_rx = backend.subscribe_events();
     let backend_trait: Arc<dyn PlaybackBackend> = backend.clone();
     let controller =
@@ -377,11 +378,16 @@ pub extern "C" fn lumina_ios_snapshot() -> *mut c_char {
             return Err(not_initialized());
         };
         let state = &send_state.0;
+        let position = state.controller.snapshot().position;
+        let projection = state.backend.subtitle_projection(position);
+        let appearance = AppearanceSnapshotDto::from_config(&state.controller.config().appearance);
         let snapshot = BridgeSnapshot::project(
             state.controller.snapshot(),
             state.controller.playlist(),
             state.backend.viewport(),
-        );
+        )
+        .with_subtitle_projection(&projection)
+        .with_appearance(appearance);
         Ok(serialize_or_error(&snapshot))
     });
     into_c_string(json)
@@ -398,12 +404,13 @@ pub extern "C" fn lumina_ios_dispatch(action_json: *const c_char) -> *mut c_char
         };
         let action = parse_bridge_action(&input)?;
         let state = &mut send_state.0;
-        let mut events: Vec<BridgeEvent> = execute_action(&mut state.controller, action)
-            .into_iter()
-            .map(BridgeEvent::from)
-            .collect();
+        let outcome = execute_host_action(&mut state.controller, &state.backend, action);
+        let mut events = outcome.events;
         state.pump_backend_events(&mut events);
-        Ok(serialize_or_error(&BridgeEventsResponse::new(events)))
+        Ok(serialize_or_error(&BridgeEventsResponse::with_discovery(
+            events,
+            outcome.subtitle_discovery,
+        )))
     });
     into_c_string(json)
 }

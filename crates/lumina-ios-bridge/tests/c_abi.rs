@@ -150,7 +150,12 @@ fn version_is_static_c_string_and_null_safety() {
     let capabilities = unsafe { take_json(lumina_ios_capabilities()) };
     assert_eq!(capabilities["api_version"], 1);
     assert_eq!(capabilities["volume_max_percent"], 100);
-    assert_eq!(capabilities["supports_external_subtitle"], false);
+    assert_eq!(capabilities["supports_external_subtitle"], true);
+    assert_eq!(capabilities["supports_subtitle_style"], true);
+    assert_eq!(capabilities["supports_themes"], true);
+    assert_eq!(capabilities["supports_locale"], true);
+    assert_eq!(capabilities["supports_shortcuts"], true);
+    assert_eq!(capabilities["supports_subtitle_delay"], false);
     assert_eq!(capabilities["supports_chapters"], false);
     assert_eq!(capabilities["supports_screenshot"], false);
     assert_eq!(capabilities["supports_video_transform"], false);
@@ -180,6 +185,8 @@ fn version_is_static_c_string_and_null_safety() {
         "network_uri_source",
         "audio_track_selection",
         "subtitle_track_selection",
+        "external_subtitles",
+        "subtitle_style",
         "ab_loop",
     ] {
         assert!(
@@ -191,7 +198,7 @@ fn version_is_static_c_string_and_null_safety() {
         "file_descriptor_source",
         "volume_boost",
         "secondary_subtitle",
-        "external_subtitles",
+        "subtitle_delay",
         "chapters",
         "screenshot",
         "video_transform",
@@ -220,10 +227,46 @@ fn version_is_static_c_string_and_null_safety() {
             .iter()
             .any(|command| command == "set_subtitle_track")
     );
+    assert_eq!(
+        capabilities["parityCapabilities"]["features"],
+        json!([
+            "subtitle_discovery",
+            "subtitle_basic_styling",
+            "themes",
+            "locale",
+            "shortcuts"
+        ])
+    );
+    assert_eq!(capabilities["p2Capabilities"]["themes_locale"], true);
+    assert_eq!(
+        capabilities["p2Capabilities"]["keyboard_pointer_shortcuts"],
+        true
+    );
+    assert_eq!(
+        capabilities["exemptions"]["glsl_shaders_mpv_filters"]["supported"],
+        false
+    );
+    assert_eq!(
+        capabilities["exemptions"]["ytdlp_stream_resolution"]["supported"],
+        false
+    );
+    assert_eq!(
+        capabilities["exemptions"]["ffmpeg_cli_dependent_features"]["supported"],
+        false
+    );
+    for present in ["add_external_subtitle", "update_subtitle_style"] {
+        assert!(
+            capabilities["supported_commands"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|command| command == present),
+            "supported command {present} must be advertised"
+        );
+    }
     for absent in [
         "seek_chapter",
         "take_screenshot",
-        "add_external_subtitle",
         "set_video_transform",
         "set_video_adjustments",
     ] {
@@ -739,5 +782,286 @@ fn conflicting_reinit_after_shutdown_returns_already_initialized() {
     // Re-initializing with the original directories works after shutdown.
     let reinit = init(temp);
     assert_eq!(reinit["ok"], true);
+    reset();
+}
+
+#[test]
+fn subtitle_discovery_overlay_style_and_appearance_persist_through_c_abi() {
+    let _lock = test_lock();
+    reset();
+    let temp = fresh_temp();
+    let init_response = init(temp);
+    assert_eq!(init_response["ok"], true);
+
+    let media_path = temp.path().join("movie.mp4");
+    std::fs::write(&media_path, b"video").unwrap();
+    let subtitle_path = temp.path().join("movie.en.srt");
+    std::fs::write(
+        &subtitle_path,
+        "1\n00:00:01,000 --> 00:00:02,000\nFirst line\n\n2\n00:00:03,000 --> 00:00:04,000\nSecond line\n",
+    )
+    .unwrap();
+
+    let open = call_with_arg(
+        lumina_ios_dispatch,
+        &json!({"action": "open_source", "source": {"local_path": media_path}}).to_string(),
+    );
+    assert!(open["events"].is_array());
+    let ops = unsafe { take_json(lumina_ios_poll_ops()) };
+    let generation = ops.as_array().unwrap()[0]["generation"].as_u64().unwrap();
+    let prepared = call_with_arg(
+        lumina_ios_on_host_event,
+        &json!({
+            "generation": generation,
+            "type": "prepared",
+            "duration_secs": 10.0,
+            "width": 640,
+            "height": 360,
+            "has_video": true,
+            "has_audio": true,
+            "title": "Movie"
+        })
+        .to_string(),
+    );
+    assert!(prepared["events"].is_array());
+
+    // Discovery returns candidate DTOs additively on the dispatch response.
+    let discovery = call_with_arg(
+        lumina_ios_dispatch,
+        &json!({
+            "action": "discover_external_subtitles",
+            "media_uri": media_path.to_string_lossy(),
+            "preferred_languages": ["en"]
+        })
+        .to_string(),
+    );
+    let candidates = discovery["subtitle_discovery"]["candidates"]
+        .as_array()
+        .expect("subtitle discovery response");
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0]["display_name"], "movie.en.srt");
+    assert_eq!(candidates[0]["language"], "en");
+    assert_eq!(candidates[0]["format"], "srt");
+    assert_eq!(candidates[0]["match_score"], 100);
+    assert_eq!(discovery["subtitle_discovery"]["scanned_directories"], 1);
+
+    // Invalid subtitle paths warn instead of emitting a success OSD.
+    let bad = call_with_arg(
+        lumina_ios_dispatch,
+        &json!({
+            "action": "add_external_subtitle",
+            "path": temp.path().join("missing.srt")
+        })
+        .to_string(),
+    );
+    let bad_events = bad["events"].as_array().unwrap();
+    assert!(bad_events.iter().any(|event| {
+        event["event"] == "osd"
+            && event["kind"] == "warning"
+            && event["text"]
+                .as_str()
+                .is_some_and(|text| text.starts_with("ios:"))
+    }));
+    assert!(!bad_events.iter().any(|event| {
+        event["event"] == "osd"
+            && event["text"]
+                .as_str()
+                .is_some_and(|text| text.starts_with("Subtitle loaded:"))
+    }));
+
+    // Loading a valid external subtitle parses cues and enqueues the host op.
+    let loaded = call_with_arg(
+        lumina_ios_dispatch,
+        &json!({"action": "add_external_subtitle", "path": subtitle_path}).to_string(),
+    );
+    assert!(loaded["events"].as_array().unwrap().iter().any(|event| {
+        event["event"] == "osd" && event["text"] == "Subtitle loaded: movie.en.srt"
+    }));
+    assert!(
+        loaded["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| { event["event"] == "subtitle_changed" && event["cue_count"] == 2 })
+    );
+    let ops = unsafe { take_json(lumina_ios_poll_ops()) };
+    assert!(ops.as_array().unwrap().iter().any(|op| {
+        op["op"] == "add_external_subtitle"
+            && op["path"] == subtitle_path.to_string_lossy().as_ref()
+    }));
+
+    // Position events drive the Rust-computed active cue in the snapshot.
+    let positioned = call_with_arg(
+        lumina_ios_on_host_event,
+        &json!({
+            "generation": generation,
+            "type": "position",
+            "position_secs": 3.5,
+            "duration_secs": 10.0
+        })
+        .to_string(),
+    );
+    assert!(positioned["events"].is_array());
+    let snapshot = unsafe { take_json(lumina_ios_snapshot()) };
+    assert_eq!(snapshot["position"], 3.5);
+    assert_eq!(snapshot["subtitle_overlay"]["cue_count"], 2);
+    assert_eq!(
+        snapshot["subtitle_overlay"]["active_cue"]["text"],
+        "Second line"
+    );
+    assert_eq!(snapshot["subtitle_overlay"]["active_cue"]["index"], 1);
+    assert_eq!(
+        snapshot["subtitle_candidates"][0]["display_name"],
+        "movie.en.srt"
+    );
+
+    // Style changes persist into config.toml and the snapshot.
+    let style = json!({
+        "action": "set_subtitle_style",
+        "style": {
+            "font_family": "Helvetica",
+            "font_scale_percent": 150.0,
+            "text_color_rgb": 16707072,
+            "background_color_rgb": 0,
+            "background_opacity_percent": 60.0,
+            "outline_color_rgb": 1193046,
+            "outline_enabled": true,
+            "bold": true,
+            "italic": false,
+            "alignment": "middle",
+            "vertical_margin_percent": 12.0
+        }
+    });
+    let styled = call_with_arg(lumina_ios_dispatch, &style.to_string());
+    assert!(
+        styled["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| { event["event"] == "subtitle_style_changed" })
+    );
+    let snapshot = unsafe { take_json(lumina_ios_snapshot()) };
+    assert_eq!(snapshot["subtitle_style"]["font_scale_percent"], 150.0);
+    assert_eq!(snapshot["subtitle_style"]["bold"], true);
+    assert_eq!(
+        snapshot["subtitle_style"]["background_opacity_percent"],
+        60.0
+    );
+    let config_text = std::fs::read_to_string(temp.path().join("config/config.toml")).unwrap();
+    assert!(config_text.contains("scale = 1.5"), "{config_text}");
+    assert!(config_text.contains("bold = true"), "{config_text}");
+
+    // Selecting null disables the external overlay.
+    let disabled = call_with_arg(
+        lumina_ios_dispatch,
+        &json!({"action": "select_external_subtitle", "path": null}).to_string(),
+    );
+    assert!(
+        disabled["events"].as_array().unwrap().iter().any(|event| {
+            event["event"] == "osd" && event["text"] == "External subtitle disabled"
+        })
+    );
+    let snapshot = unsafe { take_json(lumina_ios_snapshot()) };
+    assert!(snapshot.get("subtitle_overlay").is_none());
+
+    // Appearance changes persist and are projected in the snapshot.
+    let appearance = call_with_arg(
+        lumina_ios_dispatch,
+        &json!({
+            "action": "set_appearance",
+            "language": "zh_cn",
+            "theme_mode": "dark",
+            "accent_color": "violet"
+        })
+        .to_string(),
+    );
+    assert!(
+        appearance["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| {
+                event["event"] == "appearance_changed"
+                    && event["language"] == "zh_cn"
+                    && event["theme_mode"] == "dark"
+                    && event["accent_color"] == "violet"
+            })
+    );
+    let snapshot = unsafe { take_json(lumina_ios_snapshot()) };
+    assert_eq!(snapshot["appearance"]["language"], "zh_cn");
+    assert_eq!(snapshot["appearance"]["theme_mode"], "dark");
+    assert_eq!(snapshot["appearance"]["accent_color"], "violet");
+
+    // Re-init reloads persisted style and appearance from config.toml.
+    let shutdown = unsafe { take_json(lumina_ios_shutdown()) };
+    assert_eq!(shutdown, json!({"ok": true}));
+    let reinit = init(temp);
+    assert_eq!(reinit["ok"], true);
+    let snapshot = unsafe { take_json(lumina_ios_snapshot()) };
+    assert_eq!(snapshot["subtitle_style"]["font_scale_percent"], 150.0);
+    assert_eq!(snapshot["subtitle_style"]["bold"], true);
+    assert_eq!(snapshot["subtitle_style"]["vertical_margin_percent"], 12.0);
+    assert_eq!(snapshot["appearance"]["language"], "zh_cn");
+    assert_eq!(snapshot["appearance"]["theme_mode"], "dark");
+    assert_eq!(snapshot["appearance"]["accent_color"], "violet");
+    reset();
+}
+
+#[test]
+fn subtitle_style_boundary_clamps_and_persists_across_reinit() {
+    let _lock = test_lock();
+    reset();
+    let temp = fresh_temp();
+    let init_response = init(temp);
+    assert_eq!(init_response["ok"], true);
+
+    let action = json!({
+        "action": "set_subtitle_style",
+        "style": {
+            "font_family": "Helvetica",
+            "font_scale_percent": 300.0,
+            "text_color_rgb": 16772608,
+            "background_color_rgb": 0,
+            "background_opacity_percent": 100.0,
+            "outline_color_rgb": 1193046,
+            "outline_enabled": true,
+            "bold": true,
+            "italic": false,
+            "alignment": "middle",
+            "vertical_margin_percent": 50.0
+        }
+    });
+    let response = call_with_arg(lumina_ios_dispatch, &action.to_string());
+    assert!(response["events"].is_array());
+    assert!(
+        !response["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| { event["event"] == "osd" && event["kind"] == "warning" })
+    );
+
+    let snapshot = unsafe { take_json(lumina_ios_snapshot()) };
+    assert_eq!(snapshot["subtitle_style"]["font_scale_percent"], 250.0);
+    assert_eq!(
+        snapshot["subtitle_style"]["background_opacity_percent"],
+        85.0
+    );
+    let config_text = std::fs::read_to_string(temp.path().join("config/config.toml")).unwrap();
+    assert!(config_text.contains("scale = 2.5"), "{config_text}");
+    assert!(config_text.contains("bg_opacity = 0.85"), "{config_text}");
+
+    let shutdown = unsafe { take_json(lumina_ios_shutdown()) };
+    assert_eq!(shutdown, json!({"ok": true}));
+    let reinit = init(temp);
+    assert_eq!(reinit["ok"], true);
+    let snapshot = unsafe { take_json(lumina_ios_snapshot()) };
+    assert_eq!(snapshot["subtitle_style"]["font_scale_percent"], 250.0);
+    assert_eq!(
+        snapshot["subtitle_style"]["background_opacity_percent"],
+        85.0
+    );
+    assert_eq!(snapshot["subtitle_style"]["bold"], true);
+    assert_eq!(snapshot["subtitle_style"]["vertical_margin_percent"], 50.0);
     reset();
 }

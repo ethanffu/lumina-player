@@ -971,6 +971,8 @@ fn shared_playback_capabilities_match_ios_v1_contract() {
                     | BackendFeature::LocalPathSource
                     | BackendFeature::AudioTrackSelection
                     | BackendFeature::SubtitleTrackSelection
+                    | BackendFeature::ExternalSubtitles
+                    | BackendFeature::SubtitleStyle
                     | BackendFeature::AbLoop
             ))
             .collect::<Vec<_>>()
@@ -1003,6 +1005,8 @@ fn shared_playback_capabilities_match_ios_v1_contract() {
                 | BackendFeature::LocalPathSource
                 | BackendFeature::AudioTrackSelection
                 | BackendFeature::SubtitleTrackSelection
+                | BackendFeature::ExternalSubtitles
+                | BackendFeature::SubtitleStyle
                 | BackendFeature::AbLoop
         ) {
             continue;
@@ -1037,10 +1041,13 @@ fn shared_playback_capabilities_match_ios_v1_contract() {
         mode: ScreenshotMode::Video,
     }));
     assert!(
-        !caps.supports_command(&PlaybackCommand::AddExternalSubtitle(PathBuf::from(
+        caps.supports_command(&PlaybackCommand::AddExternalSubtitle(PathBuf::from(
             "/sandbox/subs.srt"
         )))
     );
+    assert!(caps.supports_command(&PlaybackCommand::UpdateSubtitleStyle(
+        SubtitleConfig::default()
+    )));
     assert!(!caps.supports_command(&PlaybackCommand::SetVideoTransform(
         VideoTransform::default()
     )));
@@ -1144,11 +1151,9 @@ fn cosmetic_and_config_commands_degrade_noop_with_single_warning_per_kind() {
             path: PathBuf::from("/sandbox/shot.png"),
             mode: ScreenshotMode::Video,
         },
-        PlaybackCommand::AddExternalSubtitle(PathBuf::from("/sandbox/subs.srt")),
         PlaybackCommand::SetVideoTransform(VideoTransform::default()),
         PlaybackCommand::SetVideoAdjustments(VideoAdjustments::default()),
         PlaybackCommand::SetSubtitleDelay(0.5),
-        PlaybackCommand::UpdateSubtitleStyle(SubtitleConfig::default()),
         PlaybackCommand::SetSubtitleVisibility(false),
         PlaybackCommand::SeekSubtitle(1),
         PlaybackCommand::SetSubtitleCodepage("utf-8".to_string()),
@@ -1198,6 +1203,44 @@ fn cosmetic_and_config_commands_degrade_noop_with_single_warning_per_kind() {
     }
     assert!(drain(&rx).is_empty());
     assert!(backend.drain_ops().is_empty());
+}
+
+#[test]
+fn external_subtitle_and_style_commands_enqueue_op_and_update_style_without_warnings() {
+    let backend = IosBackend::new();
+    let rx = backend.subscribe_events();
+
+    backend
+        .send_command(PlaybackCommand::AddExternalSubtitle(PathBuf::from(
+            "/sandbox/movie.en.srt",
+        )))
+        .unwrap();
+    let ops = backend.drain_ops();
+    assert_eq!(ops.len(), 1);
+    assert_eq!(
+        ops[0].op,
+        IosOpKind::AddExternalSubtitle {
+            path: PathBuf::from("/sandbox/movie.en.srt")
+        }
+    );
+
+    backend
+        .send_command(PlaybackCommand::UpdateSubtitleStyle(SubtitleConfig {
+            scale: 1.25,
+            bold: true,
+            pos: 80,
+            ..SubtitleConfig::default()
+        }))
+        .unwrap();
+    assert!(backend.drain_ops().is_empty());
+    let style = backend.subtitle_style();
+    assert_eq!(style.font_scale_percent, 125.0);
+    assert!(style.bold);
+    assert_eq!(style.vertical_margin_percent, 10.0);
+    assert!(
+        drain(&rx).is_empty(),
+        "supported subtitle commands must not warn"
+    );
 }
 
 #[test]

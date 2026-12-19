@@ -20,6 +20,10 @@ use crate::avplayer::{
     IOS_VOLUME_MAX_PERCENT, IosCapabilities, IosEvent, IosEventKind, IosOp, IosOpKind, IosState,
     ViewportSize,
 };
+use crate::subtitle::{
+    SubtitleDiscoveryResultDto, SubtitleLoadSummary, SubtitleOverlayError, SubtitleOverlayState,
+    SubtitleProjection, SubtitleStyleDto,
+};
 
 #[derive(Debug, Clone, Copy)]
 struct PendingOp {
@@ -41,6 +45,7 @@ struct Inner {
     warned_kinds: HashSet<&'static str>,
     pending_ops: HashMap<u64, PendingOp>,
     ops: VecDeque<IosOp>,
+    subtitle: SubtitleOverlayState,
     closed: bool,
 }
 
@@ -60,6 +65,7 @@ impl Inner {
             warned_kinds: HashSet::new(),
             pending_ops: HashMap::new(),
             ops: VecDeque::new(),
+            subtitle: SubtitleOverlayState::new(),
             closed: false,
         }
     }
@@ -87,6 +93,7 @@ impl Inner {
         self.duration_secs = 0.0;
         self.pending_start_position = None;
         self.pending_ops.clear();
+        self.subtitle.reset_for_media_change();
     }
 
     fn clamp_seek(&self, secs: f64) -> f64 {
@@ -403,11 +410,10 @@ impl IosBackend {
             PlaybackCommand::TakeScreenshot { .. } => {
                 self.degraded(&mut inner, "take_screenshot", "screenshots")
             }
-            PlaybackCommand::AddExternalSubtitle(_) => self.degraded(
-                &mut inner,
-                "add_external_subtitle",
-                "external subtitle overlay",
-            ),
+            PlaybackCommand::AddExternalSubtitle(path) => {
+                inner.enqueue(IosOpKind::AddExternalSubtitle { path });
+                Ok(())
+            }
             PlaybackCommand::SetVideoTransform(_) => {
                 self.degraded(&mut inner, "set_video_transform", "video transform")
             }
@@ -437,8 +443,12 @@ impl IosBackend {
             PlaybackCommand::SetSubtitleDelay(_) => {
                 self.degraded(&mut inner, "set_subtitle_delay", "subtitle delay")
             }
-            PlaybackCommand::UpdateSubtitleStyle(_) => {
-                self.degraded(&mut inner, "update_subtitle_style", "subtitle style")
+            // The Swift overlay reads the basic style from the additive
+            // snapshot fields; keep backend style state aligned with the core
+            // config without queueing a host op.
+            PlaybackCommand::UpdateSubtitleStyle(style) => {
+                inner.subtitle.apply_core_config(&style);
+                Ok(())
             }
             PlaybackCommand::SetSubtitleVisibility(_) => {
                 self.degraded(&mut inner, "set_subtitle_visibility", "subtitle visibility")
@@ -549,6 +559,66 @@ impl IosBackend {
     /// Pop the next queued command for the Swift host.
     pub fn next_op(&self) -> Option<IosOp> {
         self.lock_inner().ops.pop_front()
+    }
+
+    /// Initialize the overlay style from the persisted core `[subtitles]`
+    /// config loaded during bridge init.
+    pub fn set_initial_subtitle_config(&self, config: &lumina_core::SubtitleConfig) {
+        self.lock_inner().subtitle.set_initial_config(config);
+    }
+
+    /// Discover external subtitle sidecars for `media_uri` plus optional extra
+    /// host-approved search paths.
+    pub fn discover_subtitles(
+        &self,
+        media_uri: &str,
+        extra_search_paths: &[String],
+        preferred_languages: &[String],
+    ) -> SubtitleDiscoveryResultDto {
+        self.lock_inner()
+            .subtitle
+            .discover(media_uri, extra_search_paths, preferred_languages)
+    }
+
+    /// Parse and activate an external subtitle document.
+    pub fn load_external_subtitle(
+        &self,
+        path: &std::path::Path,
+    ) -> Result<SubtitleLoadSummary, SubtitleOverlayError> {
+        self.lock_inner().subtitle.load_path(path)
+    }
+
+    /// Clear the active external subtitle document.
+    pub fn clear_external_subtitle(&self) -> bool {
+        self.lock_inner().subtitle.clear_document()
+    }
+
+    /// Replace the basic subtitle style (clamped to the mobile contract).
+    pub fn set_subtitle_style(&self, style: SubtitleStyleDto) -> SubtitleStyleDto {
+        self.lock_inner().subtitle.set_style(style)
+    }
+
+    /// Current basic subtitle style.
+    pub fn subtitle_style(&self) -> SubtitleStyleDto {
+        self.lock_inner().subtitle.style()
+    }
+
+    /// Current subtitle document/candidate projection at `position_secs`.
+    pub fn subtitle_projection(&self, position_secs: f64) -> SubtitleProjection {
+        self.lock_inner().subtitle.projection_at(position_secs)
+    }
+
+    /// Monotonic subtitle document revision (load/clear).
+    pub fn subtitle_revision(&self) -> u64 {
+        self.lock_inner().subtitle.revision()
+    }
+
+    /// Currently loaded external subtitle path, if any.
+    pub fn loaded_subtitle_path(&self) -> Option<std::path::PathBuf> {
+        self.lock_inner()
+            .subtitle
+            .loaded_path()
+            .map(std::path::Path::to_path_buf)
     }
 
     /// Current logical viewport updated by `ResizeViewport`.

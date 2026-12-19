@@ -6,6 +6,8 @@ public enum BridgeFeature: String, CaseIterable, Sendable {
     case networkPlayback = "network_playback"
     case trackSelection = "track_selection"
     case externalSubtitles = "external_subtitles"
+    case subtitleStyle = "subtitle_style"
+    case subtitleDelay = "subtitle_delay"
     case assStyling = "ass_styling"
     case dualSubtitles = "dual_subtitles"
     case chapters = "chapters"
@@ -34,6 +36,9 @@ public enum BridgeFeature: String, CaseIterable, Sendable {
     case embeddedSubtitleExtraction = "embedded_subtitle_extraction"
     case statistics = "statistics"
     case hardwareDecodingControl = "hardware_decoding_control"
+    case themes = "themes"
+    case locale = "locale"
+    case shortcuts = "shortcuts"
 }
 
 extension BridgeCapabilities {
@@ -49,6 +54,20 @@ extension BridgeCapabilities {
     /// bridge provides it and falls back to the legacy capability flags for
     /// older bridge JSON that omits `playbackCapabilities`.
     public func supportsFeature(_ feature: BridgeFeature) -> Bool {
+        // Host-declared P2 parity features prefer the canonical 35-flag
+        // projection when present, then legacy p2Capabilities aliases, then the
+        // additive legacy flags. Divergent older fields never override the
+        // canonical list.
+        switch feature {
+        case .themes:
+            return supportsParityFeature(.themes, legacyFallback: supportsThemes)
+        case .locale:
+            return supportsParityFeature(.locale, legacyFallback: supportsLocale)
+        case .shortcuts:
+            return supportsParityFeature(.shortcuts, legacyFallback: supportsShortcuts)
+        default:
+            break
+        }
         if let generic = playbackCapabilities {
             switch feature {
             case .trackSelection:
@@ -64,6 +83,72 @@ extension BridgeCapabilities {
         return legacySupports(feature)
     }
 
+    /// Resolve a canonical parity feature, preferring `parityCapabilities`,
+    /// then legacy `p2Capabilities` aliases, then the additive legacy flag.
+    public func supportsParityFeature(
+        _ feature: ParityFeatureId,
+        legacyFallback: Bool? = nil
+    ) -> Bool {
+        if let parity = parityCapabilities {
+            return parity.supports(feature)
+        }
+        if let p2 = p2Capabilities {
+            switch feature {
+            case .themes, .locale:
+                return p2.themesLocale
+            case .shortcuts:
+                return p2.keyboardPointerShortcuts
+            case .libraryScan, .libraryResume:
+                return p2.mediaLibrary
+            case .history, .playlists, .favorites, .search:
+                return p2.historyPlaylistsFavoritesSearch
+            case .backgroundAudio, .miniPlayer:
+                return p2.backgroundAudioMiniPlayer
+            case .mediaSession:
+                return p2.mediaSession
+            default:
+                break
+            }
+        }
+        if let legacyFallback {
+            return legacyFallback
+        }
+        return legacySupports(feature)
+    }
+
+    private func legacySupports(_ feature: ParityFeatureId) -> Bool {
+        switch feature {
+        case .subtitleDiscovery:
+            return supportsExternalSubtitle
+        case .subtitleBasicStyling:
+            return supportsSubtitleStyle
+        case .themes:
+            return supportsThemes ?? false
+        case .locale:
+            return supportsLocale ?? false
+        case .shortcuts:
+            return supportsShortcuts ?? false
+        default:
+            return false
+        }
+    }
+
+    /// True when every required canonical parity feature is declared.
+    public func supportsParityGroup(_ required: [ParityFeatureId]) -> Bool {
+        !required.isEmpty && required.allSatisfy { supportsParityFeature($0) }
+    }
+
+    /// Exempt features are always unsupported regardless of payload claims.
+    public func isExemptionSupported(_ id: ExemptionId) -> Bool {
+        _ = id
+        return false
+    }
+
+    /// Decoded exemption status when the bridge emits `exemptions`.
+    public func exemptionStatus(_ id: ExemptionId) -> ExemptionStatus? {
+        exemptions?.status(for: id)
+    }
+
     /// Legacy `BridgeCapabilities` flag lookup used for older bridge JSON and
     /// for features without a generic `PlaybackCapabilities` entry.
     public func supports(_ feature: BridgeFeature) -> Bool {
@@ -76,6 +161,8 @@ extension BridgeCapabilities {
         switch feature {
         case .localPlayback: return "local_path_source"
         case .externalSubtitles: return "external_subtitles"
+        case .subtitleStyle: return "subtitle_style"
+        case .subtitleDelay: return "subtitle_delay"
         case .dualSubtitles: return "secondary_subtitle"
         case .chapters: return "chapters"
         case .abLoop: return "ab_loop"
@@ -100,7 +187,8 @@ extension BridgeCapabilities {
         case .networkConfig: return "network_config"
         case .statistics: return "stats"
         case .networkPlayback, .trackSelection, .assStyling, .ytdl, .ffmpeg,
-             .embeddedSubtitleExtraction, .hardwareDecodingControl:
+             .embeddedSubtitleExtraction, .hardwareDecodingControl, .themes,
+             .locale, .shortcuts:
             return nil
         }
     }
@@ -115,6 +203,10 @@ extension BridgeCapabilities {
             return supportsTrackSelect
         case .externalSubtitles:
             return supportsExternalSubtitle
+        case .subtitleStyle:
+            return supportsSubtitleStyle
+        case .subtitleDelay:
+            return supportsSubtitleDelay
         case .assStyling:
             return supportsAssStyling
         case .dualSubtitles:
@@ -171,6 +263,12 @@ extension BridgeCapabilities {
             return supportsStats
         case .hardwareDecodingControl:
             return supportsHwdecControl
+        case .themes:
+            return supportsThemes ?? false
+        case .locale:
+            return supportsLocale ?? false
+        case .shortcuts:
+            return supportsShortcuts ?? false
         }
     }
 
@@ -252,5 +350,25 @@ extension BridgeCapabilities {
 
     public var showsDeinterlaceControls: Bool {
         supportsFeature(.deinterlace)
+    }
+
+    public var showsExternalSubtitleControls: Bool {
+        supportsFeature(.externalSubtitles)
+    }
+
+    public var showsSubtitleStyleControls: Bool {
+        supportsFeature(.subtitleStyle)
+    }
+
+    public var showsThemeControls: Bool {
+        supportsFeature(.themes)
+    }
+
+    public var showsLocaleControls: Bool {
+        supportsFeature(.locale)
+    }
+
+    public var showsShortcutControls: Bool {
+        supportsFeature(.shortcuts)
     }
 }
