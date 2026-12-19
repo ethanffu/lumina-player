@@ -42,7 +42,6 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -64,6 +63,7 @@ import io.github.ethanffu.luminaplayer.capability.AndroidExemptions
 import io.github.ethanffu.luminaplayer.model.BridgeSnapshot
 import io.github.ethanffu.luminaplayer.model.PlaylistState
 import io.github.ethanffu.luminaplayer.model.PlayerTime
+import io.github.ethanffu.luminaplayer.player.DirectUrl
 import io.github.ethanffu.luminaplayer.model.TrackInfo
 import io.github.ethanffu.luminaplayer.subtitle.ExternalSubtitleCandidate
 import io.github.ethanffu.luminaplayer.subtitle.SubtitleStyle
@@ -260,9 +260,9 @@ fun PlayerScreen(
     }
     if (showAudioDialog) {
         TrackSelectionDialog(
-            title = stringResource(R.string.audio_track),
+            title = luminaResourceString(R.string.audio_track),
             tracks = snapshot.audioTracks,
-            noneLabel = stringResource(R.string.audio_track_auto),
+            noneLabel = luminaResourceString(R.string.audio_track_auto),
             onSelect = { id ->
                 showAudioDialog = false
                 onSelectAudioTrack(id)
@@ -272,9 +272,9 @@ fun PlayerScreen(
     }
     if (showSubtitleDialog) {
         TrackSelectionDialog(
-            title = stringResource(R.string.subtitle_track),
+            title = luminaResourceString(R.string.subtitle_track),
             tracks = snapshot.subtitleTracks,
-            noneLabel = stringResource(R.string.subtitles_off),
+            noneLabel = luminaResourceString(R.string.subtitles_off),
             onSelect = { id ->
                 showSubtitleDialog = false
                 onSelectSubtitleTrack(id)
@@ -328,7 +328,7 @@ private fun NormalContent(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text(
-            text = stringResource(R.string.app_name),
+            text = luminaResourceString(R.string.app_name),
             style = MaterialTheme.typography.headlineSmall,
         )
         BridgeStatusBanner(uiState = uiState, onDismissMessage = onDismissMessage)
@@ -355,17 +355,17 @@ private fun NormalContent(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Button(onClick = onOpenMedia) {
-                        Text(stringResource(R.string.open_media))
+                        Text(luminaResourceString(R.string.open_media))
                     }
                     OutlinedButton(onClick = onAddToQueue) {
-                        Text(stringResource(R.string.add_to_queue))
+                        Text(luminaResourceString(R.string.add_to_queue))
                     }
                     OutlinedButton(onClick = onShowUrlDialog) {
-                        Text(stringResource(R.string.open_url))
+                        Text(luminaResourceString(R.string.open_url))
                     }
                     if (!uiState.lastSourceUri.isNullOrBlank()) {
                         OutlinedButton(onClick = onResumeLastSource) {
-                            Text(stringResource(R.string.resume_last_source))
+                            Text(luminaResourceString(R.string.resume_last_source))
                         }
                     }
                 }
@@ -381,7 +381,7 @@ private fun NormalContent(
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     val titleText = snapshot.title.takeIf { it.isNotBlank() }
-                        ?: stringResource(R.string.no_media)
+                        ?: luminaResourceString(R.string.no_media)
                     Text(
                         text = titleText,
                         style = MaterialTheme.typography.titleMedium,
@@ -398,9 +398,9 @@ private fun NormalContent(
                 if (snapshot.buffering) {
                     val bufferingPercent = snapshot.bufferingPercent
                     val bufferingText = if (bufferingPercent != null) {
-                        stringResource(R.string.buffering_percent, bufferingPercent)
+                        luminaResourceString(R.string.buffering_percent, bufferingPercent)
                     } else {
-                        stringResource(R.string.buffering)
+                        luminaResourceString(R.string.buffering)
                     }
                     Text(text = bufferingText, style = MaterialTheme.typography.bodySmall)
                 }
@@ -469,7 +469,7 @@ private fun NormalContent(
                 ShortcutsCard(uiState = uiState)
                 ExemptionsCard(uiState = uiState)
                 Text(
-                    text = stringResource(R.string.settings_saved_note),
+                    text = luminaResourceString(R.string.settings_saved_note),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -502,7 +502,7 @@ private fun FullscreenContent(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             val titleText = snapshot.title.takeIf { it.isNotBlank() }
-                ?: stringResource(R.string.no_media)
+                ?: luminaResourceString(R.string.no_media)
             Text(
                 text = titleText,
                 color = Color.White,
@@ -513,7 +513,7 @@ private fun FullscreenContent(
             )
             TextButton(onClick = onToggleFullscreen) {
                 Text(
-                    text = stringResource(R.string.action_exit_fullscreen),
+                    text = luminaResourceString(R.string.action_exit_fullscreen),
                     color = Color.White,
                 )
             }
@@ -608,11 +608,11 @@ private fun BridgeStatusBanner(uiState: PlayerUiState, onDismissMessage: () -> U
     if (!uiState.bridgeAvailable) {
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(12.dp)) {
-                Text(text = stringResource(R.string.bridge_unavailable))
+                Text(text = luminaResourceString(R.string.bridge_unavailable))
                 val error = uiState.bridgeError
-                if (!error.isNullOrBlank()) {
+                if (error != null) {
                     Text(
-                        text = error,
+                        text = error.displayText(uiState.locale),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
                     )
@@ -621,22 +621,22 @@ private fun BridgeStatusBanner(uiState: PlayerUiState, onDismissMessage: () -> U
         }
     } else if (!uiState.bridgeInitialized) {
         Text(
-            text = stringResource(R.string.bridge_initializing),
+            text = luminaResourceString(R.string.bridge_initializing),
             style = MaterialTheme.typography.bodySmall,
         )
     } else {
         val version = uiState.bridgeVersion
         if (!version.isNullOrBlank()) {
             Text(
-                text = stringResource(R.string.bridge_version, version),
+                text = luminaResourceString(R.string.bridge_version, version),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         val error = uiState.bridgeError
-        if (!error.isNullOrBlank()) {
+        if (error != null) {
             Text(
-                text = error,
+                text = error.displayText(uiState.locale),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.error,
             )
@@ -655,7 +655,7 @@ private fun BridgeStatusBanner(uiState: PlayerUiState, onDismissMessage: () -> U
                     modifier = Modifier.weight(1f),
                 )
                 TextButton(onClick = onDismissMessage) {
-                    Text(stringResource(R.string.close_message))
+                    Text(luminaResourceString(R.string.close_message))
                 }
             }
         }
@@ -687,26 +687,26 @@ private fun TransportControls(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             OutlinedButton(onClick = onPrevious, enabled = snapshot.playlist.canGoPrevious()) {
-                Text(stringResource(R.string.action_previous))
+                Text(luminaResourceString(R.string.action_previous))
             }
             Button(onClick = onTogglePlayback) {
                 Text(
                     if (snapshot.status == "playing") {
-                        stringResource(R.string.action_pause)
+                        luminaResourceString(R.string.action_pause)
                     } else {
-                        stringResource(R.string.action_play)
+                        luminaResourceString(R.string.action_play)
                     }
                 )
             }
             OutlinedButton(onClick = onStop, enabled = snapshot.hasMedia) {
-                Text(stringResource(R.string.action_stop))
+                Text(luminaResourceString(R.string.action_stop))
             }
             OutlinedButton(onClick = onNext, enabled = snapshot.playlist.canGoNext()) {
-                Text(stringResource(R.string.action_next))
+                Text(luminaResourceString(R.string.action_next))
             }
             if (!fullscreen) {
                 OutlinedButton(onClick = onToggleFullscreen) {
-                    Text(stringResource(R.string.action_fullscreen))
+                    Text(luminaResourceString(R.string.action_fullscreen))
                 }
             }
         }
@@ -725,7 +725,7 @@ private fun TransportControls(
             modifier = Modifier.fillMaxWidth(),
         )
         Text(
-            text = stringResource(
+            text = luminaResourceString(
                 R.string.position_format,
                 PlayerTime.formatTime(sliderValue.toDouble()),
                 PlayerTime.formatTime(snapshot.duration),
@@ -758,7 +758,7 @@ private fun VolumeAndSpeedControls(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = stringResource(
+                text = luminaResourceString(
                     R.string.volume_label,
                     PlayerTime.clampVolumePercent(volumeValue.toDouble()),
                 ),
@@ -785,15 +785,15 @@ private fun VolumeAndSpeedControls(
                 OutlinedButton(onClick = onToggleMute) {
                     Text(
                         if (snapshot.muted) {
-                            stringResource(R.string.action_unmute)
+                            luminaResourceString(R.string.action_unmute)
                         } else {
-                            stringResource(R.string.action_mute)
+                            luminaResourceString(R.string.action_mute)
                         }
                     )
                 }
             }
             Text(
-                text = stringResource(R.string.speed_label),
+                text = luminaResourceString(R.string.speed_label),
                 style = MaterialTheme.typography.labelLarge,
             )
             Row(
@@ -801,7 +801,7 @@ private fun VolumeAndSpeedControls(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 for (speed in SPEED_PRESETS) {
-                    val label = stringResource(
+                    val label = luminaResourceString(
                         R.string.speed_format,
                         PlayerTime.formatSpeedNumber(speed),
                     )
@@ -829,7 +829,7 @@ private fun TracksCard(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = stringResource(R.string.section_tracks),
+                text = luminaResourceString(R.string.section_tracks),
                 style = MaterialTheme.typography.titleMedium,
             )
             val activeAudio = snapshot.audioTracks
@@ -837,14 +837,14 @@ private fun TracksCard(
             val audioLabel = if (activeAudio != null) {
                 trackLabel(activeAudio)
             } else {
-                stringResource(R.string.audio_track_auto)
+                luminaResourceString(R.string.audio_track_auto)
             }
             val activeSubtitle = snapshot.subtitleTracks
                 .firstOrNull { it.id == snapshot.activeSubtitleTrack }
             val subtitleLabel = if (activeSubtitle != null) {
                 trackLabel(activeSubtitle)
             } else {
-                stringResource(R.string.subtitles_off)
+                luminaResourceString(R.string.subtitles_off)
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -855,7 +855,7 @@ private fun TracksCard(
                     modifier = Modifier.weight(1f),
                 ) {
                     Text(
-                        text = stringResource(R.string.audio_track_selected, audioLabel),
+                        text = luminaResourceString(R.string.audio_track_selected, audioLabel),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -865,7 +865,7 @@ private fun TracksCard(
                     modifier = Modifier.weight(1f),
                 ) {
                     Text(
-                        text = stringResource(R.string.subtitle_track_selected, subtitleLabel),
+                        text = luminaResourceString(R.string.subtitle_track_selected, subtitleLabel),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -873,7 +873,7 @@ private fun TracksCard(
             }
             if (!snapshot.hasMedia) {
                 Text(
-                    text = stringResource(R.string.no_media_tracks),
+                    text = luminaResourceString(R.string.no_media_tracks),
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
@@ -948,7 +948,7 @@ private fun SubtitleDiscoveryCard(
                 val label = buildString {
                     append(candidate.displayName)
                     if (candidate.language.isNotBlank()) append(" · ${candidate.language}")
-                    append(" · ${candidate.format.wireId}")
+                    append(" · ${LuminaStrings.subtitleFormatLabel(candidate.format, locale)}")
                 }
                 if (selected) {
                     Button(
@@ -1185,7 +1185,9 @@ private fun ShortcutsCard(uiState: PlayerUiState) {
                         modifier = Modifier.weight(1f),
                     )
                     Text(
-                        text = entry.keys.joinToString(" / ") { key -> ShortcutMapping.keyLabel(key) },
+                        text = entry.keys.joinToString(" / ") { key ->
+                            ShortcutMapping.keyLabel(key, locale)
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
                     )
@@ -1236,7 +1238,8 @@ private fun ExemptionsCard(uiState: PlayerUiState) {
                         style = MaterialTheme.typography.bodySmall,
                     )
                     Text(
-                        text = luminaString("ExemptDisabledNote") + " (" + exemption.reasonKey + ")",
+                        text = luminaString("ExemptDisabledNote") + " " +
+                            LuminaStrings.exemptionReasonLabel(exemption.reasonKey, uiState.locale),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1255,9 +1258,10 @@ private fun ExemptionsCard(uiState: PlayerUiState) {
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
-                            text = decision.group + " — " + luminaString(
-                                "CapabilityBackendUnsupported"
-                            ),
+                            text = LuminaStrings.capabilityGroupLabel(
+                                decision.group,
+                                uiState.locale,
+                            ) + " — " + luminaString("CapabilityBackendUnsupported"),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -1286,13 +1290,13 @@ private fun PlaylistCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = stringResource(R.string.section_playlist),
+                    text = luminaResourceString(R.string.section_playlist),
                     style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.weight(1f),
                 )
                 TextButton(onClick = onCycleRepeat) {
                     Text(
-                        stringResource(
+                        luminaResourceString(
                             R.string.repeat_mode_format,
                             repeatLabel(playlist.repeat),
                         )
@@ -1302,20 +1306,20 @@ private fun PlaylistCard(
                     onClick = onClearQueue,
                     enabled = playlist.items.isNotEmpty(),
                 ) {
-                    Text(stringResource(R.string.action_clear_queue))
+                    Text(luminaResourceString(R.string.action_clear_queue))
                 }
             }
             Text(
                 text = if (playlist.items.size == 1) {
-                    stringResource(R.string.playlist_count_one)
+                    luminaResourceString(R.string.playlist_count_one)
                 } else {
-                    stringResource(R.string.playlist_count, playlist.items.size)
+                    luminaResourceString(R.string.playlist_count, playlist.items.size)
                 },
                 style = MaterialTheme.typography.bodySmall,
             )
             if (playlist.items.isEmpty()) {
                 Text(
-                    text = stringResource(R.string.queue_empty),
+                    text = luminaResourceString(R.string.queue_empty),
                     style = MaterialTheme.typography.bodySmall,
                 )
             } else {
@@ -1324,7 +1328,7 @@ private fun PlaylistCard(
                     val rawTitle = item.title.takeIf { it.isNotBlank() }
                         ?: item.source.displayName()
                     val title = rawTitle.takeIf { it.isNotBlank() }
-                        ?: stringResource(R.string.unknown_media)
+                        ?: luminaResourceString(R.string.unknown_media)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1354,7 +1358,7 @@ private fun PlaylistCard(
                             }
                         }
                         TextButton(onClick = { onRemoveQueueItem(index) }) {
-                            Text(stringResource(R.string.action_remove))
+                            Text(luminaResourceString(R.string.action_remove))
                         }
                     }
                 }
@@ -1369,7 +1373,7 @@ private fun UrlDialog(onDismiss: () -> Unit, onOpen: (String) -> Unit) {
     var invalid by rememberSaveable { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.url_dialog_title)) },
+        title = { Text(luminaResourceString(R.string.url_dialog_title)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
@@ -1378,14 +1382,14 @@ private fun UrlDialog(onDismiss: () -> Unit, onOpen: (String) -> Unit) {
                         url = value
                         invalid = false
                     },
-                    label = { Text(stringResource(R.string.url_hint)) },
+                    label = { Text(luminaResourceString(R.string.url_hint)) },
                     singleLine = true,
                     isError = invalid,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 if (invalid) {
                     Text(
-                        text = stringResource(R.string.url_invalid),
+                        text = luminaResourceString(R.string.url_invalid),
                         color = MaterialTheme.colorScheme.error,
                     )
                 }
@@ -1394,22 +1398,20 @@ private fun UrlDialog(onDismiss: () -> Unit, onOpen: (String) -> Unit) {
         confirmButton = {
             TextButton(
                 onClick = {
-                    val trimmed = url.trim()
-                    val valid = trimmed.startsWith("http://", ignoreCase = true) ||
-                        trimmed.startsWith("https://", ignoreCase = true)
-                    if (valid) {
-                        onOpen(trimmed)
+                    val normalized = DirectUrl.normalize(url)
+                    if (normalized != null) {
+                        onOpen(normalized)
                     } else {
                         invalid = true
                     }
                 }
             ) {
-                Text(stringResource(R.string.action_open))
+                Text(luminaResourceString(R.string.action_open))
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.action_cancel))
+                Text(luminaResourceString(R.string.action_cancel))
             }
         },
     )
@@ -1435,7 +1437,7 @@ private fun TrackSelectionDialog(
             ) {
                 if (tracks.isEmpty()) {
                     Text(
-                        text = stringResource(R.string.no_tracks),
+                        text = luminaResourceString(R.string.no_tracks),
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
@@ -1467,7 +1469,7 @@ private fun TrackSelectionDialog(
         },
         confirmButton = {
             TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.action_cancel))
+                Text(luminaResourceString(R.string.action_cancel))
             }
         },
     )
@@ -1477,7 +1479,7 @@ private fun TrackSelectionDialog(
 private fun trackLabel(track: TrackInfo): String {
     val parts = track.labelParts()
     return if (parts.isEmpty()) {
-        stringResource(R.string.track_fallback, track.id)
+        luminaResourceString(R.string.track_fallback, track.id)
     } else {
         parts.joinToString(" ")
     }
@@ -1485,20 +1487,20 @@ private fun trackLabel(track: TrackInfo): String {
 
 @Composable
 private fun statusLabel(status: String): String = when (status) {
-    "playing" -> stringResource(R.string.status_playing)
-    "paused" -> stringResource(R.string.status_paused)
-    "loading" -> stringResource(R.string.status_loading)
-    "stopped" -> stringResource(R.string.status_stopped)
-    "idle" -> stringResource(R.string.status_idle)
-    else -> stringResource(R.string.status_unknown)
+    "playing" -> luminaResourceString(R.string.status_playing)
+    "paused" -> luminaResourceString(R.string.status_paused)
+    "loading" -> luminaResourceString(R.string.status_loading)
+    "stopped" -> luminaResourceString(R.string.status_stopped)
+    "idle" -> luminaResourceString(R.string.status_idle)
+    else -> luminaResourceString(R.string.status_unknown)
 }
 
 @Composable
 private fun repeatLabel(repeat: String): String = when (repeat) {
-    "repeat_one" -> stringResource(R.string.repeat_one)
-    "repeat_all" -> stringResource(R.string.repeat_all)
-    "shuffle" -> stringResource(R.string.repeat_shuffle)
-    else -> stringResource(R.string.repeat_off)
+    "repeat_one" -> luminaResourceString(R.string.repeat_one)
+    "repeat_all" -> luminaResourceString(R.string.repeat_all)
+    "shuffle" -> luminaResourceString(R.string.repeat_shuffle)
+    else -> luminaResourceString(R.string.repeat_off)
 }
 
 private val SPEED_PRESETS = listOf(0.5, 0.75, 1.0, 1.25, 1.5, 2.0)

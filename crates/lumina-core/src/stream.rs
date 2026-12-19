@@ -15,8 +15,8 @@ use crate::platform_capabilities::{PlatformCapabilities, platform_capabilities};
 use crate::playlist::{PlaylistItem, title_from_source};
 use crate::process::{
     PIPE_DRAIN_TIMEOUT, PIPE_KILLED_DRAIN_TIMEOUT, STDERR_CAPTURE_LIMIT, find_configured_binary,
-    find_first_binary_in_search_paths, isolate_process_group, kill_process_tree,
-    platform_helper_dirs, spawn_bounded_reader,
+    find_first_binary_in_search_paths, kill_process_tree, platform_helper_dirs,
+    spawn_bounded_reader, spawn_isolated_process,
 };
 
 /// Maximum stdout bytes buffered from yt-dlp JSON output.
@@ -523,9 +523,7 @@ fn run_command_with_timeout(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    isolate_process_group(&mut command);
-    let mut child = command
-        .spawn()
+    let mut child = spawn_isolated_process(&mut command)
         .map_err(|err| CoreError::Backend(format!("failed to run yt-dlp: {err}")))?;
     let stdout_pipe = child
         .stdout

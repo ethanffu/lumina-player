@@ -154,6 +154,44 @@ class ShortcutMappingTest {
     }
 
     @Test
+    fun keyLabelsAndActionLabelsLocalizeForBothLocales() {
+        assertEquals("Space", ShortcutMapping.keyLabel(ShortcutKeyCodes.SPACE))
+        assertEquals("空格", ShortcutMapping.keyLabel(ShortcutKeyCodes.SPACE, LuminaLocale.ZH_CN))
+        assertEquals("Back", ShortcutMapping.keyLabel(ShortcutKeyCodes.BACK, LuminaLocale.EN))
+        assertEquals("返回", ShortcutMapping.keyLabel(ShortcutKeyCodes.BACK, LuminaLocale.ZH_CN))
+        assertEquals("Volume+", ShortcutMapping.keyLabel(ShortcutKeyCodes.VOLUME_UP, LuminaLocale.EN))
+        assertEquals("音量+", ShortcutMapping.keyLabel(ShortcutKeyCodes.VOLUME_UP, LuminaLocale.ZH_CN))
+        assertEquals(
+            "Media Play/Pause",
+            ShortcutMapping.keyLabel(ShortcutKeyCodes.MEDIA_PLAY_PAUSE, LuminaLocale.EN),
+        )
+        assertEquals(
+            "媒体 播放/暂停",
+            ShortcutMapping.keyLabel(ShortcutKeyCodes.MEDIA_PLAY_PAUSE, LuminaLocale.ZH_CN),
+        )
+        assertEquals("Key 9999", ShortcutMapping.keyLabel(9999, LuminaLocale.EN))
+        assertEquals("按键 9999", ShortcutMapping.keyLabel(9999, LuminaLocale.ZH_CN))
+        for (entry in ShortcutMapping.helpEntries()) {
+            for (key in entry.keys) {
+                val en = ShortcutMapping.keyLabel(key, LuminaLocale.EN)
+                val zh = ShortcutMapping.keyLabel(key, LuminaLocale.ZH_CN)
+                assertTrue(en.isNotBlank())
+                assertTrue(zh.isNotBlank())
+                // Every mapped key label resolves in both locales; non-letter
+                // media/volume/space/back keys must differ from English.
+                if (key !in listOf(
+                        ShortcutKeyCodes.ESCAPE,
+                        ShortcutKeyCodes.EQUALS,
+                        ShortcutKeyCodes.MINUS,
+                    ) && key !in 29..54
+                ) {
+                    org.junit.Assert.assertNotEquals("key $key should localize", en, zh)
+                }
+            }
+        }
+    }
+
+    @Test
     fun shortcutLabelsResolveFromSharedCatalog() {
         for (action in ShortcutAction.entries) {
             assertTrue("missing label key ${action.labelKey}", LuminaStrings.hasKey(action.labelKey))

@@ -8,6 +8,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.Player
 import io.github.ethanffu.luminaplayer.bridge.BridgeCodec
+import io.github.ethanffu.luminaplayer.bridge.BridgeError
 import io.github.ethanffu.luminaplayer.bridge.BridgeManager
 import io.github.ethanffu.luminaplayer.bridge.PlayerPreferences
 import io.github.ethanffu.luminaplayer.capability.CapabilityState
@@ -40,6 +41,7 @@ import io.github.ethanffu.luminaplayer.input.AppScreen
 import io.github.ethanffu.luminaplayer.input.ShortcutAction
 import io.github.ethanffu.luminaplayer.model.BridgeSnapshot
 import io.github.ethanffu.luminaplayer.model.MediaSourceInfo
+import io.github.ethanffu.luminaplayer.player.DirectUrl
 import io.github.ethanffu.luminaplayer.subtitle.AndroidSubtitleRepository
 import io.github.ethanffu.luminaplayer.subtitle.ExternalSubtitleCandidate
 import io.github.ethanffu.luminaplayer.subtitle.LoadedSubtitle
@@ -65,7 +67,7 @@ data class PlayerUiState(
     val snapshot: BridgeSnapshot = BridgeSnapshot(),
     val bridgeAvailable: Boolean = true,
     val bridgeInitialized: Boolean = false,
-    val bridgeError: String? = null,
+    val bridgeError: BridgeError? = null,
     val message: String? = null,
     val bridgeVersion: String? = null,
     val fullscreen: Boolean = false,
@@ -356,8 +358,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun openUrl(rawUrl: String) {
-        val url = rawUrl.trim()
-        if (url.isEmpty()) return
+        val url = DirectUrl.normalize(rawUrl) ?: return
         rememberLastSource(url)
         manager.dispatch(BridgeCodec.openUrl(url, enqueue = false))
     }
@@ -956,7 +957,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             }
             val displayName = withContext(Dispatchers.IO) { queryDisplayName(uri) }
             val playlistName = MediaFileClassifier.titleFromName(
-                displayName ?: "Imported playlist"
+                displayName ?: LuminaStrings.platform(
+                    PlatformStringKey.IMPORTED_PLAYLIST,
+                    _uiState.value.locale,
+                )
             )
             val result = withRepository {
                 it.importM3u(playlistName, text, baseDir = null)

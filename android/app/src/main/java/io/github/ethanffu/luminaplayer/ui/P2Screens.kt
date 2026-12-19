@@ -344,7 +344,8 @@ private fun FolderRow(folder: LibraryFolderRecord, actions: P2Actions) {
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = folder.sourceKind.wire + " · " + folder.uri,
+                text = LuminaStrings.sourceKindLabel(folder.sourceKind, LocalLuminaLocale.current) +
+                    " · " + folder.uri,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 2,

@@ -118,6 +118,8 @@ declare module 'liblumina_ohos_bridge.so' {
      * - set_subtitle_style {preset?: "default"|"large"|"high_contrast"} or
      *   {style: SubtitleStyle}; persists shared SubtitleConfig.
      * - set_subtitle_visibility {visible}
+     * - set_subtitle_auto_load {auto_load}: persists shared
+     *   SubtitleConfig::auto_load for automatic first-sidecar loading.
      * - set_subtitle_delay {delay_secs}
      * - set_subtitle_codepage {codepage}
      * - update_appearance {language?, theme_mode?, accent_color?,
@@ -145,7 +147,9 @@ declare module 'liblumina_ohos_bridge.so' {
      *   remove_saved_playlist_item {playlist_id, position} /
      *   play_saved_playlist {playlist_id, position?} /
      *   enqueue_saved_playlist {playlist_id} /
-     *   import_m3u {path, enqueue?} / export_m3u {path}
+     *   import_m3u {path, enqueue?, base_dir?} (relative entries resolve
+     *   against base_dir when supplied, otherwise the playlist parent) /
+     *   export_m3u {path}
      * - toggle_favorite {uri, title?, media_kind?} / toggle_current_favorite /
      *   remove_favorite {uri} / query_favorites {query} /
      *   play_favorites {query?} / enqueue_favorites {query?}

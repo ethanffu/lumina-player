@@ -9,6 +9,7 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
@@ -34,8 +35,8 @@ import java.util.Locale
  * FIFO order and reports `ExoPlayerEvent` JSON back through [onHostEvent].
  *
  * Supported sources: SAF `content://` URIs, `file://` URIs / absolute local
- * paths, and direct `http(s)://` URLs. Raw file descriptors are rejected (the
- * Rust capability projection declares `supports_fd = false`).
+ * paths, and direct `http(s)://` media/HLS (`.m3u8`) URLs. Raw file descriptors
+ * are rejected (the Rust capability projection declares `supports_fd = false`).
  */
 @OptIn(UnstableApi::class)
 class Media3Host private constructor(context: Context) {
@@ -480,14 +481,7 @@ class Media3Host private constructor(context: Context) {
 
     private fun buildMediaItem(): MediaItem {
         val uri = currentMediaUri ?: throw IllegalStateException("android: load op is missing source")
-        val builder = MediaItem.Builder().setUri(uri)
-        if (currentTitle.isNotBlank()) {
-            builder.setMediaMetadata(MediaMetadata.Builder().setTitle(currentTitle).build())
-        }
-        if (externalSubtitles.isNotEmpty()) {
-            builder.setSubtitleConfigurations(externalSubtitles.toList())
-        }
-        return builder.build()
+        return buildMediaItemFor(uri, currentTitle, externalSubtitles.toList())
     }
 
     private fun applyExternalSubtitle(
@@ -635,6 +629,11 @@ class Media3Host private constructor(context: Context) {
         if (scheme !in SUPPORTED_URI_SCHEMES) {
             throw IllegalArgumentException("android: unsupported URI scheme '$scheme'")
         }
+        if (scheme == "http" || scheme == "https") {
+            val normalized = DirectUrl.normalize(rawUri)
+                ?: throw IllegalArgumentException("android: invalid http(s) URL")
+            return Uri.parse(normalized)
+        }
         return uri
     }
 
@@ -697,6 +696,26 @@ class Media3Host private constructor(context: Context) {
         private const val POSITION_INTERVAL_MS = 250L
         private const val EXTERNAL_SUBTITLE_ID_PREFIX = ExternalSubtitleSelection.ID_PREFIX
         private val SUPPORTED_URI_SCHEMES = setOf("content", "file", "http", "https")
+
+        internal fun buildMediaItemFor(
+            uri: Uri,
+            title: String,
+            subtitleConfigurations: List<MediaItem.SubtitleConfiguration>,
+        ): MediaItem {
+            val builder = MediaItem.Builder().setUri(uri)
+            if (isHlsUri(uri)) {
+                builder.setMimeType(MimeTypes.APPLICATION_M3U8)
+            }
+            if (title.isNotBlank()) {
+                builder.setMediaMetadata(MediaMetadata.Builder().setTitle(title).build())
+            }
+            if (subtitleConfigurations.isNotEmpty()) {
+                builder.setSubtitleConfigurations(subtitleConfigurations)
+            }
+            return builder.build()
+        }
+
+        internal fun isHlsUri(uri: Uri): Boolean = DirectUrl.isHlsPath(uri.path)
 
         internal fun buildExternalSubtitleConfiguration(
             uri: Uri,

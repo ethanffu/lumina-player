@@ -2,6 +2,9 @@ package io.github.ethanffu.luminaplayer.bridge
 
 import android.content.Context
 import io.github.ethanffu.luminaplayer.capability.CapabilityState
+import io.github.ethanffu.luminaplayer.i18n.LuminaLocale
+import io.github.ethanffu.luminaplayer.i18n.LuminaStrings
+import io.github.ethanffu.luminaplayer.i18n.PlatformStringKey
 import io.github.ethanffu.luminaplayer.model.BridgeSnapshot
 import io.github.ethanffu.luminaplayer.player.Media3Host
 import java.io.File
@@ -16,6 +19,23 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+/** Structured bridge error so the Compose UI can localize it for the active locale. */
+data class BridgeError(
+    val key: PlatformStringKey,
+    val detail: String? = null,
+) {
+    fun displayText(locale: LuminaLocale): String = when (key) {
+        PlatformStringKey.BRIDGE_ERROR_DETAIL,
+        PlatformStringKey.BRIDGE_ERROR_INVALID_HOST_OPS,
+        PlatformStringKey.BRIDGE_ERROR_INVALID_SNAPSHOT,
+        PlatformStringKey.BRIDGE_ERROR_INVALID_EVENTS,
+        PlatformStringKey.BRIDGE_ERROR_OPERATION_FAILED,
+        -> LuminaStrings.platformFormat(key, locale, detail.orEmpty())
+
+        else -> LuminaStrings.platform(key, locale)
+    }
+}
+
 /** Application-scoped bridge runtime state consumed by the ViewModel/Compose UI. */
 data class BridgeManagerState(
     val available: Boolean = true,
@@ -23,7 +43,7 @@ data class BridgeManagerState(
     val snapshot: BridgeSnapshot? = null,
     val capabilities: CapabilityState = CapabilityState(),
     val bridgeVersion: String? = null,
-    val error: String? = null,
+    val error: BridgeError? = null,
     val message: String? = null,
 )
 
@@ -76,7 +96,7 @@ class BridgeManager private constructor(context: Context) {
         start()
         scope.launch {
             if (!_state.value.initialized) return@launch
-            val response = runBridge("dispatch") { LuminaBridge.nativeDispatch(actionJson) }
+            val response = runBridge { LuminaBridge.nativeDispatch(actionJson) }
                 ?: return@launch
             handleEventsEnvelope(response)
             pollHostCommandsNow()
@@ -90,26 +110,31 @@ class BridgeManager private constructor(context: Context) {
                 it.copy(
                     available = false,
                     initialized = false,
-                    error = "Native bridge unavailable: ${LuminaBridge.loadError ?: "library not loaded"}",
+                    error = LuminaBridge.loadError
+                        ?.takeIf { detail -> detail.isNotBlank() }
+                        ?.let { detail ->
+                            BridgeError(PlatformStringKey.BRIDGE_ERROR_DETAIL, detail)
+                        }
+                        ?: BridgeError(PlatformStringKey.BRIDGE_ERROR_UNAVAILABLE),
                 )
             }
             return
         }
         val dataDir = File(appContext.filesDir, "lumina/data")
         val configDir = File(appContext.filesDir, "lumina/config")
-        val initRaw = runBridge("init") { LuminaBridge.init(dataDir, configDir) }
+        val initRaw = runBridge { LuminaBridge.init(dataDir, configDir) }
             ?: return
         if (initRaw.isBlank()) {
             _state.update {
                 it.copy(
                     available = false,
                     initialized = false,
-                    error = "Invalid init response: empty response",
+                    error = BridgeError(PlatformStringKey.BRIDGE_ERROR_INVALID_INIT),
                 )
             }
             return
         }
-        val version = runBridge("version") { LuminaBridge.nativeBridgeVersion() }
+        val version = runBridge { LuminaBridge.nativeBridgeVersion() }
         val capabilities = BridgeCodec.parseCapabilityState(initRaw)
         _state.update {
             it.copy(
@@ -123,7 +148,7 @@ class BridgeManager private constructor(context: Context) {
         // Restore the SQLite-backed queue saved by the last session without
         // auto-starting playback; the persisted last source can be resumed
         // from the UI.
-        val restored = runBridge("restore queue") {
+        val restored = runBridge {
             LuminaBridge.nativeDispatch(BridgeCodec.restoreSavedQueue())
         }
         if (restored != null) {
@@ -141,7 +166,7 @@ class BridgeManager private constructor(context: Context) {
     private fun tick() {
         if (!_state.value.initialized) return
         tickCount += 1
-        val eventsRaw = runBridge("poll events") { LuminaBridge.nativePollEvents() }
+        val eventsRaw = runBridge { LuminaBridge.nativePollEvents() }
             ?: return
         handleEventsEnvelope(eventsRaw)
         pollHostCommandsNow()
@@ -153,13 +178,18 @@ class BridgeManager private constructor(context: Context) {
 
     private fun pollHostCommandsNow() {
         if (!_state.value.initialized) return
-        val raw = runBridge("poll host commands") { LuminaBridge.nativePollHostCommands() }
+        val raw = runBridge { LuminaBridge.nativePollHostCommands() }
             ?: return
         val ops = try {
             BridgeCodec.parseHostOps(raw)
         } catch (error: Throwable) {
             _state.update {
-                it.copy(error = "Invalid host ops: ${error.message ?: "parse error"}")
+                it.copy(
+                    error = BridgeError(
+                        PlatformStringKey.BRIDGE_ERROR_INVALID_HOST_OPS,
+                        error.message ?: error.javaClass.simpleName,
+                    )
+                )
             }
             return
         }
@@ -170,12 +200,17 @@ class BridgeManager private constructor(context: Context) {
 
     private fun refreshSnapshot() {
         if (!_state.value.initialized) return
-        val raw = runBridge("snapshot") { LuminaBridge.nativeSnapshot() } ?: return
+        val raw = runBridge { LuminaBridge.nativeSnapshot() } ?: return
         val snapshot = try {
             BridgeCodec.parseSnapshot(raw)
         } catch (error: Throwable) {
             _state.update {
-                it.copy(error = "Invalid snapshot: ${error.message ?: "parse error"}")
+                it.copy(
+                    error = BridgeError(
+                        PlatformStringKey.BRIDGE_ERROR_INVALID_SNAPSHOT,
+                        error.message ?: error.javaClass.simpleName,
+                    )
+                )
             }
             return
         }
@@ -185,7 +220,7 @@ class BridgeManager private constructor(context: Context) {
     private fun onHostEventFromHost(eventJson: String) {
         scope.launch {
             if (!_state.value.initialized) return@launch
-            val response = runBridge("host event") { LuminaBridge.nativeOnHostEvent(eventJson) }
+            val response = runBridge { LuminaBridge.nativeOnHostEvent(eventJson) }
                 ?: return@launch
             handleEventsEnvelope(response)
             snapshotDirty = true
@@ -197,7 +232,12 @@ class BridgeManager private constructor(context: Context) {
             BridgeCodec.parseEvents(raw)
         } catch (error: Throwable) {
             _state.update {
-                it.copy(error = "Invalid bridge events: ${error.message ?: "parse error"}")
+                it.copy(
+                    error = BridgeError(
+                        PlatformStringKey.BRIDGE_ERROR_INVALID_EVENTS,
+                        error.message ?: error.javaClass.simpleName,
+                    )
+                )
             }
             return
         }
@@ -225,7 +265,7 @@ class BridgeManager private constructor(context: Context) {
         }
     }
 
-    private fun <T> runBridge(label: String, block: () -> T): T? {
+    private fun <T> runBridge(block: () -> T): T? {
         return try {
             block()
         } catch (error: Throwable) {
@@ -235,11 +275,18 @@ class BridgeManager private constructor(context: Context) {
                     it.copy(
                         available = false,
                         initialized = false,
-                        error = "Native bridge unavailable: $detail",
+                        error = BridgeError(PlatformStringKey.BRIDGE_ERROR_DETAIL, detail),
                     )
                 }
             } else {
-                _state.update { it.copy(error = "$label failed: $detail") }
+                _state.update {
+                    it.copy(
+                        error = BridgeError(
+                            PlatformStringKey.BRIDGE_ERROR_OPERATION_FAILED,
+                            detail,
+                        )
+                    )
+                }
             }
             null
         }

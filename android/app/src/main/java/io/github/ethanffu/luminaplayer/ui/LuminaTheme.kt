@@ -1,21 +1,32 @@
 package io.github.ethanffu.luminaplayer.ui
 
+import android.content.res.Configuration
+import androidx.annotation.StringRes
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import io.github.ethanffu.luminaplayer.i18n.LuminaLocale
 import io.github.ethanffu.luminaplayer.i18n.LuminaStrings
 import io.github.ethanffu.luminaplayer.theme.AccentPalette
 import io.github.ethanffu.luminaplayer.theme.ArgbColor
 import io.github.ethanffu.luminaplayer.theme.LuminaThemeTokens
 import io.github.ethanffu.luminaplayer.theme.ThemeMode
+import java.util.Locale
 
 val LocalLuminaLocale = staticCompositionLocalOf { LuminaLocale.EN }
+
+private fun LuminaLocale.javaLocale(): Locale = when (this) {
+    LuminaLocale.EN -> Locale.ENGLISH
+    LuminaLocale.ZH_CN -> Locale.SIMPLIFIED_CHINESE
+}
 
 private fun ArgbColor.asComposeColor(): Color = Color(intValue)
 
@@ -95,3 +106,21 @@ fun LuminaPlayerTheme(
 @Composable
 fun luminaString(keyId: String, fallback: String? = null): String =
     LuminaStrings.text(keyId, LocalLuminaLocale.current, fallback)
+
+/**
+ * Resolve an Android string resource using the active in-app locale rather
+ * than the system resource configuration, so the persisted Follow System /
+ * English / 简体中文 preference updates every P1 label immediately.
+ */
+@Composable
+fun luminaResourceString(@StringRes id: Int, vararg formatArgs: Any): String {
+    val locale = LocalLuminaLocale.current
+    val context = LocalContext.current
+    val localConfiguration = LocalConfiguration.current
+    val resources = remember(context, locale, localConfiguration) {
+        val configuration = Configuration(localConfiguration)
+        configuration.setLocale(locale.javaLocale())
+        context.createConfigurationContext(configuration).resources
+    }
+    return resources.getString(id, *formatArgs)
+}

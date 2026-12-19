@@ -24,8 +24,8 @@ use lumina_core::{
     ControllerEvent, CustomSmartPlaylist, CustomSmartPlaylistDraft, FavoriteEntry, GlobalSearchHit,
     GlobalSearchKind, HistoryEntry, LibraryDb, LibraryFolder, LibraryItem, LibrarySortBy,
     MediaKind, MediaSource, OsdMessage, ParityCapabilities, ParityFeature, PlaybackController,
-    PlaylistItem, ScannedMediaItem, SmartPlaylistKind, classify_media_path, resume_decision,
-    scan_library_folder,
+    PlaylistItem, ScannedMediaItem, SmartPlaylistKind, classify_media_path, decode_lyrics_bytes,
+    parse_m3u, resume_decision, scan_library_folder,
 };
 use lumina_mobile_core::media::probe::VideoProbeMetadata;
 use lumina_mobile_core::media::thumbnail::{thumbnail_bucket_width, thumbnail_dimensions};
@@ -1108,8 +1108,11 @@ pub fn validate_content_action(
         BridgeAction::CreateCustomSmartPlaylist { draft } => {
             draft.normalized().map_err(|err| invalid(err.to_string()))?;
         }
-        BridgeAction::ImportM3u { path, .. } => {
+        BridgeAction::ImportM3u { path, base_dir, .. } => {
             validate_playlist_file_path(path, true)?;
+            if let Some(base_dir) = base_dir {
+                resolve_sandbox_path(base_dir).map_err(invalid)?;
+            }
         }
         BridgeAction::ExportM3u { path } => {
             validate_playlist_file_path(path, false)?;
@@ -1360,6 +1363,46 @@ pub fn execute_update_media_tag(
             )))]
         }
     }
+}
+
+/// Import an M3U/M3U8 file, resolving relative entries against an explicit
+/// source base directory when supplied (otherwise the playlist file's parent).
+///
+/// The shell copies a picked playlist into `${filesDir}/playlists/` so the
+/// sandbox owns the file; relative entries still belong to the original
+/// source directory reported by the picker, not the copy destination.
+pub fn execute_import_m3u(
+    controller: &mut PlaybackController,
+    path: &Path,
+    base_dir: Option<&Path>,
+    enqueue: bool,
+) -> Vec<ControllerEvent> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            return vec![ControllerEvent::Osd(OsdMessage::PlaylistReadFailed {
+                path: path.display().to_string(),
+                error: err.to_string(),
+            })];
+        }
+    };
+    let content = decode_lyrics_bytes(&bytes);
+    let resolved_base = base_dir.or_else(|| path.parent());
+    let items = parse_m3u(&content, resolved_base);
+    if items.is_empty() {
+        return vec![ControllerEvent::Osd(OsdMessage::PlaylistNoEntries(
+            path.display().to_string(),
+        ))];
+    }
+    let count = items.len();
+    let mut events = controller.open_resolved_items(items, enqueue);
+    if !events
+        .iter()
+        .any(|event| matches!(event, ControllerEvent::Osd(OsdMessage::Error(_))))
+    {
+        events.push(ControllerEvent::Osd(OsdMessage::PlaylistImported(count)));
+    }
+    events
 }
 
 /// Export the active queue to an M3U file inside the injected sandbox.

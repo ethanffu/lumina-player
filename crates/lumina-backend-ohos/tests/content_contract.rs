@@ -232,6 +232,7 @@ fn p2_content_bridge_actions_wire_shapes_round_trip() {
             BridgeAction::ImportM3u {
                 path: "/sandbox/list.m3u".to_string(),
                 enqueue: true,
+                base_dir: None,
             },
             "import_m3u",
         ),
@@ -1104,6 +1105,77 @@ fn history_delete_clear_favorites_tags_and_global_search_actions() {
 }
 
 #[test]
+fn m3u_import_resolves_relative_entries_against_explicit_source_base_dir() {
+    let temp = tempfile::tempdir().unwrap();
+    let source_dir = temp.path().join("source/album");
+    let copied_dir = temp.path().join("playlists");
+    std::fs::create_dir_all(source_dir.join("extras")).unwrap();
+    std::fs::create_dir_all(&copied_dir).unwrap();
+    let song = source_dir.join("song.mp3");
+    let clip = source_dir.join("extras/clip.mp4");
+    std::fs::write(&song, b"song").unwrap();
+    std::fs::write(&clip, b"clip").unwrap();
+
+    // The shell copies the picked playlist into ${filesDir}/playlists/; the
+    // relative entries still resolve against the original source directory.
+    let copied = copied_dir.join("copied.m3u");
+    std::fs::write(&copied, "#EXTM3U\nsong.mp3\nextras/clip.mp4\n").unwrap();
+    let backend = Arc::new(AvPlayerBackend::new());
+    let mut controller = new_controller(&backend);
+    let events = run(
+        &mut controller,
+        &backend,
+        BridgeAction::ImportM3u {
+            path: copied.to_string_lossy().to_string(),
+            enqueue: false,
+            base_dir: Some(source_dir.to_string_lossy().to_string()),
+        },
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, ControllerEvent::Osd(OsdMessage::PlaylistImported(2))))
+    );
+    let sources: Vec<MediaSource> = controller
+        .playlist()
+        .items()
+        .iter()
+        .map(|item| item.source.clone())
+        .collect();
+    assert_eq!(
+        sources,
+        vec![
+            MediaSource::LocalPath(song.clone()),
+            MediaSource::LocalPath(clip.clone()),
+        ]
+    );
+
+    // Without base_dir the playlist file's own parent remains the fallback.
+    let adjacent = copied_dir.join("adjacent.m3u");
+    std::fs::write(&adjacent, "#EXTM3U\nside_by_side.mp3\n").unwrap();
+    let backend2 = Arc::new(AvPlayerBackend::new());
+    let mut controller2 = new_controller(&backend2);
+    let events = run(
+        &mut controller2,
+        &backend2,
+        BridgeAction::ImportM3u {
+            path: adjacent.to_string_lossy().to_string(),
+            enqueue: false,
+            base_dir: None,
+        },
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, ControllerEvent::Osd(OsdMessage::PlaylistImported(1))))
+    );
+    assert_eq!(
+        controller2.playlist().items()[0].source,
+        MediaSource::LocalPath(copied_dir.join("side_by_side.mp3"))
+    );
+}
+
+#[test]
 fn saved_playlist_crud_m3u_roundtrip_smart_playlists_and_enqueue_actions() {
     let (_temp, paths, media_dir) = sandbox_fixture();
     let one = media_dir.join("one.mp4");
@@ -1284,6 +1356,7 @@ fn saved_playlist_crud_m3u_roundtrip_smart_playlists_and_enqueue_actions() {
         BridgeAction::ImportM3u {
             path: export_path.to_string_lossy().to_string(),
             enqueue: false,
+            base_dir: None,
         },
     );
     assert!(
@@ -1652,6 +1725,12 @@ fn content_capability_projection_is_honest_and_gates_actions() {
         BridgeAction::ImportM3u {
             path: folder.join("missing.m3u").to_string_lossy().to_string(),
             enqueue: false,
+            base_dir: None,
+        },
+        BridgeAction::ImportM3u {
+            path: file.to_string_lossy().to_string(),
+            enqueue: false,
+            base_dir: Some("relative/base".to_string()),
         },
         BridgeAction::ExportM3u {
             path: folder.join("out.txt").to_string_lossy().to_string(),
@@ -1861,7 +1940,7 @@ fn ohos_content_ui_contract_docs_localization_and_resource_parity() {
     }
     let mut local_keys: Vec<&str> = loc_cases
         .keys()
-        .filter(|key| key.starts_with("ohos."))
+        .filter(|key| key.starts_with("ohos.") && !key.starts_with("ohos.p1."))
         .map(String::as_str)
         .collect();
     local_keys.sort();
@@ -1880,6 +1959,72 @@ fn ohos_content_ui_contract_docs_localization_and_resource_parity() {
             "ohos.subtitle.use",
         ]
     );
+
+    // P1 shell resource strings follow in-app language through Localization.ets
+    // (shared catalog ids where available, otherwise ohos.p1.* local keys
+    // mirrored from base/zh_CN string.json). The shell only reads the OS
+    // locale_probe resource for `language=system`.
+    let base: Value = serde_json::from_str(base_strings).unwrap();
+    let zh: Value = serde_json::from_str(zh_strings).unwrap();
+    let to_map = |value: &Value| -> HashMap<String, String> {
+        value["string"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| {
+                (
+                    entry["name"].as_str().unwrap().to_string(),
+                    entry["value"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect()
+    };
+    let base_rows = to_map(&base);
+    let zh_rows = to_map(&zh);
+    let metadata_names = [
+        "locale_probe",
+        "module_desc",
+        "EntryAbility_desc",
+        "EntryAbility_label",
+        "reason_internet",
+        "label_playlist",
+        "label_tracks",
+        "track_missing",
+    ];
+    for (key, (en, zh_cn)) in &loc_cases {
+        if let Some(name) = key.strip_prefix("ohos.p1.") {
+            assert_eq!(
+                base_rows.get(name).map(String::as_str),
+                Some(en.as_str()),
+                "ohos.p1 EN copy mismatch for '{name}'"
+            );
+            assert_eq!(
+                zh_rows.get(name).map(String::as_str),
+                Some(zh_cn.as_str()),
+                "ohos.p1 zh_CN copy mismatch for '{name}'"
+            );
+        }
+    }
+    for (name, en) in &base_rows {
+        if metadata_names.contains(&name.as_str()) {
+            continue;
+        }
+        let zh_cn = zh_rows.get(name).expect("zh_CN string name parity");
+        let local = loc_cases.get(&format!("ohos.p1.{name}"));
+        let shared = loc_cases.iter().any(|(key, values)| {
+            !key.starts_with("ohos.") && &values.0 == en && &values.1 == zh_cn
+        });
+        assert!(
+            local.is_some() || shared,
+            "P1 resource string '{name}' lacks localized EN/zh coverage"
+        );
+    }
+    assert_eq!(
+        index_ets.matches("$r('app.string.").count(),
+        1,
+        "Index.ets must not read OS-locale P1 strings except locale_probe"
+    );
+    assert!(index_ets.contains("$r('app.string.locale_probe')"));
 
     // Every literal l10n/formatTemplate call site in Index.ets resolves to a
     // Localization.ets case, and dynamic displayed keys (categories, smart
@@ -1992,6 +2137,9 @@ fn ohos_content_ui_contract_docs_localization_and_resource_parity() {
         "play_saved_playlist",
         "enqueue_saved_playlist",
         "import_m3u",
+        "base_dir",
+        "set_subtitle_auto_load",
+        "auto_load",
         "export_m3u",
         "toggle_favorite",
         "global_search",
@@ -2092,6 +2240,13 @@ fn ohos_content_ui_contract_docs_localization_and_resource_parity() {
         "if (!this.playlistsSupported)",
         "if (!this.librarySupported)",
         "this.currentMediaTags()",
+        "action: 'set_subtitle_auto_load'",
+        "this.handleSubtitleAutoLoadToggle()",
+        "this.l10n('SettingsAutoLoadSubs'",
+        "private sourceDirectoryForUri(",
+        "const sourceBaseDir: string = this.sourceDirectoryForUri(uri);",
+        "importAction.base_dir = sourceBaseDir;",
+        "private orientationLabelForStep(",
     ] {
         assert!(
             index_ets.contains(token),
@@ -2113,15 +2268,17 @@ fn ohos_content_ui_contract_docs_localization_and_resource_parity() {
     // Focus guard coverage grew with the new content/editor inputs.
     assert!(index_ets.matches(".onFocus(() => {").count() >= 12);
 
-    // M3U relative-entry limitation and performance bounds are documented.
+    // M3U source-base resolution and performance bounds are documented.
     assert!(readme.contains("relative entries"));
+    assert!(readme.contains("base_dir"));
     assert!(readme.contains("${filesDir}/playlists"));
     assert!(readme.contains("ContentSnapshotCache"));
     assert!(readme.contains("MAX_FAVORITES_PROJECTION"));
+    assert!(!readme.contains("no P2 UI toggle for `auto_load` yet"));
+    assert!(!readme.contains("P1 resource strings remain selected by the OS locale"));
+    assert!(!readme.contains("P1 resource strings keep\n  the OHOS system resource selection"));
 
     // Base and zh_CN string resources stay in exact name parity.
-    let base: Value = serde_json::from_str(base_strings).unwrap();
-    let zh: Value = serde_json::from_str(zh_strings).unwrap();
     let names = |value: &Value| -> Vec<String> {
         let mut names: Vec<String> = value["string"]
             .as_array()

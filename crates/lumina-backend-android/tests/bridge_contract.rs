@@ -397,14 +397,15 @@ fn execute_action_and_snapshot_projection_cover_core_state() {
     );
     assert_eq!(value["capabilities"]["volume_max"], 100.0);
     assert_eq!(value["capabilities"]["revision"], 0);
+    let parity_features = value["parityCapabilities"]["features"].as_array().unwrap();
     assert!(
-        value["parityCapabilities"]["features"]
-            .as_array()
-            .unwrap()
+        parity_features
             .iter()
             .any(|feature| feature == "subtitle_basic_styling")
     );
-    assert_eq!(value["p2Capabilities"]["themesLocale"], false);
+    assert!(parity_features.iter().any(|feature| feature == "themes"));
+    assert!(parity_features.iter().any(|feature| feature == "locale"));
+    assert_eq!(value["p2Capabilities"]["themesLocale"], true);
     assert_eq!(value["p2Capabilities"]["mediaLibrary"], true);
     assert_eq!(
         value["p2Capabilities"]["historyPlaylistsFavoritesSearch"],
@@ -668,6 +669,57 @@ fn p1_queue_track_and_viewport_actions_drive_controller_and_ops() {
 
     // RestoreSavedQueue is a safe no-op on an empty in-memory DB.
     let _ = execute_action(&mut controller, BridgeAction::RestoreSavedQueue);
+}
+
+#[test]
+fn direct_hls_open_url_reaches_load_op_and_ytdlp_exemption_stays_denied() {
+    let backend = Arc::new(ExoPlayerBackend::new());
+    let mut controller = controller(&backend);
+    let hls_url = "https://example.com/live/master.m3u8?token=abc";
+    let events = execute_action(
+        &mut controller,
+        BridgeAction::OpenUrl {
+            url: hls_url.to_string(),
+            enqueue: false,
+        },
+    );
+    assert!(events.iter().any(|event| matches!(
+        event,
+        ControllerEvent::StateChanged | ControllerEvent::PlaylistChanged
+    )));
+    let ops = backend.drain_ops();
+    assert!(ops.iter().any(|op| matches!(
+        &op.op,
+        ExoPlayerOpKind::Load {
+            source: MediaSource::Uri(uri),
+            ..
+        } if uri == hls_url
+    )));
+
+    // Direct HLS/HTTP(S) playback is not an exemption; the fixed yt-dlp
+    // exemption remains denied with its owner-approved reason, and the
+    // completed P1/P2 locale coverage enables the locale/themesLocale flags.
+    let parity = lumina_backend_android::AndroidParitySnapshot::from_exoplayer_base();
+    assert!(!parity.exemptions.ytdlp_stream_resolution.supported);
+    assert_eq!(
+        parity.exemptions.ytdlp_stream_resolution.reason_key,
+        "mobile.exempt.ytdlp_stream_resolution"
+    );
+    assert!(
+        parity
+            .exemptions
+            .ytdlp_stream_resolution
+            .reason
+            .contains("HLS")
+    );
+    assert!(
+        parity
+            .parity_capabilities
+            .features
+            .iter()
+            .any(|feature| feature == "locale")
+    );
+    assert!(parity.p2_capabilities.themes_locale);
 }
 
 #[test]
