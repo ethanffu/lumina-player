@@ -7,8 +7,9 @@ switching, external keyboard/pointer/focus shortcuts, and W0-compatible
 35-flag parity + exemption capability projection with explained disabled UI.
 Host Rust checks (34 tests), Gradle/JVM + Robolectric tests (48 per debug/release
 variant), Android lint and unsigned debug APK assembly are locally verified on
-this branch; Android device/JNI-on-device/Media3/SAF/MediaSession/subtitle
-rendering runtime behavior remains UNVERIFIED.**
+this branch; CI `Android crates check` and `Android Gradle build check` are green
+on PR #128 (run `50432906647`). Android device/JNI-on-device/Media3/SAF/
+MediaSession/subtitle rendering runtime behavior remains UNVERIFIED.**
 This document covers the Android phone/tablet platform owned by Skiff (Android
 platform lead), based on `main` at `89d3085` (W0 shared contracts merged:
 Compass parity capabilities, Keel mobile-core 35-flag mirror/FFI schema, Prism
@@ -728,8 +729,9 @@ and Helm's W2 scope addition:
   `lint` and unsigned `assembleDebug` passed locally.
 - [x] **Robolectric scope note:** tests ran on the JVM with Android framework
   shadows/real compiled resources; this is not an emulator/device run.
-- [ ] **CI on PR:** `Android crates check` and `Android Gradle build check` are
-  watched on the opened PR; no CI run ID is recorded in this doc yet.
+- [x] **CI on PR #128:** `Android crates check` and `Android Gradle build check`
+  passed in run `50432906647` (plus shared format/lint/test, MSRV, cargo-deny,
+  Windows/macOS/iOS/OHOS checks); device/runtime rows remain UNVERIFIED.
 - [ ] **Device/emulator runtime remains UNVERIFIED:** SAF content:// sidecar
   picker/permissions, Media3 `SubtitleConfiguration` external track rendering
   and styling pixels, ASS/font fallback, keyboard/D-pad focus on real hardware,
