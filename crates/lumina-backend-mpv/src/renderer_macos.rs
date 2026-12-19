@@ -16,17 +16,23 @@
 //!   the output carries the 10-bit/HDR range negotiated by
 //!   [`lumina_platform::macos::render_policy`].
 //! * The same IOSurface is wrapped directly as an `MTLTexture`
-//!   (`newTextureWithDescriptor:iosurface:plane:`) and blitted to a
-//!   `CAMetalLayer` drawable configured with `wantsExtendedDynamicRangeContent`,
-//!   the ITU-R BT.2100 PQ/HLG colorspace and `CAEDRMetadata` HDR10/HLG metadata.
-//!   An external layer can be attached with [`MacRenderer::attach_presentation_layer`];
-//!   until the UI provides one, the layer is created/configured offscreen and
-//!   the Metal texture handoff is validated without presenting to a window.
+//!   (`newTextureWithDescriptor:iosurface:plane:`) and, once an external
+//!   `CAMetalLayer` is attached, blitted to its drawable configured with
+//!   `wantsExtendedDynamicRangeContent`, the ITU-R BT.2100 PQ/HLG colorspace and
+//!   `CAEDRMetadata` HDR10/HLG metadata. `attach_presentation_layer` binds the
+//!   UI layer; detaching clears the external pointer and restores the owned
+//!   offscreen internal layer. Until a layer is attached, the renderer keeps
+//!   the negotiated output SDR/tone-mapped and only creates/configures the
+//!   internal layer/texture (the blit/present handoff is not exercised).
 //! * Each rendered frame is also read back as BGRA8 into [`FrameExchange`] so
 //!   the current GPUI canvas keeps receiving `VideoFrame::Bgra8` frames while
-//!   the HDR/Metal presentation path is integrated. The EDR/Metal target and
-//!   the readback share the rendered FBO/swap; no extra `drop_image`-style GPU
-//!   image is published to the UI.
+//!   the HDR/Metal presentation path is integrated. EDR passthrough is enabled
+//!   only while an external presentation layer is attached, so the default
+//!   readback-only path stays SDR/tone-mapped and never clipped HDR data. Once
+//!   an external layer is attached, that layer is the EDR presentation target
+//!   while the BGRA8 readback remains a compatibility feed (it is not a
+//!   PQ/HLG-to-sRGB conversion). No extra `drop_image`-style GPU image is
+//!   published to the UI.
 //!
 //! # Honest verification status
 //!
@@ -34,9 +40,11 @@
 //! on a non-Mac host, but **real runtime behavior is UNVERIFIED** without Mac
 //! hardware: actual `videotoolbox-copy` 10-bit decode, P010->OpenGL->IOSurface
 //! rendering, Metal EDR presentation, `CAMetalLayer` PQ/HLG metadata, display
-//! headroom and performance. Failures in setup return the mapped policy error
-//! string so `engine/mod.rs` can fall back to the shared `SwRenderer`; frame
-//! render failures return a clean message and are reported as frame errors.
+//! headroom and performance. Setup failures in `MacRenderer::new` return the
+//! mapped policy error string so `engine/mod.rs` can fall back to the shared
+//! `SwRenderer`; post-setup EDR/layer failures downgrade to SDR (or enter a
+//! fatal state that stops repeated per-frame errors); frame render failures
+//! return a clean message and are reported as frame errors.
 
 use std::ffi::{CStr, c_void};
 use std::os::raw::{c_char, c_int, c_uint};
@@ -48,9 +56,10 @@ use lumina_core::ToneMappingMode;
 use lumina_platform::macos::render_policy::{
     CV_PIXEL_FORMAT_64_RGBA_HALF, DisplayCapabilities, ENV_HDR_PREFERENCE, EdrMetadataMode,
     HdrNegotiation, HdrNegotiationInput, HdrPreference, MacRenderCapabilityReport,
-    MetalPixelFormat, OutputColorSpace, PixelFormatPlan, RenderErrorCode, RendererImplementation,
-    SourceColorInfo, capability_report, hdr_preference_from_env_value, map_mpv_render_status,
-    map_render_error, negotiate_hdr, sanitize_dimensions, tone_mapping_from_mpv_value,
+    MetalPixelFormat, OutputColorSpace, PixelFormatPlan, PresentationLayerState, RenderErrorCode,
+    RenderFallback, RendererImplementation, SourceColorInfo, capability_report,
+    hdr_preference_from_env_value, map_mpv_render_status, map_render_error, negotiate_hdr,
+    sanitize_dimensions, tone_mapping_from_mpv_value,
 };
 
 use crate::frame::{FrameExchange, PixelFormat, VideoFrame};
@@ -136,6 +145,14 @@ unsafe extern "C" {
     // registered with the Objective-C runtime before objc_getClass lookups.
     #[allow(dead_code)]
     fn CACurrentMediaTime() -> f64;
+}
+
+#[link(name = "AppKit", kind = "framework")]
+unsafe extern "C" {
+    // Force the AppKit framework link so NSScreen is registered before the
+    // runtime class lookup used by the display EDR probe.
+    #[allow(dead_code)]
+    fn NSApplicationLoad() -> bool;
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -305,6 +322,24 @@ unsafe fn msg_send_id_id_id_u64(
     unsafe { f(obj, selector(sel), a, b, c) }
 }
 
+unsafe fn msg_send_id_u64(obj: *mut c_void, sel: &CStr, arg: u64) -> *mut c_void {
+    let f: unsafe extern "C" fn(*mut c_void, *mut c_void, u64) -> *mut c_void =
+        unsafe { std::mem::transmute(objc_msgSend as *const ()) };
+    unsafe { f(obj, selector(sel), arg) }
+}
+
+unsafe fn msg_send_u64(obj: *mut c_void, sel: &CStr) -> u64 {
+    let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> u64 =
+        unsafe { std::mem::transmute(objc_msgSend as *const ()) };
+    unsafe { f(obj, selector(sel)) }
+}
+
+unsafe fn msg_send_f64(obj: *mut c_void, sel: &CStr) -> f64 {
+    let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> f64 =
+        unsafe { std::mem::transmute(objc_msgSend as *const ()) };
+    unsafe { f(obj, selector(sel)) }
+}
+
 unsafe fn msg_send_bool(obj: *mut c_void, sel: &CStr) -> bool {
     let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> bool =
         unsafe { std::mem::transmute(objc_msgSend as *const ()) };
@@ -381,9 +416,11 @@ unsafe fn color_space_constant(space: OutputColorSpace) -> *const c_void {
 struct MetalPresenter {
     device: *mut c_void,
     queue: *mut c_void,
+    /// Owned offscreen `CAMetalLayer` always available as a safe fallback.
+    internal_layer: *mut c_void,
+    /// Active layer: either `internal_layer` or a caller-owned external layer.
     layer: *mut c_void,
-    owns_layer: bool,
-    attached: bool,
+    layer_state: PresentationLayerState,
     edr_metadata: *mut c_void,
     colorspace: *mut c_void,
 }
@@ -428,9 +465,9 @@ impl MetalPresenter {
         Ok(Self {
             device,
             queue,
+            internal_layer: layer,
             layer,
-            owns_layer: true,
-            attached: false,
+            layer_state: PresentationLayerState::new(),
             edr_metadata: ptr::null_mut(),
             colorspace: ptr::null_mut(),
         })
@@ -438,20 +475,24 @@ impl MetalPresenter {
 
     fn attach_layer(&mut self, layer: *mut c_void) {
         if layer.is_null() {
-            self.attached = false;
+            self.detach_layer();
             return;
         }
-        if self.owns_layer && !self.layer.is_null() && self.layer != layer {
-            // SAFETY: the current layer was created with alloc/init and is owned.
-            unsafe { objc_release(self.layer) };
-        }
+        // The caller retains ownership of the external layer; we never release
+        // it, and detach replaces this pointer with our owned internal layer.
         self.layer = layer;
-        self.owns_layer = false;
-        self.attached = true;
+        self.layer_state.attach_external();
     }
 
     fn detach_layer(&mut self) {
-        self.attached = false;
+        self.layer_state.detach();
+        // Clear the external pointer so a caller that releases the layer after
+        // detaching cannot leave a dangling pointer to configure/present to.
+        self.layer = self.internal_layer;
+    }
+
+    fn is_attached(&self) -> bool {
+        self.layer_state.is_external_attached()
     }
 
     fn configure_layer(
@@ -460,7 +501,11 @@ impl MetalPresenter {
         width: u32,
         height: u32,
     ) -> Result<(), RenderErrorCode> {
-        if self.layer.is_null() {
+        if self.layer.is_null()
+            || !self
+                .layer_state
+                .has_configured_layer(!self.internal_layer.is_null())
+        {
             return Err(RenderErrorCode::MetalLayerUnavailable);
         }
         let _pool = AutoreleasePool::new();
@@ -476,7 +521,10 @@ impl MetalPresenter {
                 c"setPixelFormat:",
                 plan.layer_pixel_format.raw_value(),
             );
-            msg_send_void_bool(self.layer, c"setFramebufferOnly:", true);
+            // `present` uses a blit encoder into the drawable texture, so the
+            // drawable must not be framebuffer-only; a framebuffer-only layer
+            // permits only render-target/framebuffer attachment use.
+            msg_send_void_bool(self.layer, c"setFramebufferOnly:", false);
             msg_send_void_cgsize(
                 self.layer,
                 c"setDrawableSize:",
@@ -590,7 +638,7 @@ impl MetalPresenter {
     }
 
     fn present(&self, target: &RenderTarget) -> Result<(), RenderErrorCode> {
-        if !self.attached || self.layer.is_null() || self.queue.is_null() {
+        if !self.is_attached() || self.layer.is_null() || self.queue.is_null() {
             return Ok(());
         }
         let _pool = AutoreleasePool::new();
@@ -642,8 +690,11 @@ impl Drop for MetalPresenter {
                 CGColorSpaceRelease(self.colorspace);
                 self.colorspace = ptr::null_mut();
             }
-            if self.owns_layer && !self.layer.is_null() {
-                objc_release(self.layer);
+            if !self.internal_layer.is_null() {
+                // Only the owned internal layer is released; an attached
+                // external layer is caller-owned and never released here.
+                objc_release(self.internal_layer);
+                self.internal_layer = ptr::null_mut();
                 self.layer = ptr::null_mut();
             }
             if !self.queue.is_null() {
@@ -942,7 +993,9 @@ unsafe extern "C" fn macos_get_proc_address(_ctx: *mut c_void, name: *const c_ch
 pub struct MacRendererOptions {
     /// `LUMINA_MACOS_HDR` preference (`Auto` by default).
     pub preference: HdrPreference,
-    /// Allow EDR output when the display/layer supports it.
+    /// Allow EDR output when the display/layer supports it. EDR passthrough
+    /// additionally requires an attached external presentation layer and a
+    /// display EDR probe > 1.0; otherwise the negotiated output stays SDR.
     pub allow_edr: bool,
     /// Tone-mapping operator used for SDR fallback; `None` reads the mpv
     /// `tone-mapping` property (or defaults to `Auto`).
@@ -957,7 +1010,11 @@ impl MacRendererOptions {
         let preference = match hdr_preference_from_env_value(raw.as_deref()) {
             Ok(preference) => preference,
             Err(code) => {
-                tracing::warn!(%raw_value = raw.as_deref().unwrap_or(""), error = %map_render_error(code), "invalid macOS HDR preference; using auto");
+                tracing::warn!(
+                    raw_value = %raw.as_deref().unwrap_or(""),
+                    error = %map_render_error(code),
+                    "invalid macOS HDR preference; using auto"
+                );
                 HdrPreference::Auto
             }
         };
@@ -993,6 +1050,8 @@ pub struct MacRenderer<'a> {
     target: Option<RenderTarget>,
     target_key: Option<(u32, u32, PixelFormatPlan)>,
     layer_configured: bool,
+    edr_downgraded: bool,
+    fatal: Option<String>,
 }
 
 impl<'a> MacRenderer<'a> {
@@ -1025,8 +1084,7 @@ impl<'a> MacRenderer<'a> {
         on_update: impl Fn() + Send + Sync + 'static,
         options: MacRendererOptions,
     ) -> Result<Self, String> {
-        let (width, height) =
-            sanitize_dimensions(width, height).map_err(|code| map_render_error(code))?;
+        let (width, height) = sanitize_dimensions(width, height);
 
         let gl = CglContext::new().map_err(|code| map_render_error(code))?;
         gl.make_current().map_err(|code| map_render_error(code))?;
@@ -1098,6 +1156,8 @@ impl<'a> MacRenderer<'a> {
             target: None,
             target_key: None,
             layer_configured: false,
+            edr_downgraded: false,
+            fatal: None,
         })
     }
 
@@ -1134,6 +1194,18 @@ impl<'a> MacRenderer<'a> {
         self.preference = preference;
         self.allow_edr = allow_edr;
         self.active = None;
+        // Give an explicit preference change one fresh chance to negotiate
+        // EDR instead of staying permanently downgraded from a prior failure.
+        self.edr_downgraded = false;
+        self.fatal = None;
+    }
+
+    /// Fatal setup error that disabled frame output, if any.
+    ///
+    /// After a fatal post-setup error, `render` returns `Ok(())` without
+    /// publishing frames so the engine does not enter a per-frame error loop.
+    pub fn fatal_error(&self) -> Option<&str> {
+        self.fatal.as_deref()
     }
 
     /// Attach the `CAMetalLayer` that should receive EDR drawables.
@@ -1143,15 +1215,22 @@ impl<'a> MacRenderer<'a> {
     /// renderer configures its device, pixel format, colorspace, EDR metadata
     /// and drawable size on the next render.
     ///
+    /// Detaching (passing null) clears the caller-owned pointer immediately and
+    /// restores the owned internal offscreen layer, so a caller may safely
+    /// release the layer after detaching.
+    ///
     /// # Safety
-    /// `layer` must be a live `CAMetalLayer` (`*mut c_void`) valid for at
-    /// least the lifetime of the attachment.
+    /// `layer` must be a live `CAMetalLayer` (`*mut c_void`) valid until it is
+    /// detached or this renderer is dropped.
     pub unsafe fn attach_presentation_layer(&mut self, layer: *mut c_void) -> Result<(), String> {
         if layer.is_null() {
             self.presenter.detach_layer();
         } else {
             self.presenter.attach_layer(layer);
+            // Refresh display EDR capability when an on-screen layer is bound.
+            self.display = probe_display_capabilities(true);
         }
+        self.active = None;
         self.layer_configured = false;
         Ok(())
     }
@@ -1159,8 +1238,7 @@ impl<'a> MacRenderer<'a> {
     /// Resize the offscreen target. Any target resources are recreated on the
     /// next rendered frame.
     pub fn resize(&mut self, width: u32, height: u32) -> Result<(), String> {
-        let (width, height) =
-            sanitize_dimensions(width, height).map_err(|code| map_render_error(code))?;
+        let (width, height) = sanitize_dimensions(width, height);
         if width == self.width && height == self.height && self.target.is_some() {
             return Ok(());
         }
@@ -1313,6 +1391,61 @@ impl<'a> MacRenderer<'a> {
         )
     }
 
+    /// Negotiate and prepare the output plan/target.
+    ///
+    /// EDR passthrough is only allowed while an external presentation layer is
+    /// attached (otherwise the BGRA8 readback would receive clipped HDR data),
+    /// and post-setup layer/EDR failures downgrade once to SDR. Unrecoverable
+    /// target failures record a fatal state and log once instead of repeating
+    /// every frame.
+    fn prepare_output(&mut self) -> Result<(), String> {
+        for _attempt in 0..2 {
+            let source = self.query_source_color();
+            let input = HdrNegotiationInput {
+                preference: self.preference,
+                source,
+                display: self.display,
+                implementation: self.implementation,
+                tone_mapping: self.tone_mapping,
+                allow_edr: self.allow_edr && self.presenter.is_attached() && !self.edr_downgraded,
+            };
+            let negotiation = negotiate_hdr(&input);
+            if self.active.as_ref() != Some(&negotiation) {
+                self.apply_negotiation(&negotiation)
+                    .map_err(|code| map_render_error(code))?;
+                self.active = Some(negotiation);
+            }
+            match self.ensure_target() {
+                Ok(()) => return Ok(()),
+                Err(code) => {
+                    let message = map_render_error(code);
+                    if code.fallback() == RenderFallback::DowngradeToSdr && !self.edr_downgraded {
+                        tracing::warn!(
+                            error = %message,
+                            "macOS EDR/layer setup failed; downgrading to SDR tone-mapped output"
+                        );
+                        self.edr_downgraded = true;
+                        self.active = None;
+                        self.target = None;
+                        self.target_key = None;
+                        self.layer_configured = false;
+                        continue;
+                    }
+                    tracing::error!(
+                        error = %message,
+                        "macOS renderer target setup failed fatally; disabling frame output"
+                    );
+                    self.fatal = Some(message.clone());
+                    return Err(message);
+                }
+            }
+        }
+        let message = "macOS renderer failed to prepare output".to_string();
+        tracing::error!(error = %message, "macOS renderer target setup failed fatally");
+        self.fatal = Some(message.clone());
+        Err(message)
+    }
+
     /// Render the current mpv frame into the IOSurface-backed FBO, present it
     /// through Metal when a layer is attached, and publish a BGRA8 frame to
     /// [`FrameExchange`] for the current GPUI canvas.
@@ -1321,30 +1454,13 @@ impl<'a> MacRenderer<'a> {
         frames: &FrameExchange,
         notify: &mut dyn FnMut(u64),
     ) -> Result<(), String> {
-        if self.ctx.is_null() {
+        if self.ctx.is_null() || self.fatal.is_some() {
             return Ok(());
         }
         self.gl
             .make_current()
             .map_err(|code| map_render_error(code))?;
-
-        let source = self.query_source_color();
-        let input = HdrNegotiationInput {
-            preference: self.preference,
-            source,
-            display: self.display,
-            implementation: self.implementation,
-            tone_mapping: self.tone_mapping,
-            allow_edr: self.allow_edr,
-        };
-        let negotiation = negotiate_hdr(&input);
-        if self.active.as_ref() != Some(&negotiation) {
-            self.apply_negotiation(&negotiation)
-                .map_err(|code| map_render_error(code))?;
-            self.active = Some(negotiation);
-        }
-        self.ensure_target()
-            .map_err(|code| map_render_error(code))?;
+        self.prepare_output()?;
 
         let width = self.width;
         let height = self.height;
@@ -1401,8 +1517,11 @@ impl<'a> MacRenderer<'a> {
         let byte_len = stride * height as usize;
         let mut pixels = frames.acquire_buffer(byte_len);
         // SAFETY: FBO is complete and bound; `pixels` is writable for
-        // `width * height * 4` bytes; pack alignment is 1.
+        // `width * height * 4` bytes; pack alignment is 1. Clear stale GL
+        // errors before the readback so we only observe errors from this
+        // block, matching renderer_egl.
         unsafe {
+            while glGetError() != GL_NO_ERROR {}
             glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
             glReadBuffer(GL_COLOR_ATTACHMENT0);
             glPixelStorei(GL_PACK_ALIGNMENT, 1);
@@ -1417,6 +1536,11 @@ impl<'a> MacRenderer<'a> {
             );
         }
         let gl_error = unsafe { glGetError() };
+        // Report the swap after every readback attempt following a successful
+        // render, including readback errors, so mpv timing never stalls.
+        // SAFETY: the render call completed and the readback consumed/aborted
+        // the frame.
+        unsafe { sys::mpv_render_context_report_swap(self.ctx) };
         if gl_error != GL_NO_ERROR {
             frames.recycle_buffer(pixels);
             return Err(format!(
@@ -1427,8 +1551,6 @@ impl<'a> MacRenderer<'a> {
             pixel.swap(0, 2);
             pixel[3] = 255;
         }
-        // SAFETY: the render call completed and the readback consumed the frame.
-        unsafe { sys::mpv_render_context_report_swap(self.ctx) };
 
         let frame = VideoFrame::new(width, height, width * 4, pixels, PixelFormat::Bgra8);
         let generation = frames.publish(frame);
@@ -1459,20 +1581,23 @@ impl Drop for MacRenderer<'_> {
     }
 }
 
-/// Probe Metal/EDR availability through the Objective-C runtime.
+/// Probe actual Metal/EDR display availability through the Objective-C runtime.
 ///
-/// The probe checks that Metal is available and that QuartzCore exposes
-/// `CAEDRMetadata` with its HDR10/HLG factories and `isAvailable`. It does not
-/// query per-display `NSScreen` headroom on the render thread; real-Mac
-/// display EDR and headroom behavior is UNVERIFIED and documented in
-/// `docs/MACOS.md`.
+/// In addition to `CAEDRMetadata` availability/factories, this queries the
+/// active `NSScreen`(s) for
+/// `maximumPotentialExtendedDynamicRangeColorComponentValue` /
+/// `maximumExtendedDynamicRangeColorComponentValue` and requires headroom > 1.0
+/// before reporting EDR/HDR10/HLG support. SDR-only displays therefore report
+/// [`DisplayCapabilities::metal_without_edr`] and the policy selects the SDR
+/// tone-map fallback. `NSScreen` is AppKit; calling it from the render thread
+/// and real-Mac multi-display behavior remain UNVERIFIED.
 fn probe_display_capabilities(metal_available: bool) -> DisplayCapabilities {
     if !metal_available {
         return DisplayCapabilities::sdr_only();
     }
     let _pool = AutoreleasePool::new();
-    // SAFETY: class/selector lookups and boolean class-method calls use valid
-    // runtime objects; unknown selectors are guarded with respondsToSelector.
+    // SAFETY: class/selector lookups and runtime calls use valid objects;
+    // unknown classes/selectors are guarded before messaging.
     unsafe {
         let metadata_class = class(c"CAEDRMetadata");
         if metadata_class.is_null() {
@@ -1491,12 +1616,43 @@ fn probe_display_capabilities(metal_available: bool) -> DisplayCapabilities {
         if !hdr10 && !hlg {
             return DisplayCapabilities::metal_without_edr();
         }
+
+        let screen_class = class(c"NSScreen");
+        if screen_class.is_null() {
+            return DisplayCapabilities::metal_without_edr();
+        }
+        let screens = msg_send_id(screen_class, c"screens");
+        if screens.is_null() {
+            return DisplayCapabilities::metal_without_edr();
+        }
+        let count = msg_send_u64(screens, c"count");
+        let mut max_headroom = 1.0_f64;
+        for index in 0..count {
+            let screen = msg_send_id_u64(screens, c"objectAtIndex:", index);
+            if screen.is_null() {
+                continue;
+            }
+            for selector_name in [
+                c"maximumPotentialExtendedDynamicRangeColorComponentValue",
+                c"maximumExtendedDynamicRangeColorComponentValue",
+            ] {
+                if responds_to(screen, selector_name) {
+                    let value = msg_send_f64(screen, selector_name);
+                    if value.is_finite() {
+                        max_headroom = max_headroom.max(value);
+                    }
+                }
+            }
+        }
+        if max_headroom <= 1.0 {
+            return DisplayCapabilities::metal_without_edr();
+        }
         DisplayCapabilities {
             edr_available: true,
             hdr10_supported: hdr10,
             hlg_supported: hlg,
             metal_available: true,
-            max_edr_headroom: 2.0,
+            max_edr_headroom: max_headroom,
         }
     }
 }

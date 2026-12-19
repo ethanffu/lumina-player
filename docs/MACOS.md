@@ -628,17 +628,25 @@ below describe the merged implementation and the remaining planned pieces.
   `newTextureWithDescriptor:iosurface:plane:` and blitted to a
   `CAMetalLayer` drawable (`copyFromTexture:toTexture:` +
   `presentDrawable:`). The layer is configured with
-  `setDevice:`, `setPixelFormat:`, `setFramebufferOnly:YES`,
-  `setDrawableSize:`, `setWantsExtendedDynamicRangeContent:`,
-  `setColorspace:` and `setEDRMetadata:`. HDR10 uses
-  `kCGColorSpaceITUR_2100_PQ` and
+  `setDevice:`, `setPixelFormat:`, `setFramebufferOnly:NO` (the blit encoder
+  writes the drawable texture; a framebuffer-only drawable only permits
+  render-target/attachment use), `setDrawableSize:`,
+  `setWantsExtendedDynamicRangeContent:`, `setColorspace:` and
+  `setEDRMetadata:`. HDR10 uses `kCGColorSpaceITUR_2100_PQ` and
   `CAEDRMetadata.HDR10MetadataWithMinLuminance:maxLuminance:opticalOutputScale:`
   (0.0 / 1000.0 / 1.0 default); HLG uses `kCGColorSpaceITUR_2100_HLG` and
   `CAEDRMetadata.HLGMetadata`; SDR uses `kCGColorSpaceSRGB` and no EDR
-  metadata. The renderer creates and configures an internal `CAMetalLayer`
-  offscreen; `MacRenderer::attach_presentation_layer` attaches a UI layer for
-  actual on-screen EDR presentation (no GPUI layer wiring exists yet, so the
-  default path validates the IOSurface/Metal handoff offscreen).
+  metadata. The renderer owns an internal offscreen `CAMetalLayer` fallback;
+  `MacRenderer::attach_presentation_layer` binds a caller-owned UI layer for
+  on-screen EDR presentation and refreshes the display probe, while detaching
+  (null) clears the external pointer immediately and restores the owned
+  internal layer (the caller may release the layer after detaching).
+  **No GPUI layer wiring exists yet.** Without an attached external layer the
+  default path only configures the internal layer and wraps the IOSurface as
+  an `MTLTexture`; `present` returns before `nextDrawable`/blit/present, so the
+  IOSurface -> Metal blit handoff is **not** exercised offscreen. EDR
+  passthrough is also gated on an attached layer: until then negotiation stays
+  SDR/tone-mapped so the BGRA8 readback never receives clipped PQ/HLG data.
 - **mpv color options:** when the negotiated plan changes, the renderer sets
   `target-prim`, `target-trc`, `tone-mapping`, `hdr-compute-peak` and
   `target-colorspace-hint` (`bt.709`/`bt.709` for SDR; `bt.2020`/`pq` or
@@ -648,10 +656,30 @@ below describe the merged implementation and the remaining planned pieces.
   the FBO as RGBA8, swizzled to BGRA8 with opaque alpha and published as a
   `VideoFrame::Bgra8` to the shared `FrameExchange`, so the current GPUI
   canvas and headless tests continue to receive the existing frame contract.
-  No new GPU image is published to GPUI, so the `drop_image` invariant is
-  unchanged; a future UI EDR integration should attach the layer and extend
-  the shared frame contract through Compass/Prism rather than changing it ad
-  hoc.
+  Stale GL errors are cleared before the readback block and
+  `mpv_render_context_report_swap` runs after every readback attempt (including
+  errors), matching `renderer_egl`. Without an attached external layer the
+  negotiated plan stays SDR/tone-mapped, so this default BGRA8 readback is
+  never clipped PQ/HLG data; once an external layer is attached the EDR plan
+  is active and that layer is the presentation target, while the BGRA8
+  readback remains a compatibility feed for the existing canvas (it is not a
+  PQ/HLG-to-sRGB conversion). No new GPU image is published to GPUI, so the
+  `drop_image` invariant is unchanged; a future UI EDR integration should
+  attach the layer and extend the shared frame contract through
+  Compass/Prism rather than changing it ad hoc.
+- **Post-setup failure handling:** `MacRenderer::new` setup failures still
+  return a mapped error string for `SwRenderer` fallback. Once running,
+  recoverable EDR/layer/metadata failures (`RenderFallback::DowngradeToSdr`)
+  log once and renegotiate/recreate the target as SDR/tone-mapped; if the SDR
+  retry fails or an unrecoverable target-creation error occurs
+  (`IosurfaceCreateFailed`, `IosurfaceBindFailed`,
+  `MetalTextureFromIosurfaceFailed`, `UnsupportedPixelFormat`, ...), the
+  renderer records a fatal error logged once (`MacRenderer::fatal_error()`)
+  and stops publishing frames (`render` returns `Ok(())` after the triggering
+  error) instead of looping per-frame warnings. Frame render failures still
+  return a clean per-frame error; `resize` clamps dimensions to `2..=8192`
+  like `renderer_sw`/`renderer_egl` (0-size minimized/hidden updates clamp to
+  the minimum instead of failing).
 - **Renderer selection (pending shared wiring):** the requested Chord hook
   adds `#[cfg(target_os = "macos")] pub mod renderer_macos;`, a macOS-target
   `lumina-platform` dependency in `crates/lumina-backend-mpv/Cargo.toml`
@@ -682,34 +710,52 @@ below describe the merged implementation and the remaining planned pieces.
     HLG / EDR / Metal availability; `RendererImplementation` explicit
     implementation state (`software_baseline` vs `native_metal_edr`).
   - `negotiate_hdr` / `decide_tone_map_fallback` decision matrix:
+    `decide_tone_map_fallback` is the single source of truth used by
+    `negotiate_hdr` (verified by tests across all preferences/displays/sources).
     SDR or unknown transfer stays SDR with no tone mapping; PQ maps to HDR10
-    and HLG maps to HLG when the native path, EDR, Metal and display support
-    exist; forced `hdr10`/`hlg` can convert between PQ/HLG when the target
-    display supports the requested mode; forced `sdr`/`off` tone-map HDR
-    sources using the configured operator. Fallback to SDR tone mapping is
-    selected with an explicit `NegotiationReason` when the native renderer
-    path is unimplemented, EDR is disallowed, Metal is unavailable, the
-    display lacks EDR, or the requested HDR10/HLG mode is unsupported.
+    and HLG maps to HLG when the native path, EDR, Metal, display support and
+    an attached presentation layer/EDR allowance exist; forced `hdr10`/`hlg`
+    can convert between PQ/HLG when the target display supports the requested
+    mode; forced `sdr`/`off` on an HDR source always returns `ToneMapToSdr`
+    with `ForcedSdr`/`HdrDisabled` (never `Passthrough`) and tone-maps using
+    the configured operator. Fallback to SDR tone mapping is selected with an
+    explicit `NegotiationReason` when the native renderer path is
+    unimplemented, EDR is disallowed, Metal is unavailable, the display lacks
+    EDR, or the requested HDR10/HLG mode is unsupported.
   - `pixel_format_plan` / `choose_decode_format` / `output_color_space` /
     `edr_metadata_for` / `MpvColorOptions` map P010 vs BGRA8 decode,
     `32BGRA` vs `64RGBAHalf` IOSurface, Metal pixel formats
     (`BGRA8Unorm`, `RGBA16Float`, `BGRA10_XR`, P010 plane formats), CG
     colorspace names and `EdrMetadataMode`.
+  - `PresentationLayerState` pure attach/detach lifecycle (`attach_external`,
+    `detach` clears the external binding, `has_configured_layer`,
+    `should_use_edr`) backing the native presenter's owned-internal-layer
+    fallback.
   - `RenderErrorCode`/`RenderStage`/`RenderFallback`/`map_render_error`,
     `map_iosurface_status`, `map_corevideo_status`, `map_mpv_render_status`,
     `sanitize_dimensions` map native failures into clean non-fatal messages and
-    fallback actions.
-- **EDR probe (native, best-effort):** `probe_display_capabilities` checks
-  `MTLCreateSystemDefaultDevice()` plus `CAEDRMetadata` runtime availability
-  (`isAvailable`, HDR10/HLG factory selectors) via the Objective-C runtime;
-  it does not query per-display `NSScreen` EDR headroom on the render thread.
-  Detection failure reports SDR-only and the policy chooses the tone-mapped
-  SDR fallback; exact real-Mac display EDR/headroom behavior is UNVERIFIED.
+    fallback actions. `sanitize_dimensions` clamps 0/tiny to `2` and oversized
+    to `8192` (matching SW/EGL; it no longer rejects 0x0).
+- **EDR probe (native):** `probe_display_capabilities` checks
+  `MTLCreateSystemDefaultDevice()` and `CAEDRMetadata` availability/factories,
+  then queries `NSScreen.screens` for
+  `maximumPotentialExtendedDynamicRangeColorComponentValue` /
+  `maximumExtendedDynamicRangeColorComponentValue` and requires headroom
+  `> 1.0` before reporting EDR/HDR10/HLG support. SDR-only displays therefore
+  report `metal_without_edr()` and the policy selects the tone-map fallback.
+  The probe is refreshed when an external layer is attached. Calling AppKit
+  `NSScreen` from the render thread and real multi-display/headroom behavior
+  remain UNVERIFIED.
 
 #### Capability and `ParityFeature` reporting
 
-- `capability_report(implementation)` / `macos_capability_report()` /
-  `macos_parity_capabilities()` report honest flags:
+- `capability_report(implementation)` /
+  `macos_capability_report(implementation)` /
+  `macos_parity_capabilities(implementation)` take an explicit
+  `RendererImplementation` input and report honest flags (there is no
+  unconditional native declaration; callers pass the implementation actually
+  wired/active, e.g. `software_baseline()` until native wiring and EDR
+  presentation are active):
   - `hdr` is true only when the native Metal/EDR path is implemented AND at
     least one HDR output mode is implemented; `Hdr` is **never** derived from
     `ToneMapping`.
@@ -721,24 +767,28 @@ below describe the merged implementation and the remaining planned pieces.
     `[ToneMapping]`. The native implementation reports HDR10+HLG+EDR+Metal+
     10-bit decode/output and parity `[ToneMapping, Hdr]`.
 - This PR adds the pure reporting API and tests; wiring
-  `macos_parity_capabilities()` into host/UI capability surfaces (if desired)
-  is a later optional Compass item. Shared parity docs (`docs/PARITY.md` etc.)
-  are Beacon-owned; a ready-to-paste status excerpt is in the Item 37 PR
-  description for Beacon.
+  `macos_parity_capabilities(implementation)` into host/UI capability surfaces
+  (passing the real wired/runtime implementation state) is a later optional
+  Compass item. Shared parity docs (`docs/PARITY.md` etc.) are Beacon-owned; a
+  ready-to-paste status excerpt is in the Item 37 PR description for Beacon.
 
 #### Verification and UNVERIFIED runtime notes
 
 - **Host unit tests (verified locally on Windows and macOS/Linux CI):**
-  `cargo test -p lumina-platform --locked` runs the 19 pure
+  `cargo test -p lumina-platform --locked` runs the 20 pure
   `macos::render_policy` tests covering negotiation, preference parsing,
-  source/format mapping, fallback matrix, capability/parity honesty,
+  source/format mapping, fallback matrix/forced-SDR regressions,
+  capability/parity honesty, presentation-layer lifecycle guards,
   error/fallback mapping and dimension clamping. `cargo fmt --all -- --check`
   and `cargo check --workspace --all-targets --locked` are run on the host.
 - **Apple-target type-check (repo-external harness):** because the shared
   module declaration/manifest dependency has not landed, `renderer_macos.rs`
-  is type-checked against `x86_64-apple-darwin` with a standalone
-  `rustc --emit=metadata` harness using stub `libmpv2`/`libmpv2_sys`/`tracing`
-  and the real `render_policy.rs`; no macOS binary is linked or run locally.
+  is type-checked against `x86_64-apple-darwin` with a temporary Cargo harness
+  using the real workspace `tracing 0.1.45`, `libmpv2 7.0.1`,
+  `libmpv2-sys 4.0.1` and real `render_policy.rs` (only the
+  `lumina-core`/`frame`/`platform` glue is shimmed), so real `tracing` macro
+  syntax and libmpv types are checked; no macOS binary is linked or run
+  locally.
 - **CI:** `macOS compile check` (cross-platform.yml) verifies the workspace
   compile and headless SW tests on `macos-15`; on the Item 37 PR head it does
   not compile `renderer_macos.rs` until the shared `pub mod renderer_macos;`,
@@ -753,13 +803,18 @@ below describe the merged implementation and the remaining planned pieces.
     brightness/color correctness, `CAMetalLayer` EDR presentation and
     `CAEDRMetadata`/colorspace handling.
   - IOSurface-backed OpenGL FBO -> `MTLTexture` -> Metal blit handoff,
-    `attach_presentation_layer` integration with a real GPUI/Metal view,
+    `setFramebufferOnly:NO` drawable blit behavior,
+    `attach_presentation_layer`/detach lifecycle (external layer released after
+    detach must not be dereferenced), integration with a real GPUI/Metal view,
     frame lifetime/synchronization and `waitUntilCompleted` performance.
-  - `probe_display_capabilities` EDR/headroom detection on SDR, HDR10 and HLG
-    displays, tone-map fallback quality, `LUMINA_MACOS_HDR` overrides, resize/
-    fullscreen/occlusion behavior, GPU memory stability and 4K60/performance.
-  - GL readback orientation/color parity with the SW renderer and absence of
-    black/corrupt frames on Apple Silicon and Intel Macs.
+  - `probe_display_capabilities` `NSScreen` EDR/headroom detection on SDR,
+    HDR10 and HLG displays and multi-display setups (including AppKit calls on
+    the render thread), tone-map fallback quality, `LUMINA_MACOS_HDR`
+    overrides, SDR downgrade/fatal setup failure behavior, resize/fullscreen/
+    occlusion behavior, GPU memory stability and 4K60/performance.
+  - GL readback orientation/color parity with the SW renderer (SDR/tone-mapped
+    path before a layer is attached) and absence of black/corrupt frames on
+    Apple Silicon and Intel Macs.
   - Until a real Mac run records evidence, none of the above may be reported
     as passing; they remain **UNVERIFIED**.
 
@@ -1057,9 +1112,10 @@ Remaining shared change requests (for Helm/Compass):
      `force_software_renderer`/`LUMINA_RENDERER=sw`). Exact request text is
      preserved on item 37 and in the Item 37 PR description.
    - Optional later Compass item: consume
-     `lumina_platform::macos::render_policy::macos_parity_capabilities()` in
-     host capability reporting. No `lumina-app` manifest or UI toggle change is
-     required for the renderer PR.
+     `lumina_platform::macos::render_policy::macos_parity_capabilities(implementation)`
+     in host capability reporting with the real wired/runtime implementation
+     state. No `lumina-app` manifest or UI toggle change is required for the
+     renderer PR.
 2. Keep the current cross-platform macOS CI job green; any future extension of
    it (for example `lumina-app` tests or packaging smoke runs inside
    `cross-platform.yml`) still requires Helm/Compass approval. The unsigned
@@ -1433,10 +1489,13 @@ CI, but every interactive/hardware macOS runtime result below remains pending.
   forces software. Verify `LUMINA_MACOS_HDR=auto|sdr|hdr10|hlg|off` selects the
   expected negotiation/log output, `hwdec=videotoolbox-copy` reports P010/
   10-bit decode and `hwdec-current`, SDR/HDR10/HLG output appears correctly on
-  SDR and HDR displays (EDR metadata/colorspace), tone-map fallback works when
-  EDR is unavailable, IOSurface -> MTLTexture -> CAMetalLayer presentation has
-  no black/corrupt frames or leaks, resize/fullscreen/occlusion behaves, and
-  readback BGRA8 frames match the SW renderer. Record evidence in the manual
+  SDR and HDR displays (EDR metadata/colorspace), the `NSScreen` EDR/headroom
+  probe behaves on SDR/HDR/multi-display setups, tone-map fallback works when
+  EDR is unavailable or detached, post-setup failures downgrade to SDR or
+  enter fatal state without per-frame loops, attaching and detaching a layer
+  never dereferences a released pointer, `setFramebufferOnly:NO` blit
+  presentation has no black/corrupt frames or leaks, resize/fullscreen/
+  occlusion behaves, and readback BGRA8 frames match the SW renderer. Record evidence in the manual
   evidence log; until then all of this is UNVERIFIED.
 - [ ] **[Deferred] GPUI EDR layer + true zero-copy:** attaching the Metal EDR
   layer to the GPUI canvas and true zero-copy (`CVPixelBuffer` ->

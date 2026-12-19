@@ -613,17 +613,71 @@ pub fn capability_report(implementation: RendererImplementation) -> MacRenderCap
     }
 }
 
-/// Capability report for the current macOS renderer implementation on macOS.
+/// Capability report for an explicit macOS renderer implementation state.
 ///
-/// Reports the native Metal/EDR path (implemented in `renderer_macos.rs`);
-/// runtime HDR/EDR behavior remains UNVERIFIED on real Mac hardware.
-pub fn macos_capability_report() -> MacRenderCapabilityReport {
-    capability_report(RendererImplementation::native_metal_edr())
+/// Callers must pass the implementation that is actually wired and active on
+/// the target (for example [`RendererImplementation::software_baseline`] until
+/// `renderer_macos.rs` is wired and Metal/EDR setup succeeds, or
+/// [`RendererImplementation::native_metal_edr`] only when the native path is
+/// compiled, connected and has an EDR presentation layer). No unconditional
+/// native declaration is made here; runtime HDR/EDR behavior remains
+/// UNVERIFIED on real Mac hardware.
+pub fn macos_capability_report(
+    implementation: RendererImplementation,
+) -> MacRenderCapabilityReport {
+    capability_report(implementation)
 }
 
-/// Parity flags for the current macOS renderer implementation.
-pub fn macos_parity_capabilities() -> ParityCapabilities {
-    macos_capability_report().parity
+/// Parity flags for an explicit macOS renderer implementation state.
+pub fn macos_parity_capabilities(implementation: RendererImplementation) -> ParityCapabilities {
+    macos_capability_report(implementation).parity
+}
+
+/// Pure lifecycle state for the macOS presentation layer binding.
+///
+/// The native presenter keeps an owned offscreen internal `CAMetalLayer` and
+/// may temporarily bind a caller-owned external layer. Detaching always clears
+/// the external attachment so a released layer pointer can never be used; the
+/// native code mirrors the pointer state with this decision state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct PresentationLayerState {
+    external_attached: bool,
+}
+
+impl PresentationLayerState {
+    /// Start detached (only the owned internal/offscreen layer is active).
+    pub const fn new() -> Self {
+        Self {
+            external_attached: false,
+        }
+    }
+
+    /// True when an external `CAMetalLayer` is currently attached.
+    pub const fn is_external_attached(self) -> bool {
+        self.external_attached
+    }
+
+    /// Bind an external layer (the caller retains ownership).
+    pub fn attach_external(&mut self) {
+        self.external_attached = true;
+    }
+
+    /// Detach the external layer and return to the owned internal layer.
+    pub fn detach(&mut self) {
+        self.external_attached = false;
+    }
+
+    /// True when a layer pointer can safely be configured: either an external
+    /// layer is attached or the renderer owns an internal layer.
+    pub const fn has_configured_layer(self, owns_internal_layer: bool) -> bool {
+        self.external_attached || owns_internal_layer
+    }
+
+    /// True when on-screen EDR presentation may be used (requires an external
+    /// layer attachment so readback-only offscreen frames stay SDR).
+    pub const fn should_use_edr(self, allow_edr: bool, display_edr_available: bool) -> bool {
+        allow_edr && self.external_attached && display_edr_available
+    }
 }
 
 /// Source surface format requested from mpv/libmpv on macOS.
@@ -1022,30 +1076,31 @@ pub fn pixel_format_plan(
 
 /// Decide whether an HDR source can pass through or must be tone-mapped to SDR.
 ///
-/// This is the explicit fallback matrix; [`negotiate_hdr`] builds the full
-/// output plan on top of it.
+/// This is the explicit fallback matrix and the single source of truth used by
+/// [`negotiate_hdr`]:
+/// * SDR/unknown sources pass through untouched.
+/// * HDR sources with forced `sdr`/`off` preferences tone-map to SDR with
+///   [`NegotiationReason::ForcedSdr`] / [`NegotiationReason::HdrDisabled`].
+/// * HDR sources otherwise pass through only when the native EDR path, EDR
+///   allowance, Metal, display EDR and the requested HDR10/HLG mode are all
+///   available; every gap falls back to SDR tone mapping with an explicit
+///   reason.
 pub fn decide_tone_map_fallback(input: &HdrNegotiationInput) -> ToneMapDecision {
-    let source_hdr = input.source.is_hdr();
-    let requested_hdr = match input.preference {
-        HdrPreference::Auto => source_hdr,
-        HdrPreference::Hdr10 | HdrPreference::Hlg => source_hdr,
-        HdrPreference::Sdr | HdrPreference::Off => false,
-    };
-
-    if !requested_hdr {
+    if !input.source.is_hdr() {
         return ToneMapDecision::Passthrough;
     }
-
-    let target_mode = match input.preference {
-        HdrPreference::Auto => input.source.transfer.natural_mode(),
-        HdrPreference::Hdr10 => HdrMode::Hdr10,
-        HdrPreference::Hlg => HdrMode::Hlg,
-        HdrPreference::Sdr | HdrPreference::Off => HdrMode::Sdr,
-    };
 
     let fallback = |reason: NegotiationReason| ToneMapDecision::ToneMapToSdr {
         operator: input.tone_mapping,
         reason,
+    };
+
+    let target_mode = match input.preference {
+        HdrPreference::Sdr => return fallback(NegotiationReason::ForcedSdr),
+        HdrPreference::Off => return fallback(NegotiationReason::HdrDisabled),
+        HdrPreference::Auto => input.source.transfer.natural_mode(),
+        HdrPreference::Hdr10 => HdrMode::Hdr10,
+        HdrPreference::Hlg => HdrMode::Hlg,
     };
 
     if !input.implementation.supports_native_edr() {
@@ -1126,16 +1181,9 @@ pub fn negotiate_hdr(input: &HdrNegotiationInput) -> HdrNegotiation {
         }
     };
 
-    // SDR output: passthrough for SDR sources, tone-map for forced SDR HDR.
-    if !desired_mode.is_hdr() {
-        let tone_map = if source_hdr {
-            ToneMapDecision::ToneMapToSdr {
-                operator: input.tone_mapping,
-                reason: base_reason,
-            }
-        } else {
-            ToneMapDecision::Passthrough
-        };
+    // The tone-map/passthrough fallback matrix is the single source of truth.
+    let tone_map = decide_tone_map_fallback(input);
+    if let Some(reason) = tone_map.fallback_reason() {
         let pixel_format = pixel_format_plan(
             HdrMode::Sdr,
             input.source,
@@ -1147,33 +1195,13 @@ pub fn negotiate_hdr(input: &HdrNegotiationInput) -> HdrNegotiation {
             output_mode: HdrMode::Sdr,
             edr_enabled: false,
             tone_map,
-            reason: base_reason,
+            reason,
             pixel_format,
         };
     }
 
-    // HDR output requested: apply the EDR/Metal/display fallback matrix.
-    let fallback_reason = if !input.implementation.supports_native_edr() {
-        Some(NegotiationReason::RendererPathUnavailable)
-    } else if !input.allow_edr {
-        Some(NegotiationReason::EdrDisallowed)
-    } else if !input.display.metal_available {
-        Some(NegotiationReason::MetalUnavailable)
-    } else if !input.display.edr_available {
-        Some(NegotiationReason::EdrUnavailable)
-    } else if desired_mode == HdrMode::Hdr10 && !input.display.hdr10_supported {
-        Some(NegotiationReason::Hdr10DisplayUnsupported)
-    } else if desired_mode == HdrMode::Hlg && !input.display.hlg_supported {
-        Some(NegotiationReason::HlgDisplayUnsupported)
-    } else {
-        None
-    };
-
-    if let Some(reason) = fallback_reason {
-        let tone_map = ToneMapDecision::ToneMapToSdr {
-            operator: input.tone_mapping,
-            reason,
-        };
+    // SDR output without a tone-map fallback (SDR/unknown source or forced SDR).
+    if !desired_mode.is_hdr() {
         let pixel_format = pixel_format_plan(
             HdrMode::Sdr,
             input.source,
@@ -1184,8 +1212,8 @@ pub fn negotiate_hdr(input: &HdrNegotiationInput) -> HdrNegotiation {
         return HdrNegotiation {
             output_mode: HdrMode::Sdr,
             edr_enabled: false,
-            tone_map,
-            reason,
+            tone_map: ToneMapDecision::Passthrough,
+            reason: base_reason,
             pixel_format,
         };
     }
@@ -1233,8 +1261,6 @@ pub enum RenderStage {
 pub enum RenderErrorCode {
     /// Unknown `LUMINA_MACOS_HDR` value.
     InvalidHdrPreference,
-    /// Renderer viewport width/height is outside supported bounds.
-    InvalidDimensions,
     /// CGL context/pixel-format creation or activation failed with a CGLError.
     OpenGlContextFailed(i32),
     /// `MTLCreateSystemDefaultDevice()` returned nil.
@@ -1286,7 +1312,7 @@ impl RenderErrorCode {
     /// Pipeline stage that produced this failure.
     pub const fn stage(self) -> RenderStage {
         match self {
-            Self::InvalidHdrPreference | Self::InvalidDimensions => RenderStage::Configuration,
+            Self::InvalidHdrPreference => RenderStage::Configuration,
             Self::OpenGlContextFailed(_) => RenderStage::OpenGl,
             Self::MetalDeviceUnavailable
             | Self::MetalCommandQueueUnavailable
@@ -1315,8 +1341,7 @@ impl RenderErrorCode {
             Self::EdrMetadataUnavailable
             | Self::MetalLayerUnavailable
             | Self::CoreVideoTextureCacheFailed(_) => RenderFallback::DowngradeToSdr,
-            Self::InvalidDimensions
-            | Self::OpenGlContextFailed(_)
+            Self::OpenGlContextFailed(_)
             | Self::MetalDeviceUnavailable
             | Self::MetalCommandQueueUnavailable
             | Self::MetalLibraryCompilationFailed
@@ -1338,9 +1363,6 @@ impl RenderErrorCode {
             Self::InvalidHdrPreference => format!(
                 "{stage}: unknown macOS HDR preference (expected auto, sdr, hdr10, hlg or off)"
             ),
-            Self::InvalidDimensions => {
-                format!("{stage}: viewport dimensions are out of range")
-            }
             Self::OpenGlContextFailed(code) => {
                 format!("{stage}: CGL OpenGL context failed (CGLError {code})")
             }
@@ -1460,17 +1482,17 @@ pub fn tone_mapping_from_mpv_value(value: Option<&str>) -> ToneMappingMode {
     }
 }
 
-/// Clamp a requested viewport dimension into the renderer's supported range.
-pub fn sanitize_dimensions(width: u32, height: u32) -> Result<(u32, u32), RenderErrorCode> {
+/// Clamp requested viewport dimensions into the renderer's supported range.
+///
+/// Matches `renderer_sw`/`renderer_egl`: zero or tiny dimensions clamp up to
+/// `2` (for minimized/hidden windows) and oversized dimensions clamp to `8192`.
+pub fn sanitize_dimensions(width: u32, height: u32) -> (u32, u32) {
     const MIN_DIMENSION: u32 = 2;
     const MAX_DIMENSION: u32 = 8192;
-    if width == 0 || height == 0 {
-        return Err(RenderErrorCode::InvalidDimensions);
-    }
-    Ok((
+    (
         width.clamp(MIN_DIMENSION, MAX_DIMENSION),
         height.clamp(MIN_DIMENSION, MAX_DIMENSION),
-    ))
+    )
 }
 
 #[cfg(test)]
@@ -1662,8 +1684,25 @@ mod tests {
         assert!(native.parity.supports(ParityFeature::ToneMapping));
         assert!(native.summary().contains("hdr10"));
         assert!(native.summary().contains("10bit-decode"));
-        assert_eq!(macos_parity_capabilities(), native.parity);
-        assert_eq!(macos_capability_report(), native);
+        // The explicit-input helpers must report exactly what the caller passes;
+        // native capabilities are never declared unconditionally.
+        assert_eq!(
+            macos_parity_capabilities(RendererImplementation::native_metal_edr()),
+            native.parity
+        );
+        assert_eq!(
+            macos_capability_report(RendererImplementation::native_metal_edr()),
+            native
+        );
+        assert_eq!(
+            macos_parity_capabilities(RendererImplementation::software_baseline()),
+            software.parity
+        );
+        assert_eq!(
+            macos_capability_report(RendererImplementation::software_baseline()),
+            software
+        );
+        assert!(!macos_capability_report(RendererImplementation::software_baseline()).hdr);
 
         // Native renderer without EDR output still must not claim HDR.
         let no_edr = capability_report(RendererImplementation {
@@ -2183,11 +2222,6 @@ mod tests {
                 RenderFallback::UseDefaultPreference,
             ),
             (
-                RenderErrorCode::InvalidDimensions,
-                RenderStage::Configuration,
-                RenderFallback::UseSoftwareRenderer,
-            ),
-            (
                 RenderErrorCode::UnsupportedPixelFormat,
                 RenderStage::Metal,
                 RenderFallback::UseSoftwareRenderer,
@@ -2245,18 +2279,45 @@ mod tests {
     }
 
     #[test]
-    fn dimensions_are_validated_and_clamped() {
-        assert_eq!(sanitize_dimensions(1280, 720), Ok((1280, 720)));
-        assert_eq!(sanitize_dimensions(1, 1), Ok((2, 2)));
-        assert_eq!(sanitize_dimensions(100_000, 100_000), Ok((8192, 8192)));
-        assert_eq!(
-            sanitize_dimensions(0, 720),
-            Err(RenderErrorCode::InvalidDimensions)
-        );
-        assert_eq!(
-            sanitize_dimensions(720, 0),
-            Err(RenderErrorCode::InvalidDimensions)
-        );
+    fn dimensions_are_clamped_like_sw_and_egl() {
+        assert_eq!(sanitize_dimensions(1280, 720), (1280, 720));
+        assert_eq!(sanitize_dimensions(1, 1), (2, 2));
+        assert_eq!(sanitize_dimensions(0, 0), (2, 2));
+        assert_eq!(sanitize_dimensions(0, 720), (2, 720));
+        assert_eq!(sanitize_dimensions(720, 0), (720, 2));
+        assert_eq!(sanitize_dimensions(100_000, 100_000), (8192, 8192));
+    }
+
+    #[test]
+    fn presentation_layer_state_clears_external_binding_on_detach() {
+        let mut state = PresentationLayerState::new();
+        assert!(!state.is_external_attached());
+        assert!(state.has_configured_layer(true));
+        assert!(!state.has_configured_layer(false));
+        assert!(!state.should_use_edr(true, true));
+
+        state.attach_external();
+        assert!(state.is_external_attached());
+        assert!(state.has_configured_layer(false));
+        assert!(state.should_use_edr(true, true));
+        assert!(!state.should_use_edr(false, true));
+        assert!(!state.should_use_edr(true, false));
+
+        state.detach();
+        assert!(!state.is_external_attached());
+        assert!(!state.should_use_edr(true, true));
+        // Detaching returns to the owned internal layer; no external pointer
+        // remains usable/configured.
+        assert!(state.has_configured_layer(true));
+        assert!(!state.has_configured_layer(false));
+
+        // Re-attaching after detach works idempotently.
+        state.attach_external();
+        state.attach_external();
+        assert!(state.is_external_attached());
+        state.detach();
+        state.detach();
+        assert!(!state.is_external_attached());
     }
 
     #[test]
@@ -2294,15 +2355,20 @@ mod tests {
             decide_tone_map_fallback(&input),
             ToneMapDecision::Passthrough
         );
+        assert_eq!(
+            negotiate_hdr(&input).tone_map,
+            decide_tone_map_fallback(&input)
+        );
+
         let mut no_edr = input;
         no_edr.display = DisplayCapabilities::metal_without_edr();
-        assert_eq!(
-            decide_tone_map_fallback(&no_edr),
-            ToneMapDecision::ToneMapToSdr {
-                operator: ToneMappingMode::Bt2390,
-                reason: NegotiationReason::EdrUnavailable
-            }
-        );
+        let expected = ToneMapDecision::ToneMapToSdr {
+            operator: ToneMappingMode::Bt2390,
+            reason: NegotiationReason::EdrUnavailable,
+        };
+        assert_eq!(decide_tone_map_fallback(&no_edr), expected);
+        assert_eq!(negotiate_hdr(&no_edr).tone_map, expected);
+
         let sdr_input = native_input(
             HdrPreference::Auto,
             SourceColorInfo::sdr_bgra8(),
@@ -2312,5 +2378,53 @@ mod tests {
             decide_tone_map_fallback(&sdr_input),
             ToneMapDecision::Passthrough
         );
+        assert_eq!(
+            negotiate_hdr(&sdr_input).tone_map,
+            decide_tone_map_fallback(&sdr_input)
+        );
+
+        // Regression: forced SDR/Off on an HDR source must tone-map (not
+        // report Passthrough), and negotiate_hdr must agree with the matrix.
+        for (pref, reason) in [
+            (HdrPreference::Sdr, NegotiationReason::ForcedSdr),
+            (HdrPreference::Off, NegotiationReason::HdrDisabled),
+        ] {
+            let forced = native_input(pref, pq_p010_source(), DisplayCapabilities::edr_hdr10_hlg());
+            let expected = ToneMapDecision::ToneMapToSdr {
+                operator: ToneMappingMode::Bt2390,
+                reason,
+            };
+            assert_eq!(decide_tone_map_fallback(&forced), expected);
+            let negotiation = negotiate_hdr(&forced);
+            assert_eq!(negotiation.tone_map, expected);
+            assert_eq!(negotiation.output_mode, HdrMode::Sdr);
+            assert_eq!(negotiation.reason, reason);
+        }
+
+        // Matrix and negotiation agree across the whole fallback matrix.
+        for display in [
+            DisplayCapabilities::sdr_only(),
+            DisplayCapabilities::metal_without_edr(),
+            DisplayCapabilities::edr_hdr10_only(),
+            DisplayCapabilities::edr_hlg_only(),
+            DisplayCapabilities::edr_hdr10_hlg(),
+        ] {
+            for source in [
+                pq_p010_source(),
+                hlg_p010_source(),
+                SourceColorInfo::sdr_bgra8(),
+            ] {
+                for preference in HdrPreference::ALL {
+                    let mut case = native_input(preference, source, display);
+                    case.tone_mapping = ToneMappingMode::Spline;
+                    let negotiation = negotiate_hdr(&case);
+                    assert_eq!(
+                        negotiation.tone_map,
+                        decide_tone_map_fallback(&case),
+                        "{preference:?} {display:?} {source:?}"
+                    );
+                }
+            }
+        }
     }
 }
