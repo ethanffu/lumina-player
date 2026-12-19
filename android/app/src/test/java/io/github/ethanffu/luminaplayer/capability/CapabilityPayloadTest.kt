@@ -368,7 +368,7 @@ class CapabilityPayloadTest {
 
 class CapabilityPayloadWA2Test {
     @Test
-    fun wa2ProjectionMarksLibraryHistoryGroupsSupportedAndKeepsPartialGroupsDegraded() {
+    fun latestProjectionMarksLibraryHistoryThemesLocaleSupportedAndKeepsPartialGroupsDegraded() {
         val features = listOf(
             "subtitle_basic_styling",
             "library_scan",
@@ -378,6 +378,7 @@ class CapabilityPayloadWA2Test {
             "favorites",
             "search",
             "themes",
+            "locale",
         )
         val payload = """
             {
@@ -385,7 +386,7 @@ class CapabilityPayloadWA2Test {
               "p2Capabilities": {
                 "mediaLibrary": true,
                 "historyPlaylistsFavoritesSearch": true,
-                "themesLocale": false,
+                "themesLocale": true,
                 "backgroundAudioMiniPlayer": false,
                 "mediaSession": false,
                 "keyboardPointerShortcuts": false
@@ -394,7 +395,7 @@ class CapabilityPayloadWA2Test {
                 {"shell":"android_kotlin","group":"subtitle_discovery_and_styling","supported":false,"action":"disable","reasonKey":"mobile.capability.unsupported"},
                 {"shell":"android_kotlin","group":"media_library","supported":true},
                 {"shell":"android_kotlin","group":"history_playlists_favorites_search","supported":true},
-                {"shell":"android_kotlin","group":"themes_locale","supported":false,"action":"disable","reasonKey":"mobile.capability.unsupported"},
+                {"shell":"android_kotlin","group":"themes_locale","supported":true},
                 {"shell":"android_kotlin","group":"media_session","supported":false,"action":"disable","reasonKey":"mobile.capability.unsupported"},
                 {"shell":"android_kotlin","group":"glsl_shaders_mpv_filters","supported":true,"exemption":"glsl_shaders_mpv_filters"}
               ]
@@ -404,18 +405,17 @@ class CapabilityPayloadWA2Test {
         assertEquals(features, state.parityFeatures)
         assertTrue(state.p2Supports("media_library"))
         assertTrue(state.p2Supports("history_playlists_favorites_search"))
-        assertFalse(state.p2Supports("themes_locale"))
+        assertTrue(state.p2Supports("themes_locale"))
         assertFalse(state.p2Supports("background_audio_mini_player"))
         assertFalse(state.p2Supports("media_session"))
         assertFalse(state.p2Supports("keyboard_pointer_shortcuts"))
         assertTrue(state.degradeDecision("media_library")!!.supported)
         assertTrue(state.degradeDecision("history_playlists_favorites_search")!!.supported)
         assertFalse(state.degradeDecision("subtitle_discovery_and_styling")!!.supported)
-        assertEquals("disable", state.degradeDecision("themes_locale")!!.action)
+        assertTrue(state.degradeDecision("themes_locale")!!.supported)
         assertEquals(
             listOf(
                 "subtitle_discovery_and_styling",
-                "themes_locale",
                 "media_session",
                 "glsl_shaders_mpv_filters",
             ),

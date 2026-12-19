@@ -1,5 +1,9 @@
 package io.github.ethanffu.luminaplayer.input
 
+import io.github.ethanffu.luminaplayer.i18n.LuminaLocale
+import io.github.ethanffu.luminaplayer.i18n.LuminaStrings
+import io.github.ethanffu.luminaplayer.i18n.PlatformStringKey
+
 /**
  * Android hardware-key constants used by the pure shortcut mapping layer.
  *
@@ -162,23 +166,36 @@ object ShortcutMapping {
         HelpEntry(ShortcutAction.BACK_OR_EXIT_FULLSCREEN, listOf(ShortcutKeyCodes.ESCAPE, ShortcutKeyCodes.BACK)),
     )
 
-    fun keyLabel(keyCode: Int): String = when (keyCode) {
-        ShortcutKeyCodes.SPACE -> "Space"
-        ShortcutKeyCodes.ESCAPE -> "Esc"
-        ShortcutKeyCodes.BACK -> "Back"
-        ShortcutKeyCodes.EQUALS -> "+/="
-        ShortcutKeyCodes.MINUS -> "-/="
-        ShortcutKeyCodes.VOLUME_UP -> "Volume+"
-        ShortcutKeyCodes.VOLUME_DOWN -> "Volume-"
-        ShortcutKeyCodes.MEDIA_PLAY_PAUSE -> "Media Play/Pause"
-        ShortcutKeyCodes.MEDIA_PLAY -> "Media Play"
-        ShortcutKeyCodes.MEDIA_PAUSE -> "Media Pause"
-        ShortcutKeyCodes.MEDIA_REWIND -> "Media Rewind"
-        ShortcutKeyCodes.MEDIA_FAST_FORWARD -> "Media Fast-Forward"
-        ShortcutKeyCodes.MEDIA_NEXT -> "Media Next"
-        ShortcutKeyCodes.MEDIA_PREVIOUS -> "Media Previous"
+    fun keyLabel(keyCode: Int): String = keyLabel(keyCode, LuminaLocale.EN)
+
+    /** Localized key label for the shortcut reference card (en / zh-CN). */
+    fun keyLabel(keyCode: Int, locale: LuminaLocale): String = when (keyCode) {
+        ShortcutKeyCodes.SPACE -> LuminaStrings.platform(PlatformStringKey.SHORTCUT_KEY_SPACE, locale)
+        ShortcutKeyCodes.ESCAPE -> LuminaStrings.platform(PlatformStringKey.SHORTCUT_KEY_ESCAPE, locale)
+        ShortcutKeyCodes.BACK -> LuminaStrings.platform(PlatformStringKey.SHORTCUT_KEY_BACK, locale)
+        ShortcutKeyCodes.EQUALS -> LuminaStrings.platform(PlatformStringKey.SHORTCUT_KEY_EQUALS, locale)
+        ShortcutKeyCodes.MINUS -> LuminaStrings.platform(PlatformStringKey.SHORTCUT_KEY_MINUS, locale)
+        ShortcutKeyCodes.VOLUME_UP -> LuminaStrings.platform(PlatformStringKey.SHORTCUT_KEY_VOLUME_UP, locale)
+        ShortcutKeyCodes.VOLUME_DOWN -> LuminaStrings.platform(PlatformStringKey.SHORTCUT_KEY_VOLUME_DOWN, locale)
+        ShortcutKeyCodes.MEDIA_PLAY_PAUSE ->
+            LuminaStrings.platform(PlatformStringKey.SHORTCUT_KEY_MEDIA_PLAY_PAUSE, locale)
+
+        ShortcutKeyCodes.MEDIA_PLAY -> LuminaStrings.platform(PlatformStringKey.SHORTCUT_KEY_MEDIA_PLAY, locale)
+        ShortcutKeyCodes.MEDIA_PAUSE -> LuminaStrings.platform(PlatformStringKey.SHORTCUT_KEY_MEDIA_PAUSE, locale)
+        ShortcutKeyCodes.MEDIA_REWIND -> LuminaStrings.platform(PlatformStringKey.SHORTCUT_KEY_MEDIA_REWIND, locale)
+        ShortcutKeyCodes.MEDIA_FAST_FORWARD ->
+            LuminaStrings.platform(PlatformStringKey.SHORTCUT_KEY_MEDIA_FAST_FORWARD, locale)
+
+        ShortcutKeyCodes.MEDIA_NEXT -> LuminaStrings.platform(PlatformStringKey.SHORTCUT_KEY_MEDIA_NEXT, locale)
+        ShortcutKeyCodes.MEDIA_PREVIOUS ->
+            LuminaStrings.platform(PlatformStringKey.SHORTCUT_KEY_MEDIA_PREVIOUS, locale)
+
         in 29..54 -> ('A' + (keyCode - 29)).toString()
-        else -> "Key$keyCode"
+        else -> LuminaStrings.platformFormat(
+            PlatformStringKey.SHORTCUT_KEY_FALLBACK,
+            locale,
+            keyCode.toString(),
+        )
     }
 }
 

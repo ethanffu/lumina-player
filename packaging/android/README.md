@@ -1,11 +1,15 @@
 # Android packaging notes (`packaging/android/`)
 
-Status: **P1 playback shell build wrapper; policy details UNVERIFIED.** No
+Status: **Android shell build wrapper on current `main` (P1 + W-A1/W-A2 P2 +
+locale/HLS quick fixes; baseline `8d85e37`); policy details UNVERIFIED.** No
 keystore, signing secret, Play Console account, upload key, release workflow or
 signed artifact is included in this repository. CI `android-check` verifies the
-Android Rust crates on the host and `android-build` passed
-`gradle test lint assembleDebug` on PR #102 (unsigned debug evidence only);
-device/JNI/Media3/SAF/MediaSession runtime remains unverified. See
+Android Rust crates on the host and `android-build` runs
+`gradle test lint assembleDebug` (unsigned debug evidence only; PR #148 passed
+in run `50450728119`, and the quick-fix PR is watched). Local quick-fix
+verification passed 38 Rust host tests and Gradle 119 debug / 111 release
+JVM+Robolectric tests, lint and unsigned `assembleDebug`; device/JNI/Media3/
+HLS/SAF/MediaSession runtime remains **UNVERIFIED**. See
 [`docs/ANDROID.md`](../../docs/ANDROID.md) for architecture, toolchain and the
 full pending-approval list.
 
@@ -128,11 +132,13 @@ the ELF alignment check and actual Play acceptance have not been run.
 - **Compass:** `crates/lumina-backend-android`, `crates/lumina-android-bridge`
   and `crates/lumina-mobile-core` are workspace members on `main`; the
   bridge's `lumina-mobile-core` dependency edge was added for the T4 alignment.
-- **Beacon:** CI now has `android-check` (host format/locked check/Clippy/tests
+- **Beacon:** CI has `android-check` (host format/locked check/Clippy/tests
   for the two Android Rust crates) and `android-build` (`gradle test lint
   assembleDebug --no-daemon --stacktrace` on ubuntu-24.04 with JDK 17, SDK
   platform 35/build-tools 35.0.0 and Gradle 8.13, no wrapper JAR, unsigned
-  only). Shared docs updates for Android P1 remain Beacon-owned via Helm.
+  only). Shared docs updates (including Android `locale`/`themesLocale` and
+  direct HLS status) remain Beacon-owned via Helm, as do any future
+  `release-android.yml` changes.
 - **Anchor:** add Android version parity to
   `.github/scripts/check-release-versions.sh` via Helm request.
 - **Owner/Helm:** Play vs F-Droid/GitHub-only distribution decision, signing

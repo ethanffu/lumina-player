@@ -57,10 +57,12 @@ pub const PARITY_FEATURE_KEYS: [&str; 35] = [
 /// unimplemented P2/P3 groups stay off; the three owner-approved exemptions
 /// are never part of this list. W-A2 adds the Android shell's persisted media
 /// library scan/resume and history/playlists/favorites/search implementation
-/// (SAF tree + local folder scan and JSON-backed app storage). Partial groups
-/// (subtitle sidecar discovery, full locale coverage, pointer shortcuts,
-/// background audio/mini player, media session and P3 features) remain off.
-pub const ANDROID_PARITY_FEATURES: [&str; 8] = [
+/// (SAF tree + local folder scan and JSON-backed app storage); the follow-up
+/// quick-fix slice completes en/zh-CN coverage for P1/P2 UI strings and enables
+/// `locale` honestly. Partial groups (subtitle sidecar discovery, pointer
+/// shortcuts, background audio/mini player, media session and P3 features)
+/// remain off.
+pub const ANDROID_PARITY_FEATURES: [&str; 9] = [
     "subtitle_basic_styling",
     "library_scan",
     "library_resume",
@@ -69,6 +71,7 @@ pub const ANDROID_PARITY_FEATURES: [&str; 8] = [
     "favorites",
     "search",
     "themes",
+    "locale",
 ];
 
 pub const UNSUPPORTED_CAPABILITY_REASON: &str = "capability is not declared supported by this mobile shell (default off); disable, hide or explain it instead of crashing or silently failing";
@@ -141,12 +144,12 @@ pub struct AndroidParitySnapshot {
 impl AndroidParitySnapshot {
     /// Build the Android parity projection from the platform capabilities.
     pub fn android_current(capabilities: &ExoPlayerCapabilities) -> Self {
-        // W-A2 declaration: basic subtitle styling, media library scan/resume,
-        // history, playlists, favorites, search and themes are implemented in
-        // the Android shell. Subtitle sidecar discovery (SAF single-document
-        // limitation), full P1 locale coverage and the broader shortcut/editor/
-        // command palette surface remain partial, so their flags/groups stay
-        // degraded (disable/explain) instead of overclaiming.
+        // Basic subtitle styling, media library scan/resume, history,
+        // playlists, favorites, search, themes and complete P1/P2 en/zh-CN
+        // locale coverage are implemented in the Android shell. Subtitle
+        // sidecar discovery (SAF single-document limitation) and the broader
+        // shortcut/editor/command palette surface remain partial, so their
+        // flags/groups stay degraded (disable/explain) instead of overclaiming.
         let mut features = Vec::new();
         if capabilities.supports_subtitle_style {
             features.push("subtitle_basic_styling".to_string());
@@ -160,6 +163,7 @@ impl AndroidParitySnapshot {
                 "favorites",
                 "search",
                 "themes",
+                "locale",
             ]
             .into_iter()
             .map(str::to_string),
@@ -447,13 +451,13 @@ mod tests {
                 "favorites",
                 "search",
                 "themes",
+                "locale",
             ]
         );
         // Partial/unimplemented groups stay off; no overclaiming for sidecar
-        // discovery, full locale coverage, background/session or P3 yet.
+        // discovery, background/session or P3 yet.
         for off in [
             "subtitle_discovery",
-            "locale",
             "shortcuts",
             "background_audio",
             "mini_player",
@@ -501,7 +505,7 @@ mod tests {
             snapshot.exemptions.ffmpeg_cli_dependent_features.reason_key,
             "mobile.exempt.ffmpeg_cli_dependent_features"
         );
-        assert!(!snapshot.p2_capabilities.themes_locale);
+        assert!(snapshot.p2_capabilities.themes_locale);
         assert!(snapshot.p2_capabilities.media_library);
         assert!(snapshot.p2_capabilities.history_playlists_favorites_search);
         assert!(!snapshot.p2_capabilities.media_session);
@@ -515,7 +519,11 @@ mod tests {
             .collect();
         assert_eq!(
             supported,
-            vec!["media_library", "history_playlists_favorites_search"]
+            vec![
+                "media_library",
+                "history_playlists_favorites_search",
+                "themes_locale"
+            ]
         );
         assert!(
             snapshot
