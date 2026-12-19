@@ -122,9 +122,10 @@ shared `lumina-backend-mpv` core; and Beacon writes shared CI workflows and shar
 - Linux EGL/headless integration: `crates/lumina-backend-mpv/src/renderer_egl.rs`,
   `crates/lumina-backend-mpv/src/analysis.rs`, `crates/lumina-backend-mpv/tests/headless_playback.rs`.
 - Packaging: current Linux packaging directories `packaging/arch/`, `packaging/appimage/`,
-  `packaging/docker/` and `packaging/scripts/`; future `packaging/linux/**` (**planned**). Other
-  `packaging/<platform>/**` trees (`android/`, `ios/`, `macos/`, `windows/`, `ohos/`) belong to
-  their platform owners.
+  `packaging/docker/` and `packaging/scripts/`; future `packaging/linux/**` (**planned**).
+  Existing platform packaging trees (`packaging/android/`, `packaging/ios/`, `packaging/macos/`,
+  `packaging/windows/`) belong to their platform owners; `packaging/ohos/**` is **planned** and
+  belongs to Lantern.
 - `.github/workflows/release-linux.yml`, `.github/scripts/check-release-versions.sh` (release
   tooling owner; Beacon reviews changes affecting shared CI workflows).
 - `crates/lumina-app/debian/**`. Scoped exception: Anchor may edit only the
@@ -204,8 +205,9 @@ shared `lumina-backend-mpv` core; and Beacon writes shared CI workflows and shar
   Skiff/Sextant; `lumina-ohos-bridge` under Lantern).
 - Root `Cargo.toml`/`Cargo.lock`, workspace membership and existing shared interface contracts
   remain Compass-owned; existing shared crates stay with their owners (`crates/lumina-core/**`,
-  `crates/lumina-platform/**` façade and `crates/lumina-app/**` with Compass, `crates/lumina-ui/**`
-  with Prism, and the shared `crates/lumina-backend-mpv/**` core with Chord).
+  `crates/lumina-platform/**` façade and shared `crates/lumina-app` entry/wiring with Compass
+  (Tiller owns `crates/lumina-app/src/macos.rs`), `crates/lumina-ui/**` with Prism, and the shared
+  `crates/lumina-backend-mpv/**` core with Chord).
 - Keel proposals for shared crates, manifests or contracts go via Helm to the owning lead
   (Compass for core/platform/app/root manifests/contracts, Prism for UI, Chord for the shared
   playback engine); Keel never edits shared crates or root manifests directly.
@@ -236,8 +238,11 @@ shared `lumina-backend-mpv` core; and Beacon writes shared CI workflows and shar
 
 Platform bots never edit these directly:
 
-- Compass-written core, platform, app and root manifests: `crates/lumina-core/**`, the
-  `crates/lumina-platform/**` shared façade, `crates/lumina-app/**`, root
+- Compass-written core, platform, app entry/wiring and root manifests: `crates/lumina-core/**`,
+  the `crates/lumina-platform/**` shared façade, shared `crates/lumina-app` entry/wiring
+  (`src/main.rs` and shared manifest/build files; `crates/lumina-app/src/macos.rs` is
+  Tiller-owned, and Anchor's scoped `[package.metadata.deb]`/`[package.metadata.generate-rpm]`
+  exception in `crates/lumina-app/Cargo.toml` is documented above), root
   `Cargo.toml`/`Cargo.lock`, workspace membership and existing shared interface contracts;
   core/platform/app/root manifests/contracts requests go via Helm -> Compass. New mobile-only
   crates and mobile FFI contracts inside Keel-owned crates are Keel-owned; Keel changes touching

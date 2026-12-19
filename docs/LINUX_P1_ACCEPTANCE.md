@@ -79,8 +79,9 @@ Linux-owned tests added or strengthened for P1:
     volume/speed state, then `shutdown()` and reopens the database to assert the saved queue and
     cursor.
 
-Existing shared tests that cover the same P1 items (read-only references; owner Compass unless
-noted):
+Existing shared tests that cover the same P1 items (read-only references; owners Compass for
+core/platform/app/root manifests, Prism for shared UI, Chord for the shared playback engine and
+Beacon for shared CI/docs unless noted):
 
 - Item 1 (open file/URL):
   - `crates/lumina-platform/src/lib.rs`: `source_from_arg_handles_paths_and_uris`,
