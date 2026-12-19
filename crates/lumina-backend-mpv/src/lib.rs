@@ -11,7 +11,11 @@
 //!   via libmpv.
 //! * Fallback video path: `MPV_RENDER_API_TYPE_SW` via `libmpv2-sys`
 //!   (`renderer_sw`) when EGL/OpenGL is unavailable or the target is not a
-//!   Linux desktop.
+//!   Linux desktop. Capability reporting keys off [`RendererKind`] and the
+//!   engine's [`EngineRenderer`] / [`PcmAnalysisHook`] contracts in
+//!   [`engine::hooks`], so the software renderer does not advertise GPU-only
+//!   features (`GlslShaders`, `ToneMapping`, `Deband`, `Interpolation`) or the
+//!   live `Visualizer`.
 //! * [`MpvBackend::frames`] exposes a [`FrameExchange`] holding the latest
 //!   [`VideoFrame`] for the UI layer, which is deliberately UI-framework
 //!   independent.
@@ -31,10 +35,11 @@ pub mod video_probe;
 pub use engine::{
     CapabilityContractError, CapabilityDeclaration, CapabilityGroup, CapabilityReport,
     CapabilityStatus, CommandDegrade, ContractFeature, DegradePolicy, EngineCapability,
-    EngineConfig, FEATURE_CONTRACTS, FeatureContract, MpvBackend, OwnerExemption, ParityTier,
-    RendererKind, UnavailabilityReason, build_audio_eq_filter, build_audio_norm_filter,
-    build_video_crop_filter, command_warn_key, contract_entry, degrade_for_command,
-    degrade_policy_for_feature, detect_subtitle_font, encode_bgra_frame, exemption_for_feature,
+    EngineConfig, EngineFeatureAvailability, EngineRenderer, FEATURE_CONTRACTS, FeatureContract,
+    MpvBackend, OwnerExemption, ParityTier, PcmAnalysisHook, RendererKind, UnavailabilityReason,
+    build_audio_eq_filter, build_audio_norm_filter, build_video_crop_filter, command_warn_key,
+    contract_entry, degrade_for_command, degrade_policy_for_feature, detect_subtitle_font,
+    encode_bgra_frame, exemption_for_feature, pcm_analysis_backend_available,
 };
 pub use frame::{FrameExchange, PixelFormat, VideoFrame};
 pub use thumbnail::{

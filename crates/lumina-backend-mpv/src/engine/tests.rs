@@ -66,14 +66,23 @@ fn stats_use_track_size_until_both_display_dimensions_are_ready() {
 fn subtitle_font_detection_returns_installed_font() {
     let font = detect_subtitle_font("Noto Sans CJK SC");
     assert!(!font.is_empty());
-    if cfg!(all(target_os = "linux", not(target_env = "ohos"))) {
-        // A bogus font must not be returned verbatim when fontconfig is present.
+    if cfg!(any(
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "windows"
+    )) {
+        // A bogus font must not be returned verbatim when a platform font
+        // probe (fontconfig on Linux desktop, GDI on Windows) is available.
         let fallback = detect_subtitle_font("Definitely Not A Real Font 12345");
         assert!(!fallback.is_empty());
         assert_ne!(fallback, "Definitely Not A Real Font 12345");
-    } else {
-        // Fontconfig probing is Linux-desktop only; other platforms pass the
-        // preferred family through to libmpv, trimmed.
+    }
+    #[cfg(not(any(
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "windows"
+    )))]
+    {
+        // Other platforms pass the preferred family through to libmpv,
+        // trimmed.
         assert_eq!(
             detect_subtitle_font("  Definitely Not A Real Font 12345  "),
             "Definitely Not A Real Font 12345"
@@ -149,6 +158,60 @@ fn subtitle_font_resolution_falls_back_through_cjk_and_system_fonts() {
 }
 
 #[test]
+fn windows_font_fallback_uses_ordered_cjk_list_then_system_font() {
+    // Installed preferred family is preserved verbatim (trimmed).
+    assert_eq!(
+        resolve_subtitle_font_with(
+            "  Custom Subtitle Font  ",
+            &WINDOWS_CJK_FALLBACK_FONTS,
+            |family| family == "Custom Subtitle Font",
+            || None,
+            || Some("Segoe UI".to_string()),
+        ),
+        "Custom Subtitle Font"
+    );
+
+    // Missing preferred family picks the first installed entry in the
+    // ordered Windows CJK fallback list.
+    assert_eq!(
+        resolve_subtitle_font_with(
+            "Missing Font",
+            &WINDOWS_CJK_FALLBACK_FONTS,
+            |family| matches!(family, "SimHei" | "Segoe UI"),
+            || None,
+            || Some("Segoe UI".to_string()),
+        ),
+        "SimHei"
+    );
+
+    // A Chinese-charset GDI probe result is preferred over the system UI
+    // font when no ordered fallback family is installed.
+    assert_eq!(
+        resolve_subtitle_font_with(
+            "Missing Font",
+            &WINDOWS_CJK_FALLBACK_FONTS,
+            |_| false,
+            || Some("SimSun".to_string()),
+            || Some("Segoe UI".to_string()),
+        ),
+        "SimSun"
+    );
+
+    // With no installed CJK family at all, fall back to the system UI font.
+    assert_eq!(
+        resolve_subtitle_font_with(
+            "Missing Font",
+            &WINDOWS_CJK_FALLBACK_FONTS,
+            |family| family == "Segoe UI",
+            || None,
+            || Some("Segoe UI".to_string()),
+        ),
+        "Segoe UI"
+    );
+    assert_eq!(WINDOWS_CJK_FALLBACK_FONTS[0], "Microsoft YaHei");
+}
+
+#[test]
 fn engine_config_from_config_copies_preferences() {
     let config = Config {
         hwdec: HwDecMode::VaApi,
@@ -175,6 +238,52 @@ fn renderer_kind_labels() {
     assert!(!RendererKind::Software.is_gpu());
     assert!(RendererKind::EglPbo.label().contains("EGL"));
     assert!(RendererKind::Software.label().contains("Software"));
+}
+
+#[test]
+fn builtin_renderers_and_analysis_control_implement_hook_contracts() {
+    fn assert_renderer<T: hooks::EngineRenderer>() {}
+    assert_renderer::<SwRenderer>();
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+    assert_renderer::<crate::renderer_egl::EglRenderer<'static>>();
+
+    fn assert_analysis<T: hooks::PcmAnalysisHook>() {}
+    assert_analysis::<crate::analysis::AnalysisControl>();
+    assert_eq!(
+        hooks::pcm_analysis_backend_available(),
+        cfg!(unix),
+        "availability hook must match the compiled analysis worker"
+    );
+}
+
+#[test]
+fn hwdec_capabilities_are_honest_for_every_target() {
+    let capabilities = platform_hwdec_capabilities();
+    // Every advertised mode must exist in the shared lumina-core contract.
+    for mode in &capabilities.modes {
+        assert!(HwDecMode::ALL.contains(mode), "unknown mode {mode:?}");
+    }
+    assert_eq!(capabilities.modes.first(), Some(&HwDecMode::AutoSafe));
+    assert_eq!(capabilities.modes.last(), Some(&HwDecMode::Off));
+    #[cfg(target_os = "windows")]
+    {
+        // D3d11va is not in lumina_core::HwDecMode yet; Windows must not
+        // advertise modes the shared contract cannot name.
+        assert_eq!(
+            capabilities.modes,
+            vec![HwDecMode::AutoSafe, HwDecMode::Off],
+            "Windows reports only contract-backed hwdec modes"
+        );
+    }
+    #[cfg(not(any(
+        target_os = "windows",
+        target_os = "macos",
+        all(target_os = "linux", not(target_env = "ohos"))
+    )))]
+    assert_eq!(
+        capabilities.modes,
+        vec![HwDecMode::AutoSafe, HwDecMode::Off]
+    );
 }
 
 #[test]
@@ -896,14 +1005,17 @@ fn event_hub_retained_events_replay_to_late_subscribers() {
 fn subtitle_font_detection_result_is_cached() {
     let key = format!("Lumina Cached Font Test {}", std::process::id());
     let first = detect_subtitle_font(&key);
-    if cfg!(all(target_os = "linux", not(target_env = "ohos"))) {
+    if cfg!(any(
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "windows"
+    )) {
         assert!(
             subtitle_font_cache().lock().contains_key(&key),
             "detect_subtitle_font should populate the cache"
         );
     } else {
-        // Only the Linux-desktop fontconfig path probes and caches results;
-        // other platforms return the trimmed preferred family directly.
+        // Only platforms with a font probe (Linux fontconfig, Windows GDI)
+        // cache results; other targets return the trimmed preferred family.
         assert_eq!(first, key.trim());
         assert!(!subtitle_font_cache().lock().contains_key(&key));
     }
