@@ -2,12 +2,12 @@
 //!
 //! The engine thread owns the `Mpv` instance and all command/event/property
 //! plumbing, while a separate render thread owns the renderer (headless
-//! EGL/OpenGL with PBO readback, or the software fallback). Keeping rendering
-//! off the thread that issues blocking libmpv commands and property queries is
-//! required by the libmpv render API: the VO waits on the render thread for
-//! each frame and only times out after 200 ms, so a pending frame must be
-//! rendered before a synchronous core API call can stall or drop it. The
-//! public [`MpvBackend`] handle only sends commands through a channel and
+//! EGL/WGL OpenGL with PBO readback, Metal, or the software fallback). Keeping
+//! rendering off the thread that issues blocking libmpv commands and property
+//! queries is required by the libmpv render API: the VO waits on the render
+//! thread for each frame and only times out after 200 ms, so a pending frame
+//! must be rendered before a synchronous core API call can stall or drop it.
+//! The public [`MpvBackend`] handle only sends commands through a channel and
 //! receives [`PlaybackEvent`]s / frame notifications through broadcast hubs.
 
 pub mod capabilities;
@@ -47,6 +47,8 @@ use crate::renderer_egl::EglRenderer;
 #[cfg(target_os = "macos")]
 use crate::renderer_macos::MacRenderer;
 use crate::renderer_sw::SwRenderer;
+#[cfg(target_os = "windows")]
+use crate::renderer_windows::WindowsRenderer;
 
 pub use capabilities::{
     CapabilityContractError, CapabilityDeclaration, CapabilityGroup, CapabilityReport,
@@ -111,14 +113,15 @@ const IDLE_HEARTBEAT: Duration = Duration::from_millis(50);
 /// names: [`RendererKind::Software`] omits GPU-only backend features from
 /// [`MpvBackend::capabilities`] and marks them unavailable in
 /// [`MpvBackend::capability_report`]. Platform GPU renderers (Linux desktop
-/// EGL/PBO, macOS Metal/IOSurface EDR, and future renderers such as the
-/// planned Windows `renderer_windows.rs`) return `true` from
+/// EGL/PBO, Windows WGL/PBO and macOS Metal/IOSurface EDR) return `true` from
 /// [`RendererKind::is_gpu`]; the software fallback remains
 /// [`RendererKind::Software`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RendererKind {
     /// Headless EGL + OpenGL FBO with asynchronous double-buffered PBO readback.
     EglPbo,
+    /// Headless WGL + OpenGL FBO with asynchronous double-buffered PBO readback.
+    WglPbo,
     /// VideoToolbox-copy + IOSurface-backed FBO presented through Metal with
     /// optional EDR/HDR output.
     Metal,
@@ -131,6 +134,7 @@ impl RendererKind {
     pub fn label(self) -> &'static str {
         match self {
             Self::EglPbo => "EGL/OpenGL (FBO + double PBO)",
+            Self::WglPbo => "WGL/OpenGL (FBO + double PBO)",
             Self::Metal => "Metal (IOSurface EDR)",
             Self::Software => "Software (libmpv SW)",
         }
@@ -142,7 +146,7 @@ impl RendererKind {
     /// platform GPU renderer must return `true` here so GPU-only features are
     /// advertised again without touching shared capability logic.
     pub fn is_gpu(self) -> bool {
-        matches!(self, Self::EglPbo | Self::Metal)
+        matches!(self, Self::EglPbo | Self::WglPbo | Self::Metal)
     }
 }
 
@@ -163,7 +167,7 @@ pub struct EngineConfig {
     pub advanced: AdvancedConfig,
     /// Initial offscreen render target size in physical pixels.
     pub initial_viewport: (u32, u32),
-    /// Skip the platform GPU renderer (EGL/Metal) and use the software
+    /// Skip the platform GPU renderer (EGL/WGL/Metal) and use the software
     /// renderer (tests / `LUMINA_RENDERER=sw`).
     pub force_software_renderer: bool,
     /// Whether the audio-only visualizer needs the auxiliary PCM decoder.
@@ -486,13 +490,15 @@ impl Drop for MpvBackend {
 enum Renderer<'a> {
     #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     Gpu(EglRenderer<'a>),
+    #[cfg(target_os = "windows")]
+    Windows(WindowsRenderer<'a>),
     #[cfg(target_os = "macos")]
     Metal(MacRenderer<'a>),
     Sw(SwRenderer),
-    // Keeps `'a` used when neither platform GPU renderer variant is compiled
-    // in.
+    // Keeps `'a` used when no platform GPU renderer variant is compiled in.
     #[cfg(all(
         not(target_os = "macos"),
+        not(target_os = "windows"),
         not(all(target_os = "linux", not(target_env = "ohos")))
     ))]
     #[allow(dead_code)]
@@ -504,11 +510,14 @@ impl Renderer<'_> {
         match self {
             #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
             Self::Gpu(_) => RendererKind::EglPbo,
+            #[cfg(target_os = "windows")]
+            Self::Windows(_) => RendererKind::WglPbo,
             #[cfg(target_os = "macos")]
             Self::Metal(_) => RendererKind::Metal,
             Self::Sw(_) => RendererKind::Software,
             #[cfg(all(
                 not(target_os = "macos"),
+                not(target_os = "windows"),
                 not(all(target_os = "linux", not(target_env = "ohos")))
             ))]
             Self::Lifetime(_) => unreachable!("GPU renderer variant is unavailable on this target"),
@@ -519,11 +528,14 @@ impl Renderer<'_> {
         match self {
             #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
             Self::Gpu(renderer) => renderer.resize(width, height),
+            #[cfg(target_os = "windows")]
+            Self::Windows(renderer) => renderer.resize(width, height),
             #[cfg(target_os = "macos")]
             Self::Metal(renderer) => renderer.resize(width, height),
             Self::Sw(renderer) => renderer.resize(width, height),
             #[cfg(all(
                 not(target_os = "macos"),
+                not(target_os = "windows"),
                 not(all(target_os = "linux", not(target_env = "ohos")))
             ))]
             Self::Lifetime(_) => unreachable!("GPU renderer variant is unavailable on this target"),
@@ -538,11 +550,14 @@ impl Renderer<'_> {
         match self {
             #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
             Self::Gpu(renderer) => renderer.render(frames, notify),
+            #[cfg(target_os = "windows")]
+            Self::Windows(renderer) => renderer.render(frames, notify),
             #[cfg(target_os = "macos")]
             Self::Metal(renderer) => renderer.render(frames, notify),
             Self::Sw(renderer) => renderer.render(frames, notify),
             #[cfg(all(
                 not(target_os = "macos"),
+                not(target_os = "windows"),
                 not(all(target_os = "linux", not(target_env = "ohos")))
             ))]
             Self::Lifetime(_) => unreachable!("GPU renderer variant is unavailable on this target"),
@@ -557,11 +572,14 @@ impl Renderer<'_> {
         match self {
             #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
             Self::Gpu(renderer) => renderer.flush_pending(frames, notify),
+            #[cfg(target_os = "windows")]
+            Self::Windows(renderer) => renderer.flush_pending(frames, notify),
             #[cfg(target_os = "macos")]
             Self::Metal(renderer) => renderer.flush_pending(frames, notify),
             Self::Sw(renderer) => renderer.flush_pending(frames, notify),
             #[cfg(all(
                 not(target_os = "macos"),
+                not(target_os = "windows"),
                 not(all(target_os = "linux", not(target_env = "ohos")))
             ))]
             Self::Lifetime(_) => unreachable!("GPU renderer variant is unavailable on this target"),
@@ -572,11 +590,14 @@ impl Renderer<'_> {
         match self {
             #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
             Self::Gpu(renderer) => renderer.has_pending(),
+            #[cfg(target_os = "windows")]
+            Self::Windows(renderer) => renderer.has_pending(),
             #[cfg(target_os = "macos")]
             Self::Metal(renderer) => renderer.has_pending(),
             Self::Sw(renderer) => renderer.has_pending(),
             #[cfg(all(
                 not(target_os = "macos"),
+                not(target_os = "windows"),
                 not(all(target_os = "linux", not(target_env = "ohos")))
             ))]
             Self::Lifetime(_) => unreachable!("GPU renderer variant is unavailable on this target"),
@@ -587,11 +608,14 @@ impl Renderer<'_> {
         match self {
             #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
             Self::Gpu(renderer) => renderer.discard_pending(),
+            #[cfg(target_os = "windows")]
+            Self::Windows(renderer) => renderer.discard_pending(),
             #[cfg(target_os = "macos")]
             Self::Metal(renderer) => renderer.discard_pending(),
             Self::Sw(renderer) => renderer.discard_pending(),
             #[cfg(all(
                 not(target_os = "macos"),
+                not(target_os = "windows"),
                 not(all(target_os = "linux", not(target_env = "ohos")))
             ))]
             Self::Lifetime(_) => unreachable!("GPU renderer variant is unavailable on this target"),
@@ -602,11 +626,14 @@ impl Renderer<'_> {
         match self {
             #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
             Self::Gpu(renderer) => renderer.update(),
+            #[cfg(target_os = "windows")]
+            Self::Windows(renderer) => renderer.update(),
             #[cfg(target_os = "macos")]
             Self::Metal(renderer) => renderer.update(),
             Self::Sw(renderer) => renderer.update(),
             #[cfg(all(
                 not(target_os = "macos"),
+                not(target_os = "windows"),
                 not(all(target_os = "linux", not(target_env = "ohos")))
             ))]
             Self::Lifetime(_) => unreachable!("GPU renderer variant is unavailable on this target"),
@@ -622,11 +649,14 @@ impl Renderer<'_> {
         match self {
             #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
             Self::Gpu(_) => None,
+            #[cfg(target_os = "windows")]
+            Self::Windows(_) => None,
             #[cfg(target_os = "macos")]
             Self::Metal(renderer) => renderer.fatal_error().map(str::to_owned),
             Self::Sw(_) => None,
             #[cfg(all(
                 not(target_os = "macos"),
+                not(target_os = "windows"),
                 not(all(target_os = "linux", not(target_env = "ohos")))
             ))]
             Self::Lifetime(_) => None,
@@ -1638,17 +1668,16 @@ fn make_render_notifier(
 }
 
 /// Try the platform GPU renderer first (headless EGL/OpenGL on Linux desktop,
-/// Metal/IOSurface EDR on macOS), falling back to the libmpv software renderer
-/// when setup is unavailable or forced off. Other targets (including
-/// HarmonyOS) use the software renderer directly.
+/// headless WGL/OpenGL on Windows and Metal/IOSurface EDR on macOS), falling
+/// back to the libmpv software renderer when setup is unavailable or forced
+/// off. Other targets (including HarmonyOS) use the software renderer directly.
 ///
 /// Platform GPU renderers plug into this dispatch by implementing
 /// [`hooks::EngineRenderer`] and returning a GPU [`RendererKind`] from
 /// [`hooks::EngineRenderer::renderer_kind`]; see [`hooks`] for the expected
-/// constructor signature and per-frame semantics. Until the planned Windows
-/// `renderer_windows.rs` is wired, Windows uses [`SwRenderer`], and capability
-/// reporting omits the GPU-only shader/tone-mapping features plus the live
-/// visualizer.
+/// constructor signature and per-frame semantics. On Windows, the WGL/OpenGL
+/// renderer ([`RendererKind::WglPbo`]) is tried first and falls back to
+/// [`SwRenderer`] when WGL context or GL symbol setup fails.
 fn create_renderer<'a>(
     mpv: &'a Mpv,
     config: &EngineConfig,
@@ -1750,8 +1779,57 @@ fn create_renderer<'a>(
             }
         }
     }
+    #[cfg(target_os = "windows")]
+    {
+        if config.force_software_renderer {
+            tracing::info!("LUMINA_RENDERER=sw: using libmpv software renderer");
+            // SAFETY: `mpv` is borrowed for `'a` and the caller drops the
+            // renderer before `mpv`.
+            return unsafe {
+                SwRenderer::new(
+                    mpv,
+                    width,
+                    height,
+                    make_render_notifier(update_flag, wake_tx),
+                )
+            }
+            .map(Renderer::Sw);
+        }
+        match unsafe {
+            WindowsRenderer::new(
+                mpv,
+                width,
+                height,
+                make_render_notifier(update_flag.clone(), wake_tx.clone()),
+            )
+        } {
+            Ok(gpu) => Ok(Renderer::Windows(gpu)),
+            Err(gpu_error) => {
+                tracing::warn!(
+                    %gpu_error,
+                    "WGL/OpenGL unavailable; falling back to software renderer"
+                );
+                // SAFETY: same lifetime argument as above.
+                unsafe {
+                    SwRenderer::new(
+                        mpv,
+                        width,
+                        height,
+                        make_render_notifier(update_flag, wake_tx),
+                    )
+                }
+                .map(Renderer::Sw)
+                .map_err(|sw_error| {
+                    format!(
+                        "no usable video renderer: WGL/OpenGL failed ({gpu_error}); software fallback failed ({sw_error})"
+                    )
+                })
+            }
+        }
+    }
     #[cfg(all(
         not(target_os = "macos"),
+        not(target_os = "windows"),
         not(all(target_os = "linux", not(target_env = "ohos")))
     ))]
     {

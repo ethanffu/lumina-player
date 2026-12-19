@@ -6,8 +6,10 @@
 //!   platform-neutral [`lumina_core::PlaybackBackend`] trait.
 //! * Primary video paths: headless EGL + OpenGL FBO rendering with
 //!   asynchronous double-buffered PBO readback on Linux desktop
-//!   (`renderer_egl`), and VideoToolbox-copy + IOSurface/Metal EDR rendering
-//!   on macOS (`renderer_macos`). Hardware decoding (VA-API / NVDEC / Vulkan /
+//!   (`renderer_egl`), VideoToolbox-copy + IOSurface/Metal EDR rendering
+//!   on macOS (`renderer_macos`), and headless WGL + OpenGL FBO rendering
+//!   with asynchronous double-buffered PBO readback on Windows
+//!   (`renderer_windows`). Hardware decoding (VA-API / NVDEC / Vulkan /
 //!   VideoToolbox), YUV→BGRA conversion, HDR tone mapping, scaling and ASS
 //!   subtitle compositing all happen on the GPU via libmpv.
 //! * Fallback video path: `MPV_RENDER_API_TYPE_SW` via `libmpv2-sys`
@@ -32,6 +34,8 @@ pub mod renderer_egl;
 #[cfg(target_os = "macos")]
 pub mod renderer_macos;
 pub mod renderer_sw;
+#[cfg(target_os = "windows")]
+pub mod renderer_windows;
 pub mod thumbnail;
 pub mod video_probe;
 
