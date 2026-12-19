@@ -18,8 +18,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use crossbeam_channel::Receiver;
 use lumina_backend_ohos::{
     AvPlayerBackend, AvPlayerCapabilities, BridgeCapabilitiesResponse, BridgeCapabilityMetadata,
-    BridgeEvent, BridgeEventsResponse, BridgeSnapshot, execute_action_with_backend,
-    parse_av_player_event, parse_bridge_action, validate_bridge_action,
+    BridgeEvent, BridgeEventAssembler, BridgeEventsResponse, BridgeSnapshot, SubtitleCue,
+    SubtitleStyle, execute_action_with_backend, parse_av_player_event, parse_bridge_action,
+    validate_bridge_action,
 };
 use lumina_core::config::{AppPaths, CONFIG_FILE_NAME, DATABASE_FILE_NAME, init_app_paths};
 use lumina_core::{
@@ -82,14 +83,27 @@ struct BridgeState {
     controller: PlaybackController,
     event_rx: Receiver<PlaybackEvent>,
     paths: AppPaths,
+    event_assembler: BridgeEventAssembler,
 }
 
 impl BridgeState {
     fn pump_backend_events(&mut self, events: &mut Vec<BridgeEvent>) {
         while let Ok(event) = self.event_rx.try_recv() {
             let controller_events = self.controller.handle_backend_event(event);
-            events.extend(controller_events.into_iter().map(BridgeEvent::from));
+            self.event_assembler
+                .push_controller_events(events, controller_events);
         }
+    }
+
+    fn observe_subtitle_cue(&mut self, events: &mut Vec<BridgeEvent>) {
+        let cue = self
+            .controller
+            .active_subtitle_cue()
+            .map(|(_, cue)| (cue.text.clone(), cue.start_secs, cue.end_secs));
+        let observed = cue
+            .as_ref()
+            .map(|(text, start, end)| (text.as_str(), *start, *end));
+        self.event_assembler.observe_cue(events, observed);
     }
 }
 
@@ -260,6 +274,7 @@ fn init_inner(options_json: &str) -> napi_ohos::Result<String> {
         controller,
         event_rx,
         paths,
+        event_assembler: BridgeEventAssembler::default(),
     }));
     serialize(&init_response())
 }
@@ -315,11 +330,29 @@ pub fn snapshot() -> napi_ohos::Result<String> {
             return Err(not_initialized());
         };
         let state = &send_state.0;
-        let snapshot = BridgeSnapshot::project_with_surface(
+        let config = state.controller.config();
+        let subtitle_style = SubtitleStyle::from_config(&config.subtitles);
+        let active_subtitle_cue =
+            state
+                .controller
+                .active_subtitle_cue()
+                .map(|(_, cue)| SubtitleCue {
+                    text: cue.text.clone(),
+                    start_secs: Some(cue.start_secs),
+                    end_secs: Some(cue.end_secs),
+                });
+        let subtitle_candidates = state.backend.subtitle_candidates().candidates;
+        let snapshot = BridgeSnapshot::project_full(
             state.controller.snapshot(),
             state.controller.playlist(),
             state.backend.viewport(),
             state.backend.surface_id().as_deref(),
+            &config.appearance,
+            subtitle_style,
+            &config.subtitles.codepage,
+            config.subtitles.auto_load,
+            active_subtitle_cue,
+            subtitle_candidates,
         );
         serialize(&snapshot)
     })
@@ -334,16 +367,28 @@ pub fn dispatch(action_json: String) -> napi_ohos::Result<String> {
             return Err(not_initialized());
         };
         let action = parse_bridge_action(&action_json).map_err(Error::from_reason)?;
+        let discover = matches!(
+            action,
+            lumina_backend_ohos::BridgeAction::DiscoverExternalSubtitles { .. }
+        );
         let capabilities = AvPlayerBackend::avplayer_capabilities();
         validate_bridge_action(&action, &capabilities).map_err(Error::from_reason)?;
         let state = &mut send_state.0;
         let backend = state.backend.clone();
-        let mut events: Vec<BridgeEvent> =
-            execute_action_with_backend(&mut state.controller, &backend, action)
-                .into_iter()
-                .map(BridgeEvent::from)
-                .collect();
+        let mut events: Vec<BridgeEvent> = Vec::new();
+        let controller_events =
+            execute_action_with_backend(&mut state.controller, &backend, action);
+        state
+            .event_assembler
+            .push_controller_events(&mut events, controller_events);
         state.pump_backend_events(&mut events);
+        if discover {
+            let candidates = state.backend.subtitle_candidates().candidates;
+            state
+                .event_assembler
+                .push_discovery(&mut events, candidates);
+        }
+        state.observe_subtitle_cue(&mut events);
         serialize(&BridgeEventsResponse::new(events))
     })
 }
@@ -358,6 +403,7 @@ pub fn poll_events() -> napi_ohos::Result<String> {
         };
         let mut events = Vec::new();
         send_state.0.pump_backend_events(&mut events);
+        send_state.0.observe_subtitle_cue(&mut events);
         serialize(&BridgeEventsResponse::new(events))
     })
 }
@@ -392,10 +438,12 @@ pub fn on_av_player_event(event_json: String) -> napi_ohos::Result<String> {
         state.pump_backend_events(&mut events);
         let translated = state.backend.handle_host_event(event);
         for playback_event in translated {
-            for controller_event in state.controller.handle_backend_event(playback_event) {
-                events.push(BridgeEvent::from(controller_event));
-            }
+            let controller_events = state.controller.handle_backend_event(playback_event);
+            state
+                .event_assembler
+                .push_controller_events(&mut events, controller_events);
         }
+        state.observe_subtitle_cue(&mut events);
         serialize(&BridgeEventsResponse::new(events))
     })
 }

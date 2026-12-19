@@ -6,7 +6,8 @@
 
 use lumina_core::backend::{MAX_SPEED, MIN_SPEED};
 use lumina_core::{
-    BackendFeature, HwDecCapabilities, MediaSource, PlaybackCapabilities, TrackInfo,
+    BackendFeature, HwDecCapabilities, MediaSource, ParityCapabilities, ParityFeature,
+    PlaybackCapabilities, TrackInfo,
 };
 use serde::{Deserialize, Serialize};
 
@@ -201,7 +202,7 @@ impl AvPlayerCapabilities {
             // getTrackDescription/selectTrack/deselectTrack); device runtime is
             // still unverified.
             supports_track_select: true,
-            supports_external_subtitle: false,
+            supports_external_subtitle: true,
             supports_screenshot: false,
             supports_ab_loop: false,
         }
@@ -228,7 +229,15 @@ impl AvPlayerCapabilities {
             features.push(BackendFeature::SubtitleTrackSelection);
         }
         if self.supports_external_subtitle {
+            // OHOS external subtitles are imported/discovered into the sandbox
+            // and rendered by the ArkTS overlay from the shared parsed document;
+            // basic styling, visibility, delay and codepage are wired through
+            // the bridge actions and persisted shared config fields.
             features.push(BackendFeature::ExternalSubtitles);
+            features.push(BackendFeature::SubtitleStyle);
+            features.push(BackendFeature::SubtitleVisibility);
+            features.push(BackendFeature::SubtitleDelay);
+            features.push(BackendFeature::SubtitleCodepage);
         }
         if self.supports_ab_loop {
             features.push(BackendFeature::AbLoop);
@@ -255,6 +264,28 @@ impl AvPlayerCapabilities {
             },
             revision: 0,
         }
+    }
+
+    /// Project the shared P2/P3 parity capability contract.
+    ///
+    /// Subtitle discovery/styling flags are derived from the shared
+    /// `PlaybackCapabilities` projection via `lumina-core`; the platform-level
+    /// theme/locale and keyboard/pointer shortcut groups are declared by this
+    /// shell because they have no `BackendFeature` mapping. Unimplemented
+    /// groups (library, history/playlists/favorites/search, background audio,
+    /// mini player, media session, P3 features and exemptions) stay absent so
+    /// consumers degrade/hide them instead of assuming support.
+    pub fn parity_capabilities(&self) -> ParityCapabilities {
+        let mut features = self
+            .shared_playback_capabilities()
+            .parity_capabilities()
+            .features;
+        features.extend([
+            ParityFeature::Themes,
+            ParityFeature::Locale,
+            ParityFeature::Shortcuts,
+        ]);
+        ParityCapabilities::from_features(features)
     }
 
     /// Project the shared capability contract onto the additive UI capability
@@ -291,6 +322,7 @@ impl AvPlayerCapabilities {
 /// without depending on `lumina-mobile-core` internals and host tests can pin
 /// the wire shape.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct UiCapabilityProjection {
     /// Known `BackendFeature` snake_case identifiers in canonical order.
     pub features: Vec<String>,
@@ -305,6 +337,52 @@ pub struct UiCapabilityProjection {
     pub speed_min: f64,
     pub speed_max: f64,
     pub revision: u32,
+}
+
+impl Default for UiCapabilityProjection {
+    fn default() -> Self {
+        Self {
+            features: Vec::new(),
+            unknown_features: Vec::new(),
+            hwdec_modes: Vec::new(),
+            volume_min: 0.0,
+            volume_max: 150.0,
+            speed_min: MIN_SPEED,
+            speed_max: MAX_SPEED,
+            revision: 0,
+        }
+    }
+}
+
+impl UiCapabilityProjection {
+    /// Normalize feature strings: known `BackendFeature` identifiers stay in
+    /// canonical order and unknown/future strings are preserved in
+    /// `unknown_features` instead of being dropped.
+    pub fn normalized(mut self) -> Self {
+        let mut known = Vec::new();
+        let mut unknown = self.unknown_features;
+        for raw in self.features.drain(..) {
+            let trimmed = raw.trim().to_string();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if BackendFeature::ALL
+                .iter()
+                .any(|feature| feature.as_str() == trimmed)
+            {
+                if !known.contains(&trimmed) {
+                    known.push(trimmed);
+                }
+            } else if !unknown.contains(&trimmed) {
+                unknown.push(trimmed);
+            }
+        }
+        unknown.sort();
+        unknown.dedup();
+        self.features = known;
+        self.unknown_features = unknown;
+        self
+    }
 }
 
 /// Logical viewport tracked by the adapter from `ResizeViewport`.

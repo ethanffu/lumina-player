@@ -367,6 +367,10 @@
     {
       "name": "orientation_portrait",
       "value": "Portrait"
+    },
+    {
+      "name": "locale_probe",
+      "value": "en"
     }
   ]
 }

@@ -6,9 +6,12 @@
 //! compiling the NAPI cdylib.
 
 use lumina_core::{
-    ChapterInfo, ControllerEvent, HwDecMode, MediaSource, OsdMessage, PlaybackCapabilities,
-    PlaybackController, PlaybackStatus, PlayerSnapshot, Playlist, RepeatMode, TrackInfo,
+    AccentColor, AppThemeMode, AppearanceConfig, BackendFeature, ChapterInfo, ControllerEvent,
+    HwDecMode, Language, MediaSource, OsdMessage, ParityCapabilities, ParityFeature,
+    PlatformCapabilities, PlaybackCapabilities, PlaybackController, PlaybackStatus, PlayerSnapshot,
+    Playlist, RepeatMode, SubtitleConfig, TrackInfo,
 };
+use lumina_mobile_core::{UiExemptFeature, UiP2PlatformCapabilities, UiParityCapabilities};
 use serde::{Deserialize, Serialize};
 
 use crate::avplayer::{
@@ -16,6 +19,10 @@ use crate::avplayer::{
     validate_media_source, validate_url,
 };
 use crate::backend::AvPlayerBackend;
+use crate::subtitles::{
+    ExternalSubtitleCandidate, SubtitleCue, SubtitleStyle, SubtitleStylePreset,
+    is_supported_subtitle_path, resolve_sandbox_path,
+};
 
 /// Upper bound applied to viewport dimensions accepted by the bridge action.
 ///
@@ -117,6 +124,50 @@ pub enum BridgeAction {
     SetSurface {
         surface_id: Option<String>,
     },
+    /// Discover sidecar external subtitles for a local sandbox media file.
+    DiscoverExternalSubtitles {
+        media_path: String,
+    },
+    /// Import an external subtitle file already copied into the app sandbox.
+    AddExternalSubtitle {
+        path: String,
+    },
+    /// Apply a canonical basic preset or a complete platform-neutral style.
+    SetSubtitleStyle {
+        #[serde(default)]
+        preset: Option<SubtitleStylePreset>,
+        #[serde(default)]
+        style: Option<SubtitleStyle>,
+    },
+    /// Show or hide the external subtitle overlay.
+    SetSubtitleVisibility {
+        visible: bool,
+    },
+    /// Adjust the active subtitle cue delay in seconds (clamped by core).
+    SetSubtitleDelay {
+        delay_secs: f64,
+    },
+    /// Override the external subtitle encoding and reload the active cue.
+    SetSubtitleCodepage {
+        codepage: String,
+    },
+    /// Patch persisted shared `AppearanceConfig` fields.
+    UpdateAppearance {
+        #[serde(default)]
+        language: Option<Language>,
+        #[serde(default)]
+        theme_mode: Option<AppThemeMode>,
+        #[serde(default)]
+        accent_color: Option<AccentColor>,
+        #[serde(default)]
+        hud_opacity: Option<f32>,
+        #[serde(default)]
+        hud_auto_hide_secs: Option<f32>,
+    },
+    /// Dispatch one discoverable keyboard/pointer/remote shortcut by stable id.
+    Shortcut {
+        id: String,
+    },
 }
 
 /// Parse a `dispatch` action JSON payload with stable NAPI error prefixes.
@@ -144,6 +195,16 @@ pub fn validate_bridge_action(
     capabilities: &AvPlayerCapabilities,
 ) -> Result<(), String> {
     let invalid = |message: String| format!("invalid_action: {message}");
+    let shared = capabilities.shared_playback_capabilities();
+    let require_feature = |feature: BackendFeature, label: &str| -> Result<(), String> {
+        if shared.supports(feature) {
+            Ok(())
+        } else {
+            Err(invalid(format!(
+                "{label} is not supported by the current OHOS AVPlayer capabilities"
+            )))
+        }
+    };
     match action {
         BridgeAction::OpenSource { source } => {
             validate_media_source(source, capabilities.supports_network).map_err(invalid)
@@ -168,6 +229,99 @@ pub fn validate_bridge_action(
                     "track selection is not supported by the current OHOS AVPlayer capabilities"
                         .to_string(),
                 ))
+            }
+        }
+        BridgeAction::DiscoverExternalSubtitles { media_path } => {
+            require_feature(
+                BackendFeature::ExternalSubtitles,
+                "external subtitle discovery",
+            )?;
+            let path = resolve_sandbox_path(media_path).map_err(invalid)?;
+            if !path.is_file() {
+                return Err(invalid(format!(
+                    "media file does not exist: {}",
+                    path.display()
+                )));
+            }
+            Ok(())
+        }
+        BridgeAction::AddExternalSubtitle { path } => {
+            require_feature(
+                BackendFeature::ExternalSubtitles,
+                "external subtitle loading",
+            )?;
+            let path = resolve_sandbox_path(path).map_err(invalid)?;
+            if !is_supported_subtitle_path(&path) {
+                return Err(invalid(format!(
+                    "unsupported subtitle format for '{}' (supported: srt, vtt, ass, ssa)",
+                    path.display()
+                )));
+            }
+            if !path.is_file() {
+                return Err(invalid(format!(
+                    "subtitle file does not exist: {}",
+                    path.display()
+                )));
+            }
+            Ok(())
+        }
+        BridgeAction::SetSubtitleStyle { preset, style } => {
+            require_feature(BackendFeature::SubtitleStyle, "subtitle styling")?;
+            match (preset, style) {
+                (None, None) => Err(invalid(
+                    "set_subtitle_style requires either preset or style".to_string(),
+                )),
+                (Some(_), Some(_)) => Err(invalid(
+                    "set_subtitle_style accepts either preset or style, not both".to_string(),
+                )),
+                (_, Some(style)) => style.validate().map_err(invalid),
+                (Some(_), None) => Ok(()),
+            }
+        }
+        BridgeAction::SetSubtitleVisibility { .. } => {
+            require_feature(BackendFeature::SubtitleVisibility, "subtitle visibility")
+        }
+        BridgeAction::SetSubtitleDelay { delay_secs } => {
+            require_feature(BackendFeature::SubtitleDelay, "subtitle delay")?;
+            if !delay_secs.is_finite() {
+                return Err(invalid(
+                    "subtitle delay must be a finite number of seconds".to_string(),
+                ));
+            }
+            Ok(())
+        }
+        BridgeAction::SetSubtitleCodepage { codepage } => {
+            require_feature(BackendFeature::SubtitleCodepage, "subtitle codepage")?;
+            let normalized = lumina_core::subtitles::normalize_codepage(codepage);
+            if normalized != lumina_core::subtitles::SUBTITLE_CODEPAGE_AUTO
+                && lumina_core::subtitles::encoding_for_label(&normalized).is_none()
+            {
+                return Err(invalid(format!(
+                    "unsupported subtitle codepage '{codepage}'"
+                )));
+            }
+            Ok(())
+        }
+        BridgeAction::UpdateAppearance {
+            hud_opacity,
+            hud_auto_hide_secs,
+            ..
+        } => {
+            if hud_opacity.is_some_and(|value| !value.is_finite()) {
+                return Err(invalid("hud_opacity must be a finite number".to_string()));
+            }
+            if hud_auto_hide_secs.is_some_and(|value| !value.is_finite()) {
+                return Err(invalid(
+                    "hud_auto_hide_secs must be a finite number".to_string(),
+                ));
+            }
+            Ok(())
+        }
+        BridgeAction::Shortcut { id } => {
+            if ohos_shortcut(id).is_some() {
+                Ok(())
+            } else {
+                Err(invalid(format!("unknown shortcut id '{id}'")))
             }
         }
         _ => Ok(()),
@@ -240,7 +394,218 @@ fn execute_action_impl(
             }
             Vec::new()
         }
+        BridgeAction::DiscoverExternalSubtitles { media_path } => {
+            let Some(backend) = backend else {
+                return Vec::new();
+            };
+            match resolve_sandbox_path(&media_path) {
+                Ok(path) => {
+                    let preferred = parse_preferred_languages(
+                        &controller.config().subtitles.preferred_languages,
+                    );
+                    let _ = backend.discover_subtitles(&path, &[], &preferred);
+                }
+                Err(message) => {
+                    return vec![ControllerEvent::Osd(OsdMessage::Error(message))];
+                }
+            }
+            Vec::new()
+        }
+        BridgeAction::AddExternalSubtitle { path } => match resolve_sandbox_path(&path) {
+            Ok(path) => controller.add_external_subtitle(path),
+            Err(message) => vec![ControllerEvent::Osd(OsdMessage::Error(message))],
+        },
+        BridgeAction::SetSubtitleStyle { preset, style } => {
+            let target = match style {
+                Some(style) => style,
+                None => preset.unwrap_or_default().style(),
+            };
+            if let Err(message) = target.validate() {
+                return vec![ControllerEvent::Osd(OsdMessage::Error(message))];
+            }
+            let mut next = controller.config().clone();
+            target.apply_to_config(&mut next.subtitles);
+            next.validate();
+            match controller.update_config(next) {
+                Ok(events) => events,
+                Err(err) => vec![ControllerEvent::Osd(OsdMessage::Error(format!(
+                    "ohos: failed to save subtitle style: {err}"
+                )))],
+            }
+        }
+        BridgeAction::SetSubtitleVisibility { visible } => {
+            controller.set_subtitle_visibility(visible)
+        }
+        BridgeAction::SetSubtitleDelay { delay_secs } => controller.set_subtitle_delay(delay_secs),
+        BridgeAction::SetSubtitleCodepage { codepage } => {
+            controller.set_subtitle_codepage(codepage)
+        }
+        BridgeAction::UpdateAppearance {
+            language,
+            theme_mode,
+            accent_color,
+            hud_opacity,
+            hud_auto_hide_secs,
+        } => {
+            let mut appearance = controller.config().appearance.clone();
+            if let Some(language) = language {
+                appearance.language = language;
+            }
+            if let Some(theme_mode) = theme_mode {
+                appearance.theme_mode = theme_mode;
+            }
+            if let Some(accent_color) = accent_color {
+                appearance.accent_color = accent_color;
+            }
+            if let Some(hud_opacity) = hud_opacity {
+                appearance.hud_opacity = hud_opacity;
+            }
+            if let Some(hud_auto_hide_secs) = hud_auto_hide_secs {
+                appearance.hud_auto_hide_secs = hud_auto_hide_secs;
+            }
+            match controller.update_appearance_config(appearance) {
+                Ok(events) => events,
+                Err(err) => vec![ControllerEvent::Osd(OsdMessage::Error(format!(
+                    "ohos: failed to save appearance: {err}"
+                )))],
+            }
+        }
+        BridgeAction::Shortcut { id } => execute_shortcut(controller, &id),
     }
+}
+
+/// One discoverable shortcut definition exposed to the ArkTS shell.
+///
+/// `label_key` is a Prism shared i18n catalog stable key id; `action` is the
+/// stable action id understood by the shell (controller shortcuts dispatch
+/// through `{"action":"shortcut","id":"<id>"}`, window/navigation actions
+/// are handled by ArkTS).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BridgeShortcutDefinition {
+    pub id: String,
+    pub chord: String,
+    pub action: String,
+    pub label_key: String,
+}
+
+fn shortcut(id: &str, chord: &str, action: &str, label_key: &str) -> BridgeShortcutDefinition {
+    BridgeShortcutDefinition {
+        id: id.to_string(),
+        chord: chord.to_string(),
+        action: action.to_string(),
+        label_key: label_key.to_string(),
+    }
+}
+
+/// Discoverable keyboard/pointer/remote shortcut help definitions.
+///
+/// Every entry uses an unmodified key/chord that the ArkTS `shortcutIdForEvent`
+/// handler maps directly (no modifier state is required), or is a window/
+/// navigation action handled by the shell. `label_key` values are Prism shared
+/// catalog ids where available; missing labels use the documented OHOS-local
+/// `ohos.*` namespace.
+pub fn ohos_shortcuts() -> Vec<BridgeShortcutDefinition> {
+    vec![
+        shortcut("play_pause", "space", "toggle_pause", "ActionPlayPause"),
+        shortcut(
+            "seek_backward",
+            "left",
+            "seek_relative",
+            "ActionSeekBackward",
+        ),
+        shortcut(
+            "seek_forward",
+            "right",
+            "seek_relative",
+            "ActionSeekForward",
+        ),
+        shortcut("volume_up", "up", "set_volume", "ActionVolumeUp"),
+        shortcut("volume_down", "down", "set_volume", "ActionVolumeDown"),
+        shortcut("mute", "m", "set_muted", "ActionMute"),
+        shortcut("speed_down", "[", "set_speed", "ActionSpeedDown"),
+        shortcut("speed_up", "]", "set_speed", "ActionSpeedUp"),
+        shortcut("speed_reset", "backspace", "set_speed", "ActionSpeedReset"),
+        shortcut(
+            "toggle_fullscreen",
+            "f",
+            "toggle_fullscreen",
+            "ActionFullscreen",
+        ),
+        shortcut(
+            "exit_fullscreen",
+            "escape/back",
+            "exit_fullscreen",
+            "ActionExitFullscreen",
+        ),
+        shortcut("rotate_orientation", "r", "rotate_orientation", "Rotate"),
+        shortcut("next_track", "n", "next_track", "ActionNext"),
+        shortcut("previous_track", "p", "previous_track", "ActionPrevious"),
+        shortcut(
+            "cycle_subtitle",
+            "v",
+            "cycle_subtitle_track",
+            "ActionCycleSubtitle",
+        ),
+        shortcut(
+            "toggle_subtitles",
+            "u",
+            "toggle_subtitle_visibility",
+            "ActionToggleSubVisibility",
+        ),
+        shortcut("cycle_audio", "a", "cycle_audio_track", "ActionCycleAudio"),
+        shortcut("focus_next", "tab", "focus_next", "ohos.shortcut.focusNext"),
+    ]
+}
+
+/// Find one shortcut definition by stable id.
+pub fn ohos_shortcut(id: &str) -> Option<BridgeShortcutDefinition> {
+    ohos_shortcuts().into_iter().find(|item| item.id == id)
+}
+
+fn execute_shortcut(controller: &mut PlaybackController, id: &str) -> Vec<ControllerEvent> {
+    match id {
+        "play_pause" => controller.toggle_pause(),
+        // Matches Prism `ActionSeekBackward`/`ActionSeekForward` labels (5s).
+        "seek_backward" => controller.seek_relative(-5.0),
+        "seek_forward" => controller.seek_relative(5.0),
+        "volume_up" => {
+            let max = controller.capabilities().volume_max;
+            let next = (controller.snapshot().volume + 10.0).clamp(0.0, max);
+            controller.set_volume(next)
+        }
+        "volume_down" => {
+            let next = (controller.snapshot().volume - 10.0)
+                .clamp(0.0, controller.capabilities().volume_max);
+            controller.set_volume(next)
+        }
+        "mute" => {
+            let muted = !controller.snapshot().muted;
+            controller.set_muted(muted)
+        }
+        "speed_down" => {
+            let next = (controller.snapshot().speed - 0.25).max(0.25);
+            controller.set_speed(next)
+        }
+        "speed_up" => {
+            let next = (controller.snapshot().speed + 0.25).min(4.0);
+            controller.set_speed(next)
+        }
+        "speed_reset" => controller.set_speed(1.0),
+        "next_track" => controller.next_track(),
+        "previous_track" => controller.previous_track(),
+        "cycle_subtitle" => controller.cycle_subtitle_track(),
+        "toggle_subtitles" => controller.toggle_subtitle_visibility(),
+        "cycle_audio" => controller.cycle_audio_track(),
+        // Window/navigation shortcuts are handled by the ArkTS shell.
+        _ => Vec::new(),
+    }
+}
+
+fn parse_preferred_languages(raw: &str) -> Vec<String> {
+    raw.split(',')
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .collect()
 }
 
 /// Serializable projection of a [`ControllerEvent`].
@@ -253,11 +618,101 @@ pub enum BridgeEvent {
     SavedPlaylistsChanged,
     LibraryChanged,
     FavoritesChanged,
-    Osd { kind: String, text: String },
-    Notice { text: String },
+    Osd {
+        kind: String,
+        text: String,
+    },
+    Notice {
+        text: String,
+    },
     SleepQuit,
     SleepSuspend,
     SleepLock,
+    /// Sidecar subtitle discovery returned these candidates.
+    SubtitlesDiscovered {
+        candidates: Vec<ExternalSubtitleCandidate>,
+    },
+    /// The active external subtitle cue changed (or was cleared).
+    SubtitleCueChanged {
+        text: Option<String>,
+        start_secs: Option<f64>,
+        end_secs: Option<f64>,
+    },
+}
+
+/// Tracks active subtitle cue transitions for event emission in the bridge.
+#[derive(Debug, Default)]
+pub struct SubtitleCueTracker {
+    last: Option<(String, f64, f64)>,
+}
+
+impl SubtitleCueTracker {
+    /// Reset the tracker (for example after media load/shutdown).
+    pub fn reset(&mut self) {
+        self.last = None;
+    }
+
+    /// Observe the current active cue and return a `SubtitleCueChanged` event
+    /// only when the displayed cue or timing changed.
+    pub fn observe(&mut self, cue: Option<(&str, f64, f64)>) -> Option<BridgeEvent> {
+        let next = cue.map(|(text, start, end)| (text.to_string(), start, end));
+        if next == self.last {
+            return None;
+        }
+        self.last = next.clone();
+        Some(match next {
+            Some((text, start, end)) => BridgeEvent::SubtitleCueChanged {
+                text: Some(text),
+                start_secs: Some(start),
+                end_secs: Some(end),
+            },
+            None => BridgeEvent::SubtitleCueChanged {
+                text: None,
+                start_secs: None,
+                end_secs: None,
+            },
+        })
+    }
+}
+
+/// Pure bridge event assembly used by the NAPI layer on every dispatch,
+/// poll/event translation and discovery command.
+#[derive(Debug, Default)]
+pub struct BridgeEventAssembler {
+    cue_tracker: SubtitleCueTracker,
+}
+
+impl BridgeEventAssembler {
+    /// Reset transient cue state.
+    pub fn reset(&mut self) {
+        self.cue_tracker.reset();
+    }
+
+    /// Append mapped controller events in order.
+    pub fn push_controller_events(
+        &mut self,
+        events: &mut Vec<BridgeEvent>,
+        controller_events: impl IntoIterator<Item = ControllerEvent>,
+    ) {
+        events.extend(controller_events.into_iter().map(BridgeEvent::from));
+    }
+
+    /// Append the `SubtitlesDiscovered` event with the cached candidates.
+    pub fn push_discovery(
+        &mut self,
+        events: &mut Vec<BridgeEvent>,
+        candidates: Vec<ExternalSubtitleCandidate>,
+    ) {
+        events.push(BridgeEvent::SubtitlesDiscovered { candidates });
+    }
+
+    /// Observe the active cue and append a `SubtitleCueChanged` event only when
+    /// the cue text/timing transitioned (including clearing a previous cue).
+    pub fn observe_cue(&mut self, events: &mut Vec<BridgeEvent>, cue: Option<(&str, f64, f64)>) {
+        if let Some(event) = self.cue_tracker.observe(cue) {
+            events.push(event);
+        }
+    }
 }
 
 impl From<ControllerEvent> for BridgeEvent {
@@ -397,6 +852,48 @@ pub struct BridgeSnapshot {
     pub surface_id: Option<String>,
     #[serde(default)]
     pub surface_bound: bool,
+    /// Persisted shared `lumina-core` appearance configuration (language,
+    /// theme mode, accent palette, HUD behavior).
+    #[serde(default)]
+    pub appearance: AppearanceConfig,
+    /// Active subtitle delay in seconds.
+    #[serde(default)]
+    pub subtitle_delay: f64,
+    /// External subtitle codepage override (`auto` or encoding label).
+    #[serde(default)]
+    pub subtitle_codepage: String,
+    /// Shared `SubtitleConfig::auto_load` preference used by the shell to gate
+    /// automatic first-sidecar loading after local media opens.
+    #[serde(default = "default_subtitle_auto_load")]
+    pub subtitle_auto_load: bool,
+    /// Basic subtitle style normalized for the ArkTS overlay renderer.
+    #[serde(default)]
+    pub subtitle_style: SubtitleStyle,
+    /// External subtitle cue active at the current position (if any).
+    #[serde(default)]
+    pub active_subtitle_cue: Option<SubtitleCue>,
+    /// Discovered sidecar subtitle candidates for the current local media.
+    #[serde(default)]
+    pub subtitle_candidates: Vec<ExternalSubtitleCandidate>,
+    /// Discoverable keyboard/pointer/remote shortcut help.
+    #[serde(default)]
+    pub shortcuts: Vec<BridgeShortcutDefinition>,
+    /// Canonical 35-flag parity declaration (additive; same shape as capabilities).
+    #[serde(rename = "parityCapabilities", default)]
+    pub parity_capabilities: ParityCapabilitiesProjection,
+    /// Legacy six P2 platform aliases derived from the canonical flags.
+    #[serde(rename = "p2Capabilities", default)]
+    pub p2_capabilities: P2PlatformCapabilitiesProjection,
+    /// Shared platform external-tool capabilities (OHOS mobile sandbox).
+    #[serde(rename = "platformCapabilities", default)]
+    pub platform_capabilities: PlatformCapabilitiesProjection,
+    /// Fixed owner-approved mobile exemptions (always unsupported).
+    #[serde(default, deserialize_with = "deserialize_exemptions")]
+    pub exemptions: BridgeExemptions,
+}
+
+fn default_subtitle_auto_load() -> bool {
+    true
 }
 
 impl BridgeSnapshot {
@@ -411,6 +908,36 @@ impl BridgeSnapshot {
         playlist: &Playlist,
         viewport: ViewportSize,
         surface_id: Option<&str>,
+    ) -> Self {
+        let default_config = SubtitleConfig::default();
+        Self::project_full(
+            snapshot,
+            playlist,
+            viewport,
+            surface_id,
+            &AppearanceConfig::default(),
+            SubtitleStyle::from_config(&default_config),
+            &default_config.codepage,
+            default_config.auto_load,
+            None,
+            Vec::new(),
+        )
+    }
+
+    /// Full bridge projection including persisted appearance, subtitle style,
+    /// active external cue and sidecar discovery candidates.
+    #[allow(clippy::too_many_arguments)]
+    pub fn project_full(
+        snapshot: &PlayerSnapshot,
+        playlist: &Playlist,
+        viewport: ViewportSize,
+        surface_id: Option<&str>,
+        appearance: &AppearanceConfig,
+        subtitle_style: SubtitleStyle,
+        subtitle_codepage: &str,
+        subtitle_auto_load: bool,
+        active_subtitle_cue: Option<SubtitleCue>,
+        subtitle_candidates: Vec<ExternalSubtitleCandidate>,
     ) -> Self {
         let surface_id = surface_id
             .map(str::trim)
@@ -430,6 +957,8 @@ impl BridgeSnapshot {
                 duration: item.duration_secs,
             })
             .collect();
+        let capability =
+            BridgeCapabilityMetadata::from_capabilities(&AvPlayerCapabilities::ohos_v1());
         Self {
             status: snapshot.status,
             source: snapshot.source.clone(),
@@ -459,6 +988,18 @@ impl BridgeSnapshot {
             last_error: snapshot.last_error.clone(),
             surface_bound: surface_id.is_some(),
             surface_id,
+            appearance: appearance.clone(),
+            subtitle_delay: snapshot.subtitle_delay,
+            subtitle_codepage: subtitle_codepage.to_string(),
+            subtitle_auto_load,
+            subtitle_style,
+            active_subtitle_cue,
+            subtitle_candidates,
+            shortcuts: ohos_shortcuts(),
+            parity_capabilities: capability.parity_capabilities,
+            p2_capabilities: capability.p2_capabilities,
+            platform_capabilities: capability.platform_capabilities,
+            exemptions: capability.exemptions,
         }
     }
 }
@@ -489,6 +1030,210 @@ impl BridgeEventsResponse {
     }
 }
 
+/// Canonical 35-flag parity capability projection mirroring the shared
+/// `lumina_core::ParityFeature` identifiers.
+///
+/// Serializes as `{"features": [...]}` (snake_case identifiers). Unknown
+/// future strings are preserved verbatim in `features`; missing objects default
+/// to an empty list (all flags off).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ParityCapabilitiesProjection {
+    pub features: Vec<String>,
+}
+
+fn parse_parity_feature(raw: &str) -> Option<ParityFeature> {
+    ParityFeature::ALL
+        .into_iter()
+        .find(|feature| feature.as_str() == raw)
+}
+
+impl ParityCapabilitiesProjection {
+    /// Build from a shared [`ParityCapabilities`] declaration.
+    pub fn from_parity(parity: &ParityCapabilities) -> Self {
+        Self {
+            features: parity
+                .features
+                .iter()
+                .map(|feature| feature.as_str().to_string())
+                .collect(),
+        }
+    }
+
+    /// Parse arbitrary strings, normalizing known features and preserving
+    /// unknown/future identifiers in deterministic order.
+    ///
+    /// Delegates the canonical 35-flag mirror and unknown-string preservation
+    /// to the merged `lumina-mobile-core` contract.
+    pub fn from_feature_strings<I, S>(features: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let parsed = UiParityCapabilities::from_feature_strings(features);
+        let mut result: Vec<String> = parsed
+            .features
+            .iter()
+            .map(|feature| feature.as_str().to_string())
+            .collect();
+        result.extend(parsed.unknown_features);
+        Self { features: result }
+    }
+
+    /// Known shared parity flags.
+    pub fn known_features(&self) -> ParityCapabilities {
+        ParityCapabilities::from_features(
+            self.features
+                .iter()
+                .filter_map(|value| parse_parity_feature(value)),
+        )
+    }
+
+    /// Preserved unknown/future feature identifiers.
+    pub fn unknown_features(&self) -> Vec<String> {
+        UiParityCapabilities::from_feature_strings(self.features.clone()).unknown_features
+    }
+
+    /// True when the known shared feature is declared.
+    pub fn supports(&self, feature: ParityFeature) -> bool {
+        self.features.iter().any(|value| value == feature.as_str())
+    }
+
+    /// True when the canonical or unknown identifier is declared.
+    pub fn declares(&self, feature: &str) -> bool {
+        self.features.iter().any(|value| value == feature)
+    }
+}
+
+/// Legacy six P2 platform capability aliases corresponding 1:1 to
+/// `lumina-mobile-core::UiP2PlatformCapabilities`, derived from the canonical
+/// shared 35 `lumina_core::ParityFeature` flags. OHOS/NAPI emits camelCase
+/// nested keys per the W0 mobile FFI contract.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct P2PlatformCapabilitiesProjection {
+    pub media_library: bool,
+    pub history_playlists_favorites_search: bool,
+    pub themes_locale: bool,
+    pub background_audio_mini_player: bool,
+    pub media_session: bool,
+    pub keyboard_pointer_shortcuts: bool,
+}
+
+impl P2PlatformCapabilitiesProjection {
+    /// Derive legacy booleans from the canonical parity declaration using the
+    /// shared mobile-core conjunction mapping.
+    pub fn from_parity(parity: &ParityCapabilitiesProjection) -> Self {
+        let legacy = UiParityCapabilities::from_feature_strings(parity.features.clone())
+            .legacy_p2_platform();
+        Self {
+            media_library: legacy.media_library,
+            history_playlists_favorites_search: legacy.history_playlists_favorites_search,
+            themes_locale: legacy.themes_locale,
+            background_audio_mini_player: legacy.background_audio_mini_player,
+            media_session: legacy.media_session,
+            keyboard_pointer_shortcuts: legacy.keyboard_pointer_shortcuts,
+        }
+    }
+
+    /// Map legacy booleans back to canonical parity feature strings (fallback
+    /// when a payload omits `parityCapabilities`).
+    pub fn to_parity_features(&self) -> Vec<String> {
+        let legacy = UiP2PlatformCapabilities {
+            media_library: self.media_library,
+            history_playlists_favorites_search: self.history_playlists_favorites_search,
+            themes_locale: self.themes_locale,
+            background_audio_mini_player: self.background_audio_mini_player,
+            media_session: self.media_session,
+            keyboard_pointer_shortcuts: self.keyboard_pointer_shortcuts,
+        };
+        UiParityCapabilities::from_legacy_p2_platform(legacy)
+            .features
+            .iter()
+            .map(|feature| feature.as_str().to_string())
+            .collect()
+    }
+}
+
+/// Additive shared `lumina-core::PlatformCapabilities` projection for the
+/// OHOS mobile sandbox (external helper CLIs unavailable).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PlatformCapabilitiesProjection {
+    pub external_ffmpeg: bool,
+    pub external_ytdlp: bool,
+}
+
+impl PlatformCapabilitiesProjection {
+    /// OHOS mobile sandbox profile: external ffmpeg/yt-dlp helpers are absent.
+    pub fn ohos_mobile() -> Self {
+        let capabilities = PlatformCapabilities::mobile_disabled();
+        Self {
+            external_ffmpeg: capabilities.external_ffmpeg,
+            external_ytdlp: capabilities.external_ytdlp,
+        }
+    }
+}
+
+/// Fixed owner-approved mobile exemption status entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExemptionStatus {
+    pub supported: bool,
+    pub reason: String,
+    pub reason_key: String,
+}
+
+impl ExemptionStatus {
+    fn owner_approved(reason: &str, reason_key: &str) -> Self {
+        Self {
+            supported: false,
+            reason: reason.to_string(),
+            reason_key: reason_key.to_string(),
+        }
+    }
+}
+
+/// Fixed owner-approved mobile exemptions (always unsupported) emitted with
+/// camelCase keys for the OHOS/NAPI bridge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BridgeExemptions {
+    pub glsl_shaders_mpv_filters: ExemptionStatus,
+    pub ytdlp_stream_resolution: ExemptionStatus,
+    pub ffmpeg_cli_dependent_features: ExemptionStatus,
+}
+
+impl Default for BridgeExemptions {
+    fn default() -> Self {
+        Self::owner_approved()
+    }
+}
+
+fn deserialize_exemptions<'de, D>(deserializer: D) -> Result<BridgeExemptions, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let _ = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(BridgeExemptions::owner_approved())
+}
+
+impl BridgeExemptions {
+    /// Fixed owner-approved deny flags derived from the merged mobile-core
+    /// deny-flag contract (never declarable supported).
+    pub fn owner_approved() -> Self {
+        let status = |feature: UiExemptFeature| {
+            debug_assert!(!feature.is_supported());
+            ExemptionStatus::owner_approved(feature.reason(), feature.reason_key())
+        };
+        Self {
+            glsl_shaders_mpv_filters: status(UiExemptFeature::GlslShadersMpvFilters),
+            ytdlp_stream_resolution: status(UiExemptFeature::YtdlpStreamResolution),
+            ffmpeg_cli_dependent_features: status(UiExemptFeature::FfmpegCliDependentFeatures),
+        }
+    }
+}
+
 /// Additive shared capability metadata attached to bridge `init`, `health` and
 /// `capabilities` responses (camelCase top-level keys per T4 alignment).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -502,20 +1247,39 @@ pub struct BridgeCapabilityMetadata {
     /// `UiCapabilitySnapshot::from_parts`.
     #[serde(rename = "uiCapabilities")]
     pub ui_capabilities: UiCapabilityProjection,
+    /// Canonical shared 35 `ParityFeature` declaration (unknown future strings
+    /// are preserved in `features`).
+    #[serde(rename = "parityCapabilities", default)]
+    pub parity_capabilities: ParityCapabilitiesProjection,
+    /// Legacy six P2 platform aliases derived from `parityCapabilities`.
+    #[serde(rename = "p2Capabilities", default)]
+    pub p2_capabilities: P2PlatformCapabilitiesProjection,
+    /// Shared host tooling capabilities (OHOS mobile sandbox profile).
+    #[serde(rename = "platformCapabilities", default)]
+    pub platform_capabilities: PlatformCapabilitiesProjection,
+    /// Fixed owner-approved mobile exemptions (always unsupported).
+    #[serde(default, deserialize_with = "deserialize_exemptions")]
+    pub exemptions: BridgeExemptions,
 }
 
 impl BridgeCapabilityMetadata {
     pub fn from_capabilities(capabilities: &AvPlayerCapabilities) -> Self {
+        let parity = ParityCapabilitiesProjection::from_parity(&capabilities.parity_capabilities());
         Self {
             playback_capabilities: capabilities.shared_playback_capabilities(),
             ui_capabilities: capabilities.ui_capability_projection(),
+            p2_capabilities: P2PlatformCapabilitiesProjection::from_parity(&parity),
+            parity_capabilities: parity,
+            platform_capabilities: PlatformCapabilitiesProjection::ohos_mobile(),
+            exemptions: BridgeExemptions::owner_approved(),
         }
     }
 }
 
 /// Additive `capabilities()` response: all existing platform fields are kept
-/// at the top level via `flatten`, with `playbackCapabilities` and
-/// `uiCapabilities` added alongside them.
+/// at the top level via `flatten`, with `playbackCapabilities`,
+/// `uiCapabilities`, `parityCapabilities`, `p2Capabilities`,
+/// `platformCapabilities` and `exemptions` added alongside them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BridgeCapabilitiesResponse {
     #[serde(flatten)]
@@ -524,6 +1288,14 @@ pub struct BridgeCapabilitiesResponse {
     pub playback_capabilities: PlaybackCapabilities,
     #[serde(rename = "uiCapabilities")]
     pub ui_capabilities: UiCapabilityProjection,
+    #[serde(rename = "parityCapabilities", default)]
+    pub parity_capabilities: ParityCapabilitiesProjection,
+    #[serde(rename = "p2Capabilities", default)]
+    pub p2_capabilities: P2PlatformCapabilitiesProjection,
+    #[serde(rename = "platformCapabilities", default)]
+    pub platform_capabilities: PlatformCapabilitiesProjection,
+    #[serde(default, deserialize_with = "deserialize_exemptions")]
+    pub exemptions: BridgeExemptions,
 }
 
 impl BridgeCapabilitiesResponse {
@@ -533,6 +1305,10 @@ impl BridgeCapabilitiesResponse {
             platform: capabilities,
             playback_capabilities: metadata.playback_capabilities,
             ui_capabilities: metadata.ui_capabilities,
+            parity_capabilities: metadata.parity_capabilities,
+            p2_capabilities: metadata.p2_capabilities,
+            platform_capabilities: metadata.platform_capabilities,
+            exemptions: metadata.exemptions,
         }
     }
 }

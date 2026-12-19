@@ -6,24 +6,42 @@
 //! No NAPI, libmpv, GPUI or OHOS link dependency is required on the host.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use lumina_core::{
     CoreError, EofReason, HwDecCapabilities, HwDecMode, MediaMetadata, MediaSource,
     PlaybackBackend, PlaybackCapabilities, PlaybackCommand, PlaybackEvent, PlaybackStatus,
-    clamp_speed,
+    TrackInfo, TrackType, clamp_speed,
 };
 
 use crate::avplayer::{
     AVPLAYER_VOLUME_MAX_PERCENT, AvPlayerCapabilities, AvPlayerEvent, AvPlayerEventKind,
     AvPlayerOp, AvPlayerOpKind, AvPlayerState, ViewportSize, validate_media_source,
 };
+use crate::subtitles::{
+    ExternalSubtitleCandidate, SubtitleDiscoveryResult, SubtitleFormat, discover_for_media,
+    is_supported_subtitle_path, language_from_filename,
+};
+
+/// Synthetic track id base for sandbox external subtitles rendered by the
+/// ArkTS overlay (host-embedded AVPlayer track ids are small indexes).
+pub const EXTERNAL_SUBTITLE_TRACK_ID_BASE: i64 = 1_000_000;
 
 #[derive(Debug, Clone, Copy)]
 struct PendingOp {
     label: &'static str,
     is_load: bool,
+}
+
+#[derive(Debug, Clone)]
+struct ExternalSubtitleTrack {
+    id: i64,
+    path: std::path::PathBuf,
+    display_name: String,
+    language: String,
+    format: SubtitleFormat,
 }
 
 struct Inner {
@@ -42,6 +60,12 @@ struct Inner {
     pending_ops: HashMap<u64, PendingOp>,
     ops: VecDeque<AvPlayerOp>,
     closed: bool,
+    host_audio_tracks: Vec<TrackInfo>,
+    host_subtitle_tracks: Vec<TrackInfo>,
+    external_subtitles: Vec<ExternalSubtitleTrack>,
+    next_external_subtitle_id: i64,
+    selected_external_subtitle_id: Option<i64>,
+    subtitle_discovery: SubtitleDiscoveryResult,
 }
 
 impl Inner {
@@ -62,6 +86,12 @@ impl Inner {
             pending_ops: HashMap::new(),
             ops: VecDeque::new(),
             closed: false,
+            host_audio_tracks: Vec::new(),
+            host_subtitle_tracks: Vec::new(),
+            external_subtitles: Vec::new(),
+            next_external_subtitle_id: EXTERNAL_SUBTITLE_TRACK_ID_BASE,
+            selected_external_subtitle_id: None,
+            subtitle_discovery: SubtitleDiscoveryResult::default(),
         }
     }
 
@@ -88,6 +118,101 @@ impl Inner {
         self.duration_secs = 0.0;
         self.pending_start_position = None;
         self.pending_ops.clear();
+        self.host_audio_tracks.clear();
+        self.host_subtitle_tracks.clear();
+        self.external_subtitles.clear();
+        self.next_external_subtitle_id = EXTERNAL_SUBTITLE_TRACK_ID_BASE;
+        self.selected_external_subtitle_id = None;
+        self.subtitle_discovery = SubtitleDiscoveryResult::default();
+    }
+
+    fn merged_subtitle_tracks(&self) -> Vec<TrackInfo> {
+        let mut subtitle = self.host_subtitle_tracks.clone();
+        if self.selected_external_subtitle_id.is_some() {
+            for track in &mut subtitle {
+                track.selected = false;
+            }
+        }
+        for external in &self.external_subtitles {
+            subtitle.push(TrackInfo {
+                id: external.id,
+                track_type: TrackType::Subtitle,
+                title: Some(external.display_name.clone()),
+                lang: if external.language.is_empty() {
+                    None
+                } else {
+                    Some(external.language.clone())
+                },
+                codec: Some(external.format.as_str().to_string()),
+                selected: self.selected_external_subtitle_id == Some(external.id),
+                external: true,
+                external_filename: Some(external.path.clone()),
+                default: false,
+            });
+        }
+        subtitle
+    }
+
+    fn register_external_subtitle(&mut self, path: PathBuf) -> Result<i64, CoreError> {
+        if !is_supported_subtitle_path(&path) {
+            return Err(CoreError::InvalidInput(format!(
+                "ohos: unsupported subtitle format for '{}' (supported: srt, vtt, ass, ssa)",
+                path.display()
+            )));
+        }
+        let metadata = std::fs::metadata(&path).map_err(|err| {
+            CoreError::InvalidInput(format!(
+                "ohos: failed to read subtitle file '{}': {err}",
+                path.display()
+            ))
+        })?;
+        if !metadata.is_file() {
+            return Err(CoreError::InvalidInput(format!(
+                "ohos: subtitle path '{}' is not a file",
+                path.display()
+            )));
+        }
+        if let Some(existing) = self
+            .external_subtitles
+            .iter()
+            .find(|entry| entry.path == path)
+        {
+            let id = existing.id;
+            self.selected_external_subtitle_id = Some(id);
+            for track in &mut self.host_subtitle_tracks {
+                track.selected = false;
+            }
+            return Ok(id);
+        }
+        let id = self.next_external_subtitle_id;
+        self.next_external_subtitle_id = self.next_external_subtitle_id.wrapping_add(1);
+        let display_name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.to_string_lossy().into_owned());
+        let matched_candidate = self
+            .subtitle_discovery
+            .candidates
+            .iter()
+            .find(|candidate| candidate.uri == path.to_string_lossy())
+            .cloned();
+        let language = matched_candidate
+            .as_ref()
+            .map(|candidate| candidate.language.clone())
+            .unwrap_or_else(|| language_from_filename(&path));
+        let format = SubtitleFormat::from_path(&path).unwrap_or(SubtitleFormat::Other);
+        self.external_subtitles.push(ExternalSubtitleTrack {
+            id,
+            path,
+            display_name,
+            language,
+            format,
+        });
+        self.selected_external_subtitle_id = Some(id);
+        for track in &mut self.host_subtitle_tracks {
+            track.selected = false;
+        }
+        Ok(id)
     }
 
     fn clamp_seek(&self, secs: f64) -> f64 {
@@ -372,7 +497,42 @@ impl AvPlayerBackend {
                         "ohos: unsupported on OHOS AVPlayer: subtitle track selection".to_string(),
                     ));
                 }
-                inner.enqueue(AvPlayerOpKind::SelectSubtitleTrack { track_id });
+                let had_external = inner.selected_external_subtitle_id.is_some();
+                let publish_tracks = match track_id {
+                    Some(id) if inner.external_subtitles.iter().any(|entry| entry.id == id) => {
+                        inner.selected_external_subtitle_id = Some(id);
+                        for track in &mut inner.host_subtitle_tracks {
+                            track.selected = false;
+                        }
+                        // External subtitles render in the ArkTS overlay; make
+                        // sure the native AVPlayer embedded subtitle is off.
+                        inner.enqueue(AvPlayerOpKind::SelectSubtitleTrack { track_id: None });
+                        true
+                    }
+                    Some(id) => {
+                        inner.selected_external_subtitle_id = None;
+                        for track in &mut inner.host_subtitle_tracks {
+                            track.selected = track.id == id;
+                        }
+                        inner.enqueue(AvPlayerOpKind::SelectSubtitleTrack { track_id: Some(id) });
+                        had_external
+                    }
+                    None => {
+                        inner.selected_external_subtitle_id = None;
+                        for track in &mut inner.host_subtitle_tracks {
+                            track.selected = false;
+                        }
+                        inner.enqueue(AvPlayerOpKind::SelectSubtitleTrack { track_id: None });
+                        had_external
+                    }
+                };
+                if publish_tracks {
+                    let event = PlaybackEvent::TracksUpdated {
+                        audio: inner.host_audio_tracks.clone(),
+                        subtitle: inner.merged_subtitle_tracks(),
+                    };
+                    self.publish(event);
+                }
                 Ok(())
             }
             PlaybackCommand::SeekChapter(_) => Err(CoreError::Backend(
@@ -386,25 +546,32 @@ impl AvPlayerBackend {
                 "set_secondary_subtitle_track",
                 "secondary subtitle track",
             ),
-            PlaybackCommand::AddExternalSubtitle(_) => self.degraded(
-                &mut inner,
-                "add_external_subtitle",
-                "external subtitle loading",
-            ),
-            PlaybackCommand::SetSubtitleDelay(_) => {
-                self.degraded(&mut inner, "set_subtitle_delay", "subtitle delay")
+            PlaybackCommand::AddExternalSubtitle(path) => {
+                if !AvPlayerBackend::avplayer_capabilities().supports_external_subtitle {
+                    return Err(CoreError::Backend(
+                        "ohos: unsupported on OHOS AVPlayer: external subtitle loading".to_string(),
+                    ));
+                }
+                inner.register_external_subtitle(path)?;
+                // Selecting an external subtitle disables any embedded
+                // subtitle in AVPlayer; the overlay renders the sidecar cues.
+                inner.enqueue(AvPlayerOpKind::SelectSubtitleTrack { track_id: None });
+                let event = PlaybackEvent::TracksUpdated {
+                    audio: inner.host_audio_tracks.clone(),
+                    subtitle: inner.merged_subtitle_tracks(),
+                };
+                self.publish(event);
+                Ok(())
             }
-            PlaybackCommand::UpdateSubtitleStyle(_) => {
-                self.degraded(&mut inner, "update_subtitle_style", "subtitle style")
-            }
-            PlaybackCommand::SetSubtitleVisibility(_) => {
-                self.degraded(&mut inner, "set_subtitle_visibility", "subtitle visibility")
-            }
+            // Styling, visibility, delay and codepage are applied by the
+            // shared controller/config and rendered by the ArkTS overlay from
+            // bridge snapshot fields; AVPlayer itself needs no extra op.
+            PlaybackCommand::SetSubtitleDelay(_)
+            | PlaybackCommand::UpdateSubtitleStyle(_)
+            | PlaybackCommand::SetSubtitleVisibility(_)
+            | PlaybackCommand::SetSubtitleCodepage(_) => Ok(()),
             PlaybackCommand::SeekSubtitle(_) => {
                 self.degraded(&mut inner, "seek_subtitle", "subtitle cue seek")
-            }
-            PlaybackCommand::SetSubtitleCodepage(_) => {
-                self.degraded(&mut inner, "set_subtitle_codepage", "subtitle codepage")
             }
             PlaybackCommand::SetAudioDelay(_) => {
                 self.degraded(&mut inner, "set_audio_delay", "audio delay")
@@ -540,6 +707,35 @@ impl AvPlayerBackend {
     /// True when ArkTS has reported a bound XComponent surface id.
     pub fn surface_bound(&self) -> bool {
         self.lock_inner().surface_id.is_some()
+    }
+
+    /// Discover sidecar external subtitles for a local sandbox media file and
+    /// cache the result for bridge snapshot projection.
+    pub fn discover_subtitles(
+        &self,
+        media_path: &Path,
+        extra_search_paths: &[PathBuf],
+        preferred_languages: &[String],
+    ) -> SubtitleDiscoveryResult {
+        let result = discover_for_media(media_path, extra_search_paths, preferred_languages);
+        self.lock_inner().subtitle_discovery = result.clone();
+        result
+    }
+
+    /// Most recent cached sidecar subtitle discovery result.
+    pub fn subtitle_candidates(&self) -> SubtitleDiscoveryResult {
+        self.lock_inner().subtitle_discovery.clone()
+    }
+
+    /// External subtitle tracks currently registered on the backend (synthetic
+    /// ids + metadata) for diagnostics/tests.
+    pub fn external_subtitle_count(&self) -> usize {
+        self.lock_inner().external_subtitles.len()
+    }
+
+    /// Current external subtitle candidate list (unused candidate type anchor).
+    pub fn external_subtitle_candidates(&self) -> Vec<ExternalSubtitleCandidate> {
+        self.lock_inner().subtitle_discovery.candidates.clone()
     }
 
     /// Convenience tuple form of [`Self::viewport`].
@@ -700,7 +896,19 @@ impl AvPlayerBackend {
                 ))]
             }
             AvPlayerEventKind::Tracks { audio, subtitle } => {
-                vec![PlaybackEvent::TracksUpdated { audio, subtitle }]
+                inner.host_audio_tracks = audio;
+                inner.host_subtitle_tracks = subtitle;
+                if inner.selected_external_subtitle_id.is_some() {
+                    for track in &mut inner.host_subtitle_tracks {
+                        track.selected = false;
+                    }
+                }
+                let merged_audio = inner.host_audio_tracks.clone();
+                let merged_subtitle = inner.merged_subtitle_tracks();
+                vec![PlaybackEvent::TracksUpdated {
+                    audio: merged_audio,
+                    subtitle: merged_subtitle,
+                }]
             }
             AvPlayerEventKind::CommandResult { ok, error } => {
                 let Some(seq) = seq else {

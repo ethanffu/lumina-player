@@ -13,9 +13,11 @@ JSON-over-NAPI contract.
 > install/launch, sandbox paths, picker copy, fd mapping, Preferences persistence,
 > multi-window/split/floating/free-window behavior, orientation/resize events,
 > safe-area draws, dark-mode and zh_CN resource selection, density-based px-to-vp
-> conversion) is compiled and packaged only; it has not run on a device. No signing,
-> Huawei account, certificates, release workflow, telemetry, background playback or
-> `file_descriptor` device guarantees are included.
+> conversion, P2 external subtitle discovery/overlay styling, in-app theme/locale
+> switching and external keyboard/pointer/remote shortcuts) is compiled and packaged
+> only; it has not run on a device. No signing, Huawei account, certificates, release
+> workflow, telemetry, background playback or `file_descriptor` device guarantees
+> are included.
 
 ## Ownership and scope
 
@@ -35,9 +37,14 @@ JSON-over-NAPI contract.
 - Resources live under `entry/src/main/resources/`: base English strings/colors in
   `base/element/{string,color}.json`, dark-theme colors in
   `dark/element/color.json`, and OHOS-only Simplified Chinese strings in
-  `zh_CN/element/string.json`. App identity strings stay in
-  `AppScope/resources/base/element/string.json`; i18n reconciliation with
-  `lumina-ui` goes through the shared foundation owner later.
+  `zh_CN/element/string.json` (plus `locale_probe` used to resolve
+  `language=system` to English/Simplified Chinese). P2 theme tokens and P2
+  label/control translations live in `common/ThemeTokens.ets` and
+  `common/Localization.ets`: Prism catalog stable ids are used wherever the
+  shared catalog has them, and OHOS-only additions are explicitly `ohos.*`
+  namespaced pending Prism catalog additions via Helm. P1 resource strings keep
+  the OHOS system resource selection. App identity strings stay in
+  `AppScope/resources/base/element/string.json`.
 - App identity (`AppScope/app.json5`): bundle name `io.github.ethanffu.luminaplayer`,
   label `Lumina Player`, version name `0.1.0`, version code `1`. Placeholder icons
   `AppScope/resources/base/media/app_icon.png` and
@@ -73,8 +80,10 @@ ohos/
         zh_CN/element/string.json          # OHOS-only Simplified Chinese UI strings
       ets/
         common/PlayerSettings.ets          # Preferences wrapper (volume/muted/speed/repeat/last URL), failure-tolerant
+        common/Localization.ets            # P2 Prism i18n ids + ohos.* local keys (English + 简体中文)
+        common/ThemeTokens.ets             # P2 Prism accent/surface token values
         entryability/EntryAbility.ets      # dirs + bridge.init, main window size listener, lifecycle hooks, bridge.shutdown
-        pages/Index.ets                    # Adaptive GridRow/GridCol P1 player UI, URL/local open, queue, tracks, settings
+        pages/Index.ets                    # Adaptive GridRow/GridCol P1/P2 player UI, URL/local open, queue, tracks, subtitles, theme/locale, shortcuts, exemptions
         avplayer/AvPlayerHost.ets          # AVPlayer lifecycle, callbacks, track discovery/selection, sequential op execution
         types/lumina_ohos_bridge.d.ts      # hand-written ArkTS declaration for liblumina_ohos_bridge.so
 ```
@@ -182,10 +191,12 @@ artifact location (directory ignored by git).
   flow through `EntryAbility`'s `windowSizeChange` listener and `onAreaChange` to
   `resize_viewport`; `XComponent` surface callbacks re-bind `surfaceId` and report
   `set_surface` to the bridge.
-- All colors and user-visible OHOS strings come from resources: base
-  colors/text for default/light English, `dark/element/color.json` for dark mode,
-  and `zh_CN/element/string.json` for Simplified Chinese. The shared `lumina-ui`
-  i18n catalog remains Compass-owned.
+- P1 colors/strings come from OHOS resources (base/dark/`zh_CN`) under OS
+  appearance/locale selection; P2 theme accents use exact Prism token ARGB
+  values, P2 labels/controls use Prism catalog stable ids where available (with
+  documented `ohos.*` local additions), and in-app appearance/locale overrides
+  persist through the bridge. The shared `lumina-ui` catalog/token assets remain
+  Prism-owned.
 
 ### Settings persistence
 
@@ -200,6 +211,196 @@ artifact location (directory ignored by git).
   the desired volume/mute/speed even before a player exists and applies them on
   load/prepare, so restored settings work for the first playback. User control
   handlers and `aboutToDisappear` save the current preferences.
+- P2 appearance (language/theme/accent/HUD) and external subtitle styling are
+  persisted through the shared `lumina-core` `Config`/`AppearanceConfig` in the
+  bridge-injected `<filesDir>/lumina/config/config.toml` via `update_appearance`
+  and `set_subtitle_style`; the shell reloads both from `snapshot()` on startup.
+
+## P2 core experience (implemented in source, device-unverified)
+
+### External subtitle discovery and basic styling
+
+- **Discovery**: `discover_external_subtitles {media_path}` validates an absolute
+  sandbox path or local `file://` URI (rejecting relative paths and `..` traversal)
+  and reuses `lumina_core::playlist::discover_external_subtitles` for exact and
+  fuzzy/language sidecars (`.srt`, `.vtt`, `.ass`, `.ssa`). The backend caches
+  candidates (`uri`, `display_name`, `language`, `format`, `size_bytes`,
+  `match_score`, deterministic sidecar order, preferred-language score boost),
+  emits a `subtitles_discovered` bridge event, and projects them in
+  `snapshot().subtitle_candidates`. Only `.srt`/`.vtt`/`.ass`/`.ssa` sidecars
+  accepted by the shared parser are listed/loaded (MicroDVD `.sub` is rejected
+  consistently by bridge validation, backend registration and the picker).
+  Network URIs and file descriptors have no scannable directory and return an
+  empty candidate list instead of failing. The shell auto-discovers sidecars
+  after local `open_source`/`open_url` and auto-loads the first candidate only
+  when the persisted shared `SubtitleConfig::auto_load` (projected additively as
+  `snapshot().subtitle_auto_load`) is true; no P2 UI toggle for `auto_load` yet.
+  The picker copies explicit subtitle files into `<filesDir>/subtitles/` and
+  loads them by path (files copied by the document picker into `media/` lose
+  sidecar adjacency); unsupported picker extensions show a dedicated localized
+  format error instead of a discovery hint.
+- **Parsing and selection**: `add_external_subtitle {path}` registers a synthetic
+  external track (`EXTERNAL_SUBTITLE_TRACK_ID_BASE = 1_000_000`), deselects the
+  native AVPlayer embedded subtitle track, and publishes `TracksUpdated` with the
+  external track (`external: true` + `external_filename`). The shared
+  `PlaybackController` parses the selected sidecar through `lumina-core`
+  (`parse_srt`/`parse_vtt`/`parse_ass`/encoding auto-detection), owns the loaded
+  document and active-cue lookup, and exposes the active cue in
+  `snapshot().active_subtitle_cue` plus `subtitle_cue_changed` events.
+- **Basic styling**: `set_subtitle_style` accepts either a canonical preset
+  (`default`/`large`/`high_contrast`) or a platform-neutral `SubtitleStyle`
+  (`font_scale_percent` 50..=250 to match shared config clamping,
+  `text_color_rgb`, `background_opacity_percent`, `outline_enabled`, additive
+  `outline_size`/`outline_color_rgb`, `bold`, `italic`, `alignment`,
+  `vertical_margin_percent`) mirrored from the merged mobile contract. It maps
+  onto shared `SubtitleConfig` (scale, pos, color, border_size/color, bg_opacity,
+  bold) and persists via `PlaybackController::update_config` to `config.toml`.
+  `set_subtitle_visibility`,
+  `set_subtitle_delay` and `set_subtitle_codepage` route to core config/state and
+  reload the parsed document; the backend advertises
+  `external_subtitles`/`subtitle_style`/`subtitle_visibility`/`subtitle_delay`/
+  `subtitle_codepage` in `playbackCapabilities`/`uiCapabilities` and accepts those
+  commands without warnings.
+- **ArkTS overlay**: `Index.ets` stacks the video `XComponent` with an ArkUI
+  `Text` overlay rendering `active_subtitle_cue.text` at the configured font
+  scale, vertical position, color, outline size/color (border approximation),
+  background opacity and bold weight. The subtitle panel lists discovered
+  candidates with format/language/score, supports manual discovery, sidecar
+  picker import, visibility toggle and a live style editor (scale/position/color/
+  outline/background opacity/bold) persisted through the bridge.
+- **Honest AVPlayer limits**: AVPlayer cannot apply custom external-subtitle
+  styling or parse sidecars itself. Embedded/muxed subtitle tracks continue to
+  render with the system AVPlayer renderer and cannot be styled, outlined or
+  hidden by this app (deselecting the embedded track is the only native control);
+  the ArkUI overlay styles/positions external sidecar cues only. Text outline is
+  approximated with ArkUI text border (no glyph outline/shadow engine), ASS
+  overrides/italic styling are not rendered, font families fall back to the
+  system CJK font, and bilingual/secondary subtitles, subtitle cue seeking, online
+  subtitle search/download and codepage UI remain P3/absent. On-device rendering,
+  CJK font metrics, alpha color strings, overlay hit-testing and embedded-track
+  behavior are UNVERIFIED.
+
+### In-app theme and locale switching
+
+- `update_appearance {language?, theme_mode?, accent_color?, hud_opacity?,
+  hud_auto_hide_secs?}` patches and persists the shared `lumina-core`
+  `AppearanceConfig` (`system`/`en`/`zh_cn`, `system`/`dark`/`light`, six
+  accent palettes `sky`/`violet`/`emerald`/`amber`/`rose`/`coral`, HUD
+  clamping), and `snapshot().appearance` reports the persisted values on startup
+  and after every change. P2 parity flags `themes`/`locale` and the legacy
+  `p2Capabilities.themesLocale` alias are declared true only because this path
+  exists.
+- `common/ThemeTokens.ets` matches the Prism shared `theme_tokens.tsv` accent
+  token ids using exact ARGB values (`accent.<name>.base/solid/solid_hover/
+  soft_bg/border`, including solid alpha `0xE6` and soft/border `0x38`/`0x8C`;
+  sky `softBg` is `#3860B1FB`). Explicit Dark/Light surfaces use OHOS overrides:
+  `DARK_SURFACE.card` is the exact `surface.dark.menu_bg` ARGB token
+  (`#D9121217`) and `LIGHT_SURFACE.card` is a documented opaque `#FFFFFF` override
+  (Prism light menu token is a translucent HUD surface); `language=system` keeps
+  OHOS resource selection for P1 colors/strings. `common/Localization.ets` uses
+  Prism shared i18n catalog stable ids for every key that exists there (for
+  example `P2ThemeLocale`, `P2SubtitleDiscovery`, `P2KeyboardShortcuts`,
+  `ActionPlayPause`, `AccentViolet`, `SettingsSubtitleScale`, `On`/`Off`, and the
+  `Exempt*` degrade keys) with matching English and `简体中文` values; the few
+  OHOS-only additions not yet in the Prism catalog are explicitly namespaced
+  `ohos.*` (subtitle use/active/apply/unsupported-format, shortcuts show/hide,
+  focus-next, platform limitations) and are pending a Prism catalog addition via
+  Helm. Switching language updates P2 sections/controls immediately and
+  `system` resolves through the `locale_probe` OHOS resource (`base=en`,
+  `zh_CN=zh_cn`). P1 resource strings remain selected by the OS locale (in-app
+  switching fully covers the P2 theme/locale, subtitle, shortcut and exemption
+  surfaces; migrating every P1 resource string to the shared catalog is a
+  follow-up through Prism/Beacon). Adaptive phone/tablet/2-in-1 layout, safe
+  areas and fullscreen/orientation behavior are unchanged. Live visual contrast,
+  font metrics, OS dark/light resource recomposition and immediate locale
+  refresh are device-UNVERIFIED.
+
+### Keyboard, pointer and remote shortcuts
+
+- The bridge exposes 18 discoverable shortcut definitions in
+  `snapshot().shortcuts` (`id`, `chord`, `action`, Prism `label_key` or a
+  documented `ohos.*` local key) and a `shortcut {id}` action that maps
+  controller shortcuts to `PlaybackController` operations: play/pause, seek
+  ±5s (matching Prism `ActionSeekBackward`/`ActionSeekForward` labels), volume
+  ±10, mute, speed ±0.25/reset, next/previous, cycle subtitle/audio and toggle
+  subtitle visibility. Window/navigation shortcut ids (`toggle_fullscreen`,
+  `exit_fullscreen`, `rotate_orientation`, `focus_next`) are validated by the
+  bridge and executed by the ArkTS shell; unknown ids fail with
+  `invalid_action:`. Modifier-dependent chords (shift+space/left/right/r/tab,
+  stop, large seek, cycle repeat, previous focus) are intentionally not
+  advertised because ArkTS key events are consumed without modifier-state
+  resolution; every advertised id has a direct shell mapping and a synced
+  fallback row locked by a host contract test.
+- `Index.ets` root handles ArkUI `onKeyEvent` (`KeyType.Down`) for external
+  keyboards and remotes using key text plus numeric key-code fallbacks: Space/
+  Enter/media-play → play/pause; arrows/D-pad Left/Right/Up/Down → seek ±5s/
+  volume ±10; M mute; F fullscreen; Escape/Back exits transient help or
+  fullscreen; R orientation; N/P next/previous; V/U/A subtitle/visibility/audio;
+  [ ] speed; Backspace speed reset; Tab cycles focus across primary controls via
+  `UIContext.getFocusController().requestFocus`. Recognized keys call
+  `event.stopPropagation()` so they are consumed; shortcuts are ignored while a
+  URL/color `TextInput` is focused (`onFocus`/`onBlur` tracking) or while the
+  document picker is active. Existing buttons and seek slider remain pointer
+  controls. The Shortcuts panel lists all definitions (tap a row to invoke it)
+  and can be collapsed; state is mirrored from the bridge when present with a
+  synced local fallback list so old bridges still show help. Exact HarmonyOS key
+  codes/keyText values for third-party keyboards, TV/remote D-pads, media keys,
+  focus traversal, root-vs-input focus bubbling, IME/TextInput isolation and
+  pointer/trackpad gestures are device-UNVERIFIED; the app only consumes ArkUI
+  key events (no raw key injection or system media-key privilege).
+
+### Capability honesty and exemption degradation
+
+- Additive capability metadata is emitted by `capabilities()`, `init` and
+  `health` while preserving every existing top-level platform field and type:
+  `parityCapabilities.features` carries the canonical 35 shared
+  `lumina_core::ParityFeature` snake_case ids (OHOS declares only
+  `subtitle_discovery`, `subtitle_basic_styling`, `themes`, `locale`,
+  `shortcuts`; unknown/future strings are preserved on parse),
+  `p2Capabilities` carries the six legacy camelCase aliases derived from those
+  flags, `platformCapabilities` reports `externalFfmpeg=false`/`externalYtdlp=false`
+  for the mobile sandbox, and `exemptions` carries the three fixed owner-approved
+  deny flags (`glslShadersMpvFilters`, `ytdlpStreamResolution`,
+  `ffmpegCliDependentFeatures`) always with `supported:false`, fixed English
+  reason and camelCase `reasonKey`; any incoming `supported:true` is coerced back
+  to false. `uiCapabilities` keeps its snake_case shape and now advertises the
+  implemented subtitle features plus `unknown_features` preservation and safe
+  defaults when fields are missing.
+- `Index.ets` consumes `uiCapabilities.features`/`unknown_features`,
+  `parityCapabilities.features`, `p2Capabilities`, `platformCapabilities` and
+  `exemptions` instead of only `supports_network`/`supports_track_select`
+  (with conservative legacy fallbacks for old payloads): network and track gating
+  use the feature ids; subtitle discovery/styling, theme/locale and shortcut
+  controls disable with an explanation when their flags are absent; exemption
+  claims are logged and kept denied.
+- Exempt items are never hidden by absence: the shell always renders a
+  `Platform limitations` panel with disabled controls and Prism degrade
+  explanation key ids (`ExemptShadersTitle/Unavailable/Hint`,
+  `ExemptDebandUnavailable`, `ExemptInterpolationUnavailable`,
+  `ExemptMpvFiltersUnavailable`, `ExemptYtdlpTitle/Unavailable/Hint`,
+  `ExemptFfmpegTitle/Unavailable/Hint`, `ExemptClipExportUnavailable`,
+  `ExemptContactSheetUnavailable`, `ExemptSubtitleBurnInUnavailable`,
+  `ExemptTranscriptExtractionUnavailable`, `ExemptDisabledNote`), while direct
+  HTTP(S)/HLS URL open remains available. Backend commands that remain
+  unimplemented degrade with a single `ohos:` warning/no-op or explicit
+  `CoreError::Backend` (never silent success, never panic); supported subtitle/
+  appearance commands are explicitly handled.
+- **Shared-contract consumption**: this branch is based on current main, where
+  the root workspace dependency edge to `lumina-mobile-core` has landed
+  (Compass/Keel edge commit); the OHOS crates consume
+  `UiParityCapabilities`/`UiParityFeature`/`UiP2PlatformCapabilities`/
+  `UiExemptFeature`/`UiMobileCapabilitiesWire`/`UiMobileShell` and the shared
+  wire-key/name helpers for canonical parity ordering, unknown feature
+  preservation, legacy P2 alias derivation, fixed exemption reasons/keys and
+  OHOS explain-policy degradation tests. Subtitle snapshot/action DTOs remain
+  serde projections in `lumina-backend-ohos` because the shared mobile models are
+  serde-free pure data and the OHOS overlay needs the additive `outline_size`
+  field; their enum identifiers/preset values are locked to the mobile-core
+  models by unit tests. Prism token/catalog ids are consumed as data from the
+  shared TSV assets (mirrored in `ThemeTokens.ets`/`Localization.ets`; only
+  `ohos.*`-namespaced local additions are outside the shared catalog) and no
+  shared UI files are modified. This PR edits no root manifest, `Cargo.lock`,
+  shared crate, workflow or shared doc.
 
 ## Multi-form declarations and adaptive layout
 
@@ -282,28 +483,35 @@ Clean generated artifacts afterwards (`ohos/entry/build/`, `ohos/.hvigor/`,
 `ohos/oh_modules/`, `ohos/entry/libs/`, `target-verify/`); they are gitignored and
 must not be committed.
 
-### Local verification results (2026-12-18, Linux host, no device/signing)
+### Local verification results (2026-12-19, Windows host, no OHOS target/toolchain/device)
+
+P2 verification performed in this environment (Windows host, Rust 1.100.1; no
+`aarch64-unknown-linux-ohos` rust target, Huawei CLT, ohpm or hvigor installed):
 
 - `cargo fmt --all -- --check`: exit 0.
 - `cargo clippy -p lumina-backend-ohos -p lumina-ohos-bridge --all-targets -- -D warnings`:
   exit 0 (only workspace pre-existing `lumina-mobile-core` missing `[lints]` manifest warning).
-- `cargo test -p lumina-backend-ohos`: exit 0; 21 backend contract tests + 10 bridge
-  contract tests + 8 wire contract tests + 0 unit/doctests passed.
-- `cargo check -p lumina-ohos-bridge`: exit 0.
-- `cargo check --locked --target aarch64-unknown-linux-ohos -p lumina-core -p lumina-backend-ohos -p lumina-ohos-bridge`:
-  exit 0.
-- `cargo build --locked -p lumina-ohos-bridge --target aarch64-unknown-linux-ohos --release`:
-  exit 0; `liblumina_ohos_bridge.so` copied to gitignored `entry/libs/arm64-v8a/`.
-- `ohpm install --all`: exit 0 (`install completed`).
-- `hvigorw assembleHap --mode module -p product=default -p buildMode=debug --no-daemon`:
-  exit 0 (`BUILD SUCCESSFUL`, only `WARN: No signingConfig found for product default`);
-  unsigned HAP produced and verified by `unzip -l` to contain `module.json`,
-  `resources.index`, `ets/modules.abc`, `resources/...` and
-  `libs/arm64-v8a/liblumina_ohos_bridge.so`; packaged `module.json` verified to
-  declare only `ohos.permission.INTERNET` plus the expected ability/device fields.
-- Rust host tests/clippy/OHOS-target checks are covered by the workspace crates as
-  above; build artifacts (`entry/build/`, `.hvigor/`, `oh_modules/`, copied `.so`)
-  are gitignored and removed after verification.
+- `cargo test -p lumina-backend-ohos -p lumina-ohos-bridge --locked`: exit 0;
+  3 backend unit tests + 27 backend contract tests + 10 bridge contract tests +
+  9 wire contract tests passed (the NAPI bridge cdylib has `test = false`, so its
+  coverage is compile/Clippy via `--all-targets`; pure `BridgeEventAssembler`
+  event assembly helpers used by the NAPI layer are covered by backend tests).
+- `cargo check -p lumina-ohos-bridge --all-targets`: exit 0 (host check; no OHOS
+  cross-target installed).
+- `cargo check --locked --target aarch64-unknown-linux-ohos -p lumina-core -p
+  lumina-backend-ohos -p lumina-ohos-bridge`: NOT RUN locally — target
+  `aarch64-unknown-linux-ohos` is not installed; CI-only/UNVERIFIED locally.
+- `cargo build --locked -p lumina-ohos-bridge --target aarch64-unknown-linux-ohos
+  --release`: NOT RUN locally (target/toolchain absent); CI-only/UNVERIFIED locally.
+- `ohpm install --all` and `hvigorw assembleHap --mode module -p product=default -p
+  buildMode=debug --no-daemon`: NOT RUN locally (Huawei CLT/SDK absent on this
+  Windows host); ArkTS compilation and unsigned HAP packaging are CI-only/UNVERIFIED
+  locally, so the P2 ArkTS changes have not been compiled in this environment.
+- Prior baseline (2026-12-18, Linux host, Huawei CLT 5.1.0.840 / SDK 5.1.0.125 API 18 /
+  hvigor 5.18.5 / ohpm 5.1.3 / JRE 21, pre-P2 shell) verified the unsigned HAP build and
+  contents; P2 changes rely on CI `ohos.yml` to re-verify ArkTS compile/HAP packaging.
+- Build artifacts (`entry/build/`, `.hvigor/`, `oh_modules/`, copied `.so`) are
+  gitignored and none were produced/committed.
 
 ## NAPI bridge contract (v1, sync JSON strings)
 
@@ -342,27 +550,41 @@ catch and surface errors via log/message/prompt without crashing.
   `supports_track_select`, `supports_external_subtitle`, `supports_screenshot`,
   `supports_ab_loop`) and additively adds `playbackCapabilities` (shared
   `lumina-core::PlaybackCapabilities` JSON: `features` snake_case array,
-  `hwdec.modes`, `volume_min`, `volume_max`, `speed_range`, `revision`) and
+  `hwdec.modes`, `volume_min`, `volume_max`, `speed_range`, `revision`),
   `uiCapabilities` (`features`, `unknown_features`, `hwdec_modes`, `volume_min`,
   `volume_max`, `speed_min`, `speed_max`, `revision`, consumable by the shared
-  `UiCapabilitySnapshot::from_parts` contract). `init`/`health` add the same
-  `playbackCapabilities`/`uiCapabilities` fields alongside their existing
-  `capabilities` object.
+  `UiCapabilitySnapshot::from_parts` contract), `parityCapabilities: {features:[35
+  shared ParityFeature ids]}`, `p2Capabilities` (six legacy camelCase aliases
+  derived from the canonical flags), `platformCapabilities:
+  {externalFfmpeg:false, externalYtdlp:false}`, and `exemptions` (fixed camelCase
+  keys `glslShadersMpvFilters`/`ytdlpStreamResolution`/
+  `ffmpegCliDependentFeatures`, each `{supported:false, reason, reasonKey}`;
+  incoming `supported:true` is coerced to false). `init`/`health` embed the same
+  additive metadata alongside their existing `capabilities` object. Missing new
+  fields parse to conservative defaults (empty/no flags, exemptions denied,
+  platform tools false); unknown/future feature strings are preserved in
+  `parityCapabilities.features`/`uiCapabilities.unknown_features`.
 - Current capability values: `supports_network: true`, `supports_fd: true`,
   `supports_surface: true`, `supports_track_select: true`,
-  `supports_external_subtitle: false`, `supports_screenshot: false`,
+  `supports_external_subtitle: true`, `supports_screenshot: false`,
   `supports_ab_loop: false`; shared features are
   `file_descriptor_source`, `network_uri_source`, `local_path_source`,
-  `audio_track_selection`, `subtitle_track_selection`; hwdec modes
-  `auto-safe`/`off`; volume `0..100`; speed `0.25..4.0`; revision `0`.
+  `audio_track_selection`, `subtitle_track_selection`, `external_subtitles`,
+  `subtitle_style`, `subtitle_visibility`, `subtitle_delay`, `subtitle_codepage`;
+  parity features are `subtitle_discovery`, `subtitle_basic_styling`, `themes`,
+  `locale`, `shortcuts`; `p2Capabilities.themesLocale` and
+  `keyboardPointerShortcuts` are true while the other four legacy aliases are
+  false; hwdec modes `auto-safe`/`off`; volume `0..100`; speed `0.25..4.0`;
+  revision `0`.
 - Deferred T4 items (see PR notes): adopting `HostBridge`/`HostSession` for the
   backend op/sequence state machine (existing hand-written sequence/generation
   logic is already covered by contract tests and changing it risks W2 wire
-  behavior), and structured `MobileError` codes in NAPI errors (NAPI throws JS
-  `Error` strings; existing stable prefixes `invalid_json:`, `invalid_action:`,
-  `not_initialized:`, `already_initialized:`, `core:`, `host:` are preserved for
-  caller compatibility; a small follow-up can add optional error-code JSON or
-  exception code mapping).
+  behavior), direct `lumina-mobile-core` dependency adoption (blocked by the
+  Compass-owned root `Cargo.lock`; local mirror locked by tests), and structured
+  `MobileError` codes in NAPI errors (NAPI throws JS `Error` strings; existing
+  stable prefixes `invalid_json:`, `invalid_action:`, `not_initialized:`,
+  `already_initialized:`, `core:`, `host:` are preserved for caller compatibility;
+  a small follow-up can add optional error-code JSON or exception code mapping).
 
 ### Actions (`dispatch`)
 
@@ -391,10 +613,34 @@ catch and surface errors via log/message/prompt without crashing.
 - `{"action":"set_surface","surface_id":"<id>"|null}` — records/clears the
   ArkTS-reported XComponent surface id in backend metadata and snapshot; does not
   emit an AVPlayer op
+- P2 additive actions:
+  - `{"action":"discover_external_subtitles","media_path":"<abs sandbox path|file:// URI>"}`
+    — scans sidecars, caches candidates in snapshot and emits `subtitles_discovered`
+  - `{"action":"add_external_subtitle","path":"<abs sandbox .srt/.vtt/.ass/.ssa>"}`
+    — parses/selects external sidecar (caps enforced; invalid format/missing file/
+    relative or `..` path fail with `invalid_action:`)
+  - `{"action":"set_subtitle_style","preset":"default"|"large"|"high_contrast"}` or
+    `{"action":"set_subtitle_style","style":<SubtitleStyle>}` — exactly one of
+    preset/style; validates ranges (font scale 50..=250) and persists shared
+    `SubtitleConfig`
+  - `{"action":"set_subtitle_visibility","visible":<bool>}`
+  - `{"action":"set_subtitle_delay","delay_secs":<finite n>}`
+  - `{"action":"set_subtitle_codepage","codepage":"auto"|<encoding label>}`
+  - `{"action":"update_appearance","language"?:"system"|"en"|"zh_cn",
+    "theme_mode"?:"system"|"dark"|"light",
+    "accent_color"?:"sky"|"violet"|"emerald"|"amber"|"rose"|"coral",
+    "hud_opacity"?:<finite>, "hud_auto_hide_secs"?:<finite>}` — patches/persists
+    shared `AppearanceConfig` (clamping applied by core)
+  - `{"action":"shortcut","id":"<shortcut id>"}` — unknown ids fail with
+    `invalid_action:`; window/navigation ids validate and return no controller
+    events (handled by ArkTS); controller ids execute the mapped action
 
 Action validation runs before controller dispatch: malformed/unsupported sources
-or URLs and capability-disabled network/track actions fail cleanly with
+or URLs, capability-disabled network/track/subtitle/appearance actions, invalid
+style ranges, non-finite HUD values, unknown shortcut ids, unsupported subtitle
+formats/codepages and missing/relative/traversal paths fail cleanly with
 `invalid_json:`/`invalid_action:` (no panic). `ohos:` error strings stay prefixed.
+Subtitle/path inputs accept absolute sandbox paths or local `file://` URIs only.
 
 `MediaSource` JSON shapes:
 
@@ -430,7 +676,9 @@ or URLs and capability-disabled network/track actions fail cleanly with
 `pollEvents()` returns `{"events":[BridgeEvent...]}` with `event` tags
 `state_changed`, `playlist_changed`, `history_changed`, `saved_playlists_changed`,
 `library_changed`, `favorites_changed`, `osd` (`kind`, `text`), `notice` (`text`),
-`sleep_quit`, `sleep_suspend`, `sleep_lock`.
+`sleep_quit`, `sleep_suspend`, `sleep_lock`, plus additive P2 events
+`subtitles_discovered` (`candidates`) and `subtitle_cue_changed` (`text`,
+`start_secs`, `end_secs`, nullable clear event).
 
 `snapshot()` returns `status`, `source`, `title`, `position`, `duration`, `volume`,
 `muted`, `speed`, `buffering`, `buffering_percent`, `audio_tracks`,
@@ -438,8 +686,15 @@ or URLs and capability-disabled network/track actions fail cleanly with
 `subtitle_visible`, `chapters`, `current_chapter`, `hwdec_requested`,
 `hwdec_in_use`, `viewport: {width, height}`,
 `playlist: {items: [{title, source, duration}], cursor, repeat}`, plus additive
-`last_error`, `surface_id` and `surface_bound`. `capabilities()` advertises
-`resize_viewport`, `set_audio_track` and `set_subtitle_track` in `supported_commands`.
+`last_error`, `surface_id`, `surface_bound`, `appearance` (shared
+`AppearanceConfig`), `subtitle_delay`, `subtitle_codepage`, `subtitle_auto_load`,
+`subtitle_style` (platform-neutral basic style including additive
+`outline_size`), `active_subtitle_cue: {text, start_secs, end_secs}|null`,
+`subtitle_candidates: [{uri, display_name, language, format, size_bytes,
+match_score}]`, `shortcuts: [{id, chord, action, label_key}]`, and additive
+`parityCapabilities`/`p2Capabilities`/`platformCapabilities`/`exemptions` copies.
+`capabilities()` advertises `resize_viewport`, `set_audio_track` and
+`set_subtitle_track` in `supported_commands`.
 
 ## Shell behavior
 
@@ -487,10 +742,15 @@ or URLs and capability-disabled network/track actions fail cleanly with
   with `XComponentController` callbacks binding/reporting `surfaceId`; localized
   title/status/buffering/position/volume/speed/track/queue/message/bridge info;
   transport, seek slider, local/URL open, queue list, track selectors, fullscreen/
-  orientation controls, Preferences restore/save. Polls `pollEvents()` every 100 ms,
-  refreshes `snapshot()` every 250 ms and after actions; errors are logged with
-  `hilog` and shown via the message line/toast without crashing. `aboutToDisappear`
-  saves settings, clears timers and releases the AVPlayer.
+  orientation controls, Preferences restore/save. P2 adds an ArkUI subtitle overlay
+  + discovery/import/style controls, theme/locale/accent controls, discoverable
+  shortcut help + root `onKeyEvent` handling, and an always-visible exemption/
+  degradation panel; it consumes `uiCapabilities`/`parityCapabilities`/
+  `p2Capabilities`/`platformCapabilities`/`exemptions` from capabilities and
+  appearance/subtitle/shortcut state from snapshots/events. Polls `pollEvents()`
+  every 100 ms, refreshes `snapshot()` every 250 ms and after actions; errors are
+  logged with `hilog` and shown via the message line/toast without crashing.
+  `aboutToDisappear` saves settings, clears timers and releases the AVPlayer.
 
 ## Smoke path (on device — unverified)
 
@@ -516,7 +776,26 @@ or URLs and capability-disabled network/track actions fail cleanly with
    new state. Switch dark mode and zh_CN locale; kill/relaunch to confirm Preferences
    (volume/muted/speed/repeat/last URL) and queue restore behave without crashing if the
    store is unavailable.
-6. Background the app / destroy the ability: timers are cleared, AVPlayer is released,
+6. P2 subtitles: open a local media file that has sibling `.srt`/`.vtt`/`.ass`
+   sidecars (or use `open_url` with a `file://` URI in a populated sandbox dir);
+   confirm `subtitles_discovered`/candidate list, auto-load of the first sidecar,
+   overlay cue text at position 0.5-4s, `subtitle_cue_changed` events, manual
+   **Load External Subtitle…** picker import, visibility toggle, and live style
+   edits (scale/position/color/outline/background opacity/bold) surviving relaunch
+   via `config.toml`. Confirm embedded AVPlayer subtitle tracks remain native and
+   document if styling is unavailable. Watch logs/overlay for no crash on empty/
+   invalid subtitle files.
+7. P2 themes/locale/shortcuts: switch Theme Mode System/Dark/Light and all six
+   accent palettes, switch Language System/English/简体中文 (P2 labels/controls
+   update immediately), kill/relaunch and confirm `snapshot().appearance`
+   restores. Attach an external keyboard/remote (or use emulator key injection)
+   and exercise Space/arrows/M/F/Escape/R/N/P/V/U/A/[ ]/Tab shortcuts; confirm
+   broadcast actions match UI and the Shortcuts panel lists chords; verify Back
+   exits fullscreen/help and Tab focus traversal works. Scroll to the Platform
+   limitations panel and confirm GLSL/mpv filters, yt-dlp and ffmpeg export
+   controls are disabled with Prism explanation text while direct URL open still
+   works.
+8. Background the app / destroy the ability: timers are cleared, AVPlayer is released,
    and `bridge.shutdown()` is called in `onDestroy`.
 
 ## Explicitly unverified / limitations
@@ -545,8 +824,36 @@ or URLs and capability-disabled network/track actions fail cleanly with
   `command_result {ok:false}` and an error).
 - Track/subtitle enumeration and selection on real media (wired end-to-end in contracts;
   capability flags are honest about the implemented path, but actual container/AVPlayer
-  behavior is device-unverified), external subtitles (capability false), background
-  playback/AVSession/audio focus, sleep timer side effects, and shared UI i18n.
+  behavior is device-unverified), background playback/AVSession/audio focus, sleep
+  timer side effects, and shared UI i18n.
+- P2 device runtime is UNVERIFIED: sidecar discovery/import/copy into sandbox and
+  preferences/config directory behavior; lumina-core SRT/VTT/ASS parsing edge cases
+  (GBK/CJK encodings) on device; ArkUI Text subtitle overlay rendering, exact
+  #AARRGGBB accent colors, border outline approximation, CJK font metrics,
+  positioning/scale over the XComponent surface and 250ms snapshot cue latency;
+  embedded AVPlayer subtitle tracks cannot be styled/hidden by the app; in-app
+  theme switching visual contrast/surface recomposition and immediate zh_CN label
+  refresh (P1 resource strings still follow OS locale);
+  `UIContext.getFocusController().requestFocus` availability/behavior; ArkUI
+  `onKeyEvent` delivery/keyText/keyCode values for external keyboards, remotes,
+  D-pads and media keys, `event.stopPropagation()` behavior, and TextInput/picker
+  focus isolation (root key bubbling from focused inputs is device-unverified);
+  `config.toml` persistence/reload through the bridge on device; full ArkTS
+  compilation and unsigned HAP packaging of the P2 changes (CI-only on this host).
+- P3/exemption scope: GLSL/mpv filters, yt-dlp resolution, ffmpeg CLI export/
+  contact sheets/subtitle burn-in/embedded transcript extraction are fixed
+  unsupported deny flags with disabled/explained Prism UI controls; no desktop
+  implementation is attempted. Advanced subtitle tools (delay/codepage UI, cue
+  seek, secondary subtitles, online search/download), library/history/playlists/
+  favorites/search, background audio/mini player/media session (AVSession) remain
+  unimplemented and declared off in `parityCapabilities`/`exemptions`.
+- Shared-contract coverage: the OHOS crates consume the merged
+  `lumina-mobile-core` parity/exemption/FFI/degrade contracts (dependency edges
+  landed on main) and contract tests decode the emitted capability payload
+  through `UiMobileCapabilitiesWire`; the serde subtitle DTOs keep the additive
+  `outline_size` field and mirror the mobile-core enum/preset ids. `docs/OHOS.md`
+  remains planned (Beacon/Helm); proposed content is reported to Helm/Beacon in
+  the PR notes.
 - T4 alignment limitations: `HostBridge`/`HostSession` adoption, structured
   `MobileError` error-code fields, and shared crate `UiCapabilitySnapshot` parsing are
   not wired into the bridge runtime; capabilities expose the additive
@@ -556,6 +863,6 @@ or URLs and capability-disabled network/track actions fail cleanly with
 - The bridge declaration is a hand-written ambient module in
   `entry/src/main/ets/types/lumina_ohos_bridge.d.ts` pulled in via triple-slash
   references; no local ohpm type package or third-party ohpm dependency is used.
-- Local verification performed (2026-12-18, Huawei CLT 5.1.0.840 / SDK 5.1.0.125
-  API 18 / hvigor 5.18.5 / ohpm 5.1.3 / JRE 21, no signing/device) is listed in
-  "Local verification results" above; generated artifacts are gitignored and removed.
+- Local verification performed is listed in "Local verification results" above
+  (Windows host 2026-12-19 for P2 host Rust checks/tests; Linux HAP baseline was
+  2026-12-18 pre-P2). Generated artifacts are gitignored and none were committed.

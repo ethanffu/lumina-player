@@ -367,6 +367,10 @@
     {
       "name": "orientation_portrait",
       "value": "竖屏"
+    },
+    {
+      "name": "locale_probe",
+      "value": "zh_cn"
     }
   ]
 }
