@@ -1038,6 +1038,29 @@ const WINDOWS_CJK_FALLBACK_FONTS: [&str; 14] = [
     "Source Han Sans SC",
 ];
 
+/// CJK and system fallback families shipped with standard macOS
+/// installations (plus common user-installed Noto/Source Han families),
+/// checked in order by the CoreText font probe. Kept separate from the Linux
+/// and Windows lists so the pure resolver can be unit-tested on every host.
+#[cfg(any(target_os = "macos", test))]
+const MACOS_CJK_FALLBACK_FONTS: [&str; 15] = [
+    "PingFang SC",
+    "PingFang TC",
+    "PingFang HK",
+    "Hiragino Sans GB",
+    "Heiti SC",
+    "Heiti TC",
+    "STHeiti",
+    "Songti SC",
+    "Songti TC",
+    "Noto Sans CJK SC",
+    "Noto Sans CJK TC",
+    "Noto Sans CJK JP",
+    "Source Han Sans SC",
+    "Hiragino Sans",
+    "Apple SD Gothic Neo",
+];
+
 #[cfg(any(all(target_os = "linux", not(target_env = "ohos")), test))]
 fn first_font_family(output: &[u8]) -> Option<String> {
     let text = String::from_utf8_lossy(output);
@@ -1069,6 +1092,7 @@ fn resolve_subtitle_font(
     not(any(
         all(target_os = "linux", not(target_env = "ohos")),
         target_os = "windows",
+        target_os = "macos",
         test
     )),
     allow(dead_code)
@@ -1121,12 +1145,20 @@ fn subtitle_font_cache() -> &'static Mutex<HashMap<String, String>> {
 ///   installed family from the ordered Windows CJK fallback list (or any
 ///   Chinese-capable GDI family), then a system UI font
 ///   (`Segoe UI`/`Arial`/first installed family).
-/// * Other targets (macOS and mobile shells without a font database wired
-///   here) pass the trimmed preferred family through to libmpv unchanged.
+/// * macOS enumerates installed font families through CoreText
+///   (`CTFontManagerCopyAvailableFontFamilyNames`) and resolves the preferred
+///   family, then the first installed family from the ordered macOS CJK
+///   fallback list (or a CoreText cascade font for Chinese text), then a
+///   system UI font (`Helvetica Neue`/`Helvetica`/`Arial`/first installed
+///   family). If the CoreText probe fails, the trimmed preferred family is
+///   passed through to libmpv unchanged.
+/// * Other targets (mobile shells without a font database wired here) pass
+///   the trimmed preferred family through to libmpv unchanged.
 pub fn detect_subtitle_font(preferred: &str) -> String {
     let probes_fonts = cfg!(any(
         all(target_os = "linux", not(target_env = "ohos")),
-        target_os = "windows"
+        target_os = "windows",
+        target_os = "macos"
     ));
     if !probes_fonts {
         return preferred.trim().to_string();
@@ -1197,12 +1229,250 @@ fn probe_subtitle_font(preferred: &str) -> String {
     windows_font_probe::probe_subtitle_font(preferred)
 }
 
+#[cfg(target_os = "macos")]
+fn probe_subtitle_font(preferred: &str) -> String {
+    macos_font_probe::probe_subtitle_font(preferred)
+}
+
 #[cfg(not(any(
     all(target_os = "linux", not(target_env = "ohos")),
-    target_os = "windows"
+    target_os = "windows",
+    target_os = "macos"
 )))]
 fn probe_subtitle_font(preferred: &str) -> String {
     preferred.trim().to_string()
+}
+
+/// Minimal CoreText font enumeration and cascade resolution for macOS
+/// subtitle fallback.
+///
+/// Links the system `CoreText`/`CoreFoundation` frameworks directly instead
+/// of adding a platform crate dependency, matching the Windows GDI probe. The
+/// probe is cached per preferred font by [`detect_subtitle_font`] and
+/// enumerates installed families once per process; if any CoreText call fails
+/// or returns no usable families, resolution degrades to the trimmed
+/// preferred family (or the default family when none was configured).
+#[cfg(target_os = "macos")]
+mod macos_font_probe {
+    use std::collections::BTreeMap;
+    use std::ffi::{CString, c_void};
+    use std::ptr;
+    use std::sync::OnceLock;
+
+    use super::{MACOS_CJK_FALLBACK_FONTS, resolve_subtitle_font_with};
+
+    type CfIndex = isize;
+    type CfArrayRef = *const c_void;
+    type CfStringRef = *const c_void;
+    type CtFontRef = *const c_void;
+
+    const UTF8_ENCODING: u32 = 0x0800_0100;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CfRange {
+        location: CfIndex,
+        length: CfIndex,
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFArrayGetCount(array: CfArrayRef) -> CfIndex;
+        fn CFArrayGetValueAtIndex(array: CfArrayRef, index: CfIndex) -> *const c_void;
+        fn CFStringGetLength(string: CfStringRef) -> CfIndex;
+        fn CFStringGetMaximumSizeForEncoding(length: CfIndex, encoding: u32) -> CfIndex;
+        fn CFStringGetCString(
+            string: CfStringRef,
+            buffer: *mut i8,
+            buffer_size: CfIndex,
+            encoding: u32,
+        ) -> u8;
+        fn CFStringCreateWithCString(
+            allocator: *const c_void,
+            c_string: *const i8,
+            encoding: u32,
+        ) -> CfStringRef;
+        fn CFRelease(value: *const c_void);
+    }
+
+    #[link(name = "CoreText", kind = "framework")]
+    unsafe extern "C" {
+        fn CTFontManagerCopyAvailableFontFamilyNames() -> CfArrayRef;
+        fn CTFontCreateWithName(name: CfStringRef, size: f64, matrix: *const c_void) -> CtFontRef;
+        fn CTFontCreateForString(
+            current_font: CtFontRef,
+            string: CfStringRef,
+            range: CfRange,
+        ) -> CtFontRef;
+        fn CTFontCopyFamilyName(font: CtFontRef) -> CfStringRef;
+    }
+
+    fn string_from_cf(string: CfStringRef) -> Option<String> {
+        if string.is_null() {
+            return None;
+        }
+        // SAFETY: `string` is a non-null CFStringRef owned by the caller for
+        // the duration of this call.
+        let length = unsafe { CFStringGetLength(string) };
+        // SAFETY: pure query on a valid CFStringRef.
+        let max_size = unsafe { CFStringGetMaximumSizeForEncoding(length, UTF8_ENCODING) };
+        if max_size < 0 {
+            return None;
+        }
+        let mut buffer = vec![0u8; max_size as usize + 1];
+        // SAFETY: `buffer` has room for the maximum UTF-8 size plus the NUL
+        // terminator requested by CFStringGetCString.
+        let converted = unsafe {
+            CFStringGetCString(
+                string,
+                buffer.as_mut_ptr().cast::<i8>(),
+                buffer.len() as CfIndex,
+                UTF8_ENCODING,
+            )
+        };
+        if converted == 0 {
+            return None;
+        }
+        let end = buffer
+            .iter()
+            .position(|byte| *byte == 0)
+            .unwrap_or(buffer.len());
+        String::from_utf8(buffer[..end].to_vec()).ok()
+    }
+
+    fn cf_string_from_str(value: &str) -> Option<CfStringRef> {
+        let c_string = CString::new(value).ok()?;
+        // SAFETY: `c_string` is NUL-terminated and lives for the duration of
+        // the call; the returned CFStringRef is owned by the caller.
+        let string =
+            unsafe { CFStringCreateWithCString(ptr::null(), c_string.as_ptr(), UTF8_ENCODING) };
+        if string.is_null() { None } else { Some(string) }
+    }
+
+    fn installed_font_families() -> &'static BTreeMap<String, String> {
+        static INSTALLED: OnceLock<BTreeMap<String, String>> = OnceLock::new();
+        INSTALLED.get_or_init(|| {
+            let mut families = BTreeMap::new();
+            // SAFETY: returns a +1 retained CFArray or null; a non-null array
+            // is released after copying the family names below.
+            let array = unsafe { CTFontManagerCopyAvailableFontFamilyNames() };
+            if array.is_null() {
+                return families;
+            }
+            // SAFETY: querying the count of a live CFArrayRef.
+            let count = unsafe { CFArrayGetCount(array) };
+            for index in 0..count {
+                // SAFETY: `index` is within `0..count` and the returned
+                // CFStringRef stays valid while `array` is alive.
+                let value = unsafe { CFArrayGetValueAtIndex(array, index) };
+                if let Some(name) = string_from_cf(value) {
+                    let trimmed = name.trim();
+                    // Skip private CoreText families such as
+                    // `.AppleSystemUIFont`, which libmpv/libass cannot select.
+                    if !trimmed.is_empty() && !trimmed.starts_with('.') {
+                        families
+                            .entry(trimmed.to_lowercase())
+                            .or_insert_with(|| trimmed.to_string());
+                    }
+                }
+            }
+            // SAFETY: `array` was returned retained by
+            // CTFontManagerCopyAvailableFontFamilyNames and is not used again.
+            unsafe { CFRelease(array) };
+            families
+        })
+    }
+
+    fn chinese_capable_font_family() -> Option<String> {
+        let base_name = cf_string_from_str("Helvetica")?;
+        // SAFETY: `base_name` is a valid CFStringRef; a null matrix selects
+        // the identity transform and the returned CTFontRef is owned here.
+        let base_font = unsafe { CTFontCreateWithName(base_name, 12.0, ptr::null()) };
+        // SAFETY: `base_name` was created by cf_string_from_str and is owned
+        // by this function.
+        unsafe { CFRelease(base_name) };
+        if base_font.is_null() {
+            return None;
+        }
+
+        let sample = cf_string_from_str("中文字幕");
+        let mut family = None;
+        if let Some(sample) = sample {
+            // SAFETY: querying the UTF-16 length of a valid CFStringRef.
+            let length = unsafe { CFStringGetLength(sample) };
+            let range = CfRange {
+                location: 0,
+                length,
+            };
+            // SAFETY: `base_font` and `sample` are valid; CoreText returns a
+            // +1 retained CTFontRef for the cascade font or null.
+            let fallback = unsafe { CTFontCreateForString(base_font, sample, range) };
+            if !fallback.is_null() {
+                // SAFETY: `fallback` is a non-null CTFontRef owned here.
+                let family_name = unsafe { CTFontCopyFamilyName(fallback) };
+                if !family_name.is_null() {
+                    family = string_from_cf(family_name).and_then(|name| {
+                        let trimmed = name.trim();
+                        if trimmed.is_empty()
+                            || trimmed.starts_with('.')
+                            || trimmed.eq_ignore_ascii_case("LastResort")
+                        {
+                            None
+                        } else {
+                            Some(trimmed.to_string())
+                        }
+                    });
+                    // SAFETY: `family_name` was returned retained by
+                    // CTFontCopyFamilyName and is not used again.
+                    unsafe { CFRelease(family_name) };
+                }
+                // SAFETY: `fallback` was returned retained by
+                // CTFontCreateForString and is not used again.
+                unsafe { CFRelease(fallback) };
+            }
+            // SAFETY: `sample` was created by cf_string_from_str and is owned
+            // by this function.
+            unsafe { CFRelease(sample) };
+        }
+        // SAFETY: `base_font` was returned retained by CTFontCreateWithName
+        // and is not used again.
+        unsafe { CFRelease(base_font) };
+        family
+    }
+
+    fn is_installed(installed: &BTreeMap<String, String>, family: &str) -> bool {
+        installed.contains_key(&family.trim().to_lowercase())
+    }
+
+    pub(super) fn probe_subtitle_font(preferred: &str) -> String {
+        let installed = installed_font_families();
+        let ordered_cjk_fallback = || {
+            MACOS_CJK_FALLBACK_FONTS
+                .iter()
+                .find(|family| installed.contains_key(&family.to_lowercase()))
+                .map(|family| (*family).to_string())
+                .or_else(chinese_capable_font_family)
+        };
+        let system_font = || {
+            ["Helvetica Neue", "Helvetica", "Arial"]
+                .into_iter()
+                .find(|family| installed.contains_key(&family.to_lowercase()))
+                .map(str::to_string)
+                .or_else(|| installed.values().next().cloned())
+        };
+        resolve_subtitle_font_with(
+            preferred,
+            &MACOS_CJK_FALLBACK_FONTS,
+            |family| is_installed(installed, family),
+            ordered_cjk_fallback,
+            system_font,
+        )
+    }
+
+    #[cfg(test)]
+    pub(super) fn installed_family_names() -> Vec<String> {
+        installed_font_families().values().cloned().collect()
+    }
 }
 
 /// Minimal GDI font enumeration for Windows subtitle fallback.
