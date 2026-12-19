@@ -9,13 +9,20 @@ use std::path::PathBuf;
 
 use lumina_core::{
     AccentColor, AppThemeMode, AppearanceConfig, ChapterInfo, ControllerEvent, HwDecMode, Language,
-    MediaSource, OsdMessage, PlaybackController, PlaybackStatus, PlayerSnapshot, Playlist,
-    RepeatMode, TrackInfo,
+    LibrarySortBy, MediaKind, MediaSource, OsdMessage, PlaybackController, PlaybackStatus,
+    PlayerSnapshot, Playlist, PlaylistItem, QueueSortBy, RepeatMode, TrackInfo, format_m3u,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::avplayer::{IosEvent, ViewportSize};
 use crate::backend::IosBackend;
+use crate::p2::{
+    DEFAULT_HISTORY_LIMIT, DEFAULT_LIBRARY_PAGE, DEFAULT_PROBE_LIMIT, FavoriteEntryDto,
+    GlobalSearchResultDto, HistoryEntryDto, LibraryFolderDto, LibraryPageDto, LibraryQueryDto,
+    LibraryWatchedFilter, MAX_HISTORY_LIMIT, MAX_LIBRARY_PAGE, MAX_PROBE_LIMIT,
+    MetadataUpdateOutcomeDto, SavedPlaylistDto, SavedPlaylistItemDto, SmartPlaylistKindDto,
+    media_kind_for_uri, project_library_page, project_missing_metadata_page, scan_and_sync_folder,
+};
 use crate::subtitle::{
     ExternalSubtitleCandidateDto, SubtitleDiscoveryResultDto, SubtitleOverlaySnapshot,
     SubtitleProjection, SubtitleStyleDto,
@@ -210,14 +217,219 @@ pub enum BridgeAction {
         #[serde(default)]
         accent_color: Option<String>,
     },
+    // --- P2 media library ---
+    AddLibraryFolder {
+        path: PathBuf,
+    },
+    RemoveLibraryFolder {
+        id: i64,
+    },
+    ListLibraryFolders,
+    ScanLibrary {
+        #[serde(default)]
+        folder_id: Option<i64>,
+        #[serde(default)]
+        refresh_metadata: bool,
+    },
+    QueryLibrary {
+        #[serde(default)]
+        kind: Option<MediaKind>,
+        #[serde(default)]
+        query: String,
+        #[serde(default)]
+        sort_by: LibrarySortBy,
+        #[serde(default)]
+        watched: LibraryWatchedFilter,
+        #[serde(default)]
+        tag: Option<String>,
+        #[serde(default)]
+        offset: usize,
+        #[serde(default = "default_library_limit")]
+        limit: usize,
+    },
+    MissingVideoMetadata {
+        #[serde(default = "default_probe_limit")]
+        limit: usize,
+    },
+    UpdateProbedVideoMetadata {
+        uri: String,
+        #[serde(default)]
+        expected_modified_at: Option<i64>,
+        #[serde(default)]
+        duration_secs: Option<f64>,
+        #[serde(default)]
+        video_width: Option<u32>,
+        #[serde(default)]
+        video_height: Option<u32>,
+    },
+    GlobalSearch {
+        query: String,
+    },
+    // --- P2 history ---
+    ListHistory {
+        #[serde(default = "default_history_limit")]
+        limit: usize,
+    },
+    RecentInProgress {
+        #[serde(default = "default_history_limit")]
+        limit: usize,
+    },
+    DeleteHistory {
+        uri: String,
+    },
+    ClearHistory,
+    // --- P2 saved playlists ---
+    ListSavedPlaylists,
+    SavedPlaylistItems {
+        playlist_id: i64,
+    },
+    CreateSavedPlaylist {
+        name: String,
+    },
+    RenameSavedPlaylist {
+        playlist_id: i64,
+        name: String,
+    },
+    DeleteSavedPlaylist {
+        playlist_id: i64,
+    },
+    AppendCurrentToPlaylist {
+        playlist_id: i64,
+    },
+    RemoveSavedPlaylistItem {
+        playlist_id: i64,
+        position: usize,
+    },
+    PlaySavedPlaylistTrack {
+        playlist_id: i64,
+        #[serde(default)]
+        position: usize,
+    },
+    EnqueueSavedPlaylist {
+        playlist_id: i64,
+    },
+    SaveQueueAsPlaylist {
+        name: String,
+        #[serde(default)]
+        overwrite: bool,
+    },
+    ImportM3u {
+        path: PathBuf,
+        #[serde(default)]
+        enqueue: bool,
+    },
+    ExportQueueM3u {
+        path: PathBuf,
+        #[serde(default)]
+        playlist_id: Option<i64>,
+    },
+    // --- Built-in smart playlists ---
+    QuerySmartPlaylist {
+        kind: SmartPlaylistKindDto,
+    },
+    PlaySmartPlaylist {
+        kind: SmartPlaylistKindDto,
+    },
+    EnqueueSmartPlaylist {
+        kind: SmartPlaylistKindDto,
+    },
+    // --- Queue operations ---
+    SortQueue {
+        sort_by: QueueSortBy,
+    },
+    ReverseQueue,
+    DeduplicateQueue,
+    // --- P2 favorites ---
+    ToggleCurrentFavorite,
+    ToggleFavorite {
+        uri: String,
+        #[serde(default)]
+        title: String,
+        #[serde(default)]
+        media_kind: Option<MediaKind>,
+    },
+    RemoveFavorite {
+        uri: String,
+    },
+    ListFavorites {
+        #[serde(default)]
+        query: String,
+    },
+    PlayAllFavorites {
+        #[serde(default)]
+        query: String,
+    },
 }
 
-/// Outcome of one dispatched bridge action: additive events plus an optional
-/// subtitle discovery result.
+fn default_library_limit() -> usize {
+    DEFAULT_LIBRARY_PAGE
+}
+
+fn default_history_limit() -> usize {
+    DEFAULT_HISTORY_LIMIT
+}
+
+fn default_probe_limit() -> usize {
+    DEFAULT_PROBE_LIMIT
+}
+
+/// Outcome of one dispatched bridge action: additive events plus optional
+/// P2 query/result payloads (all omitted from JSON when absent).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct BridgeActionOutcome {
     pub events: Vec<BridgeEvent>,
     pub subtitle_discovery: Option<SubtitleDiscoveryResultDto>,
+    pub library_page: Option<LibraryPageDto>,
+    pub library_folders: Option<Vec<LibraryFolderDto>>,
+    pub history: Option<Vec<HistoryEntryDto>>,
+    pub saved_playlists: Option<Vec<SavedPlaylistDto>>,
+    pub saved_playlist_items: Option<Vec<SavedPlaylistItemDto>>,
+    pub favorites: Option<Vec<FavoriteEntryDto>>,
+    pub search: Option<GlobalSearchResultDto>,
+    pub metadata_outcome: Option<String>,
+    pub exported_items: Option<usize>,
+}
+
+impl BridgeActionOutcome {
+    fn from_events(events: Vec<ControllerEvent>) -> Self {
+        Self {
+            events: events.into_iter().map(BridgeEvent::from).collect(),
+            ..Default::default()
+        }
+    }
+
+    fn with_folders(mut self, controller: &PlaybackController) -> Self {
+        self.library_folders = Some(
+            controller
+                .library_folders()
+                .into_iter()
+                .map(LibraryFolderDto::from)
+                .collect(),
+        );
+        self
+    }
+
+    fn with_saved_playlists(mut self, controller: &PlaybackController) -> Self {
+        self.saved_playlists = Some(
+            controller
+                .saved_playlists()
+                .into_iter()
+                .map(SavedPlaylistDto::from)
+                .collect(),
+        );
+        self
+    }
+
+    fn with_playlist_items(mut self, controller: &PlaybackController, playlist_id: i64) -> Self {
+        self.saved_playlist_items = Some(
+            controller
+                .saved_playlist_items(playlist_id)
+                .into_iter()
+                .map(SavedPlaylistItemDto::from)
+                .collect(),
+        );
+        self
+    }
 }
 
 /// Parse a `dispatch` action JSON payload with stable bridge error prefixes.
@@ -288,14 +500,454 @@ pub fn execute_action(
                 "ios: failed to update appearance: {err}"
             )))],
         },
+        BridgeAction::AddLibraryFolder { path } => controller.add_library_folder(&path),
+        BridgeAction::RemoveLibraryFolder { id } => controller.remove_library_folder(id),
+        BridgeAction::ScanLibrary {
+            folder_id,
+            refresh_metadata,
+        } => scan_folders(controller, folder_id, refresh_metadata),
+        BridgeAction::DeleteHistory { uri } => controller.delete_history(&uri),
+        BridgeAction::ClearHistory => controller.clear_history(),
+        BridgeAction::CreateSavedPlaylist { name } => controller.create_saved_playlist(&name),
+        BridgeAction::RenameSavedPlaylist { playlist_id, name } => {
+            controller.rename_saved_playlist(playlist_id, &name)
+        }
+        BridgeAction::DeleteSavedPlaylist { playlist_id } => {
+            controller.delete_saved_playlist(playlist_id)
+        }
+        BridgeAction::AppendCurrentToPlaylist { playlist_id } => {
+            controller.add_current_to_playlist(playlist_id)
+        }
+        BridgeAction::RemoveSavedPlaylistItem {
+            playlist_id,
+            position,
+        } => controller.remove_saved_playlist_item(playlist_id, position),
+        BridgeAction::PlaySavedPlaylistTrack {
+            playlist_id,
+            position,
+        } => controller.load_saved_playlist_track(playlist_id, position),
+        BridgeAction::EnqueueSavedPlaylist { playlist_id } => {
+            let items = controller.saved_playlist_items(playlist_id);
+            if items.is_empty() {
+                vec![ControllerEvent::Osd(OsdMessage::PlaylistEmpty)]
+            } else {
+                controller.open_resolved_items(items, true)
+            }
+        }
+        BridgeAction::SaveQueueAsPlaylist { name, overwrite } => {
+            controller.save_queue_as_playlist_with_overwrite(&name, overwrite)
+        }
+        BridgeAction::ImportM3u { path, enqueue } => controller.import_m3u_file(&path, enqueue),
+        BridgeAction::PlaySmartPlaylist { kind } => controller.play_smart_playlist(kind.into()),
+        BridgeAction::EnqueueSmartPlaylist { kind } => {
+            controller.enqueue_smart_playlist(kind.into())
+        }
+        BridgeAction::SortQueue { sort_by } => controller.sort_queue(sort_by),
+        BridgeAction::ReverseQueue => controller.reverse_queue(),
+        BridgeAction::DeduplicateQueue => controller.deduplicate_queue(),
+        BridgeAction::ToggleCurrentFavorite => controller.toggle_current_favorite(),
+        BridgeAction::ToggleFavorite {
+            uri,
+            title,
+            media_kind,
+        } => controller.toggle_favorite(
+            &uri,
+            &title,
+            media_kind.unwrap_or_else(|| media_kind_for_uri(&uri)),
+        ),
+        BridgeAction::RemoveFavorite { uri } => controller.remove_favorite(&uri),
+        BridgeAction::PlayAllFavorites { query } => {
+            let items: Vec<PlaylistItem> = controller
+                .favorites(&query)
+                .iter()
+                .map(lumina_core::FavoriteEntry::playlist_item)
+                .collect();
+            if items.is_empty() {
+                vec![ControllerEvent::Osd(OsdMessage::PlaylistEmpty)]
+            } else {
+                controller.open_resolved_items(items, false)
+            }
+        }
+        BridgeAction::ListLibraryFolders
+        | BridgeAction::QueryLibrary { .. }
+        | BridgeAction::MissingVideoMetadata { .. }
+        | BridgeAction::UpdateProbedVideoMetadata { .. }
+        | BridgeAction::GlobalSearch { .. }
+        | BridgeAction::ListHistory { .. }
+        | BridgeAction::RecentInProgress { .. }
+        | BridgeAction::ListSavedPlaylists
+        | BridgeAction::SavedPlaylistItems { .. }
+        | BridgeAction::ExportQueueM3u { .. }
+        | BridgeAction::QuerySmartPlaylist { .. }
+        | BridgeAction::ListFavorites { .. } => Vec::new(),
     }
+}
+
+fn write_m3u_atomic(path: &std::path::Path, content: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+    }
+    let temp = path.with_extension("tmp");
+    std::fs::write(&temp, content.as_bytes()).map_err(|err| err.to_string())?;
+    std::fs::rename(&temp, path).map_err(|err| {
+        let _ = std::fs::remove_file(&temp);
+        err.to_string()
+    })
+}
+
+fn scan_folders(
+    controller: &mut PlaybackController,
+    folder_id: Option<i64>,
+    refresh_metadata: bool,
+) -> Vec<ControllerEvent> {
+    let folders: Vec<_> = controller
+        .library_folders()
+        .into_iter()
+        .filter(|folder| folder_id.is_none_or(|id| folder.id == id))
+        .collect();
+    if folders.is_empty() {
+        let detail = match folder_id {
+            Some(id) => format!("library folder {id} was not found"),
+            None => "no library folders configured".to_string(),
+        };
+        return vec![ControllerEvent::Osd(OsdMessage::LibraryScanFailed(detail))];
+    }
+    let mut events = Vec::new();
+    for folder in folders {
+        match scan_and_sync_folder(controller.db(), folder.id, &folder.path, refresh_metadata) {
+            Ok(items) => {
+                events.push(ControllerEvent::LibraryChanged);
+                events.push(ControllerEvent::Osd(OsdMessage::LibraryScanComplete(
+                    items.len(),
+                )));
+            }
+            Err(err) => events.push(ControllerEvent::Osd(OsdMessage::LibraryScanFailed(err))),
+        }
+    }
+    events
 }
 
 fn warning_osd(text: impl Into<String>) -> BridgeEvent {
     BridgeEvent::Osd {
         kind: "warning".to_string(),
         text: text.into(),
+        i18n_key: None,
+        i18n_args: Vec::new(),
     }
+}
+
+/// Execute one P2 content action (library/history/playlists/favorites/search)
+/// with access to the controller/database. Returns `Err(action)` for playback
+/// or subtitle actions so the caller can route them to the existing path.
+fn execute_content_action(
+    controller: &mut PlaybackController,
+    action: BridgeAction,
+) -> Result<BridgeActionOutcome, BridgeAction> {
+    let outcome = match action {
+        BridgeAction::AddLibraryFolder { path } => {
+            let events = controller.add_library_folder(&path);
+            BridgeActionOutcome::from_events(events).with_folders(controller)
+        }
+        BridgeAction::RemoveLibraryFolder { id } => {
+            let events = controller.remove_library_folder(id);
+            BridgeActionOutcome::from_events(events).with_folders(controller)
+        }
+        BridgeAction::ListLibraryFolders => BridgeActionOutcome::default().with_folders(controller),
+        BridgeAction::ScanLibrary {
+            folder_id,
+            refresh_metadata,
+        } => {
+            let events = scan_folders(controller, folder_id, refresh_metadata);
+            BridgeActionOutcome::from_events(events).with_folders(controller)
+        }
+        BridgeAction::QueryLibrary {
+            kind,
+            query,
+            sort_by,
+            watched,
+            tag,
+            offset,
+            limit,
+        } => {
+            let limit = limit.clamp(1, MAX_LIBRARY_PAGE);
+            let dto = LibraryQueryDto {
+                kind,
+                query: query.clone(),
+                sort_by,
+                watched,
+                tag: tag.clone(),
+                offset,
+                limit,
+            };
+            let items = controller.library_items_filtered_sorted(
+                kind,
+                &query,
+                sort_by,
+                watched.as_filter(),
+                tag.as_deref(),
+                offset..offset.saturating_add(limit),
+            );
+            let total = controller.library_items_filtered_count(
+                kind,
+                &query,
+                watched.as_filter(),
+                tag.as_deref(),
+            );
+            let page = project_library_page(controller.db(), &dto, items, total, false);
+            BridgeActionOutcome {
+                library_page: Some(page),
+                ..Default::default()
+            }
+        }
+        BridgeAction::MissingVideoMetadata { limit } => {
+            let limit = limit.clamp(1, MAX_PROBE_LIMIT);
+            let items = controller.missing_video_metadata_items(limit);
+            let page = project_missing_metadata_page(controller.db(), items, limit);
+            BridgeActionOutcome {
+                library_page: Some(page),
+                ..Default::default()
+            }
+        }
+        BridgeAction::UpdateProbedVideoMetadata {
+            uri,
+            expected_modified_at,
+            duration_secs,
+            video_width,
+            video_height,
+        } => match controller.update_probed_video_metadata(
+            &uri,
+            expected_modified_at,
+            duration_secs,
+            video_width,
+            video_height,
+        ) {
+            Ok((events, outcome)) => {
+                let outcome = MetadataUpdateOutcomeDto::from(outcome);
+                BridgeActionOutcome {
+                    metadata_outcome: Some(outcome.as_str().to_string()),
+                    ..BridgeActionOutcome::from_events(events)
+                }
+            }
+            Err(err) => BridgeActionOutcome {
+                events: vec![warning_osd(format!(
+                    "ios: failed to persist video metadata: {err}"
+                ))],
+                ..Default::default()
+            },
+        },
+        BridgeAction::GlobalSearch { query } => {
+            let hits = controller.global_search(&query);
+            let mut result = GlobalSearchResultDto::from_hits(&query, &hits);
+            let counts: std::collections::HashMap<i64, u32> = controller
+                .saved_playlists()
+                .into_iter()
+                .map(|playlist| (playlist.id, playlist.item_count))
+                .collect();
+            result.enrich_saved_playlist_counts(&counts);
+            BridgeActionOutcome {
+                search: Some(result),
+                ..Default::default()
+            }
+        }
+        BridgeAction::ListHistory { limit } => {
+            let limit = limit.clamp(1, MAX_HISTORY_LIMIT);
+            let entries = controller
+                .history(limit)
+                .iter()
+                .map(HistoryEntryDto::from_entry)
+                .collect();
+            BridgeActionOutcome {
+                history: Some(entries),
+                ..Default::default()
+            }
+        }
+        BridgeAction::RecentInProgress { limit } => {
+            let limit = limit.clamp(1, MAX_HISTORY_LIMIT);
+            let entries = controller
+                .recent_in_progress(limit)
+                .iter()
+                .map(HistoryEntryDto::from_entry)
+                .collect();
+            BridgeActionOutcome {
+                history: Some(entries),
+                ..Default::default()
+            }
+        }
+        BridgeAction::DeleteHistory { uri } => {
+            BridgeActionOutcome::from_events(controller.delete_history(&uri))
+        }
+        BridgeAction::ClearHistory => BridgeActionOutcome::from_events(controller.clear_history()),
+        BridgeAction::ListSavedPlaylists => {
+            BridgeActionOutcome::default().with_saved_playlists(controller)
+        }
+        BridgeAction::SavedPlaylistItems { playlist_id } => {
+            BridgeActionOutcome::default().with_playlist_items(controller, playlist_id)
+        }
+        BridgeAction::CreateSavedPlaylist { name } => {
+            let events = controller.create_saved_playlist(&name);
+            BridgeActionOutcome::from_events(events).with_saved_playlists(controller)
+        }
+        BridgeAction::RenameSavedPlaylist { playlist_id, name } => {
+            let events = controller.rename_saved_playlist(playlist_id, &name);
+            BridgeActionOutcome::from_events(events).with_saved_playlists(controller)
+        }
+        BridgeAction::DeleteSavedPlaylist { playlist_id } => {
+            let events = controller.delete_saved_playlist(playlist_id);
+            BridgeActionOutcome::from_events(events).with_saved_playlists(controller)
+        }
+        BridgeAction::AppendCurrentToPlaylist { playlist_id } => {
+            let events = controller.add_current_to_playlist(playlist_id);
+            BridgeActionOutcome::from_events(events)
+                .with_saved_playlists(controller)
+                .with_playlist_items(controller, playlist_id)
+        }
+        BridgeAction::RemoveSavedPlaylistItem {
+            playlist_id,
+            position,
+        } => {
+            let events = controller.remove_saved_playlist_item(playlist_id, position);
+            BridgeActionOutcome::from_events(events)
+                .with_saved_playlists(controller)
+                .with_playlist_items(controller, playlist_id)
+        }
+        BridgeAction::PlaySavedPlaylistTrack {
+            playlist_id,
+            position,
+        } => BridgeActionOutcome::from_events(
+            controller.load_saved_playlist_track(playlist_id, position),
+        ),
+        BridgeAction::EnqueueSavedPlaylist { playlist_id } => {
+            let items = controller.saved_playlist_items(playlist_id);
+            let events = if items.is_empty() {
+                vec![ControllerEvent::Osd(OsdMessage::PlaylistEmpty)]
+            } else {
+                controller.open_resolved_items(items, true)
+            };
+            BridgeActionOutcome::from_events(events)
+        }
+        BridgeAction::SaveQueueAsPlaylist { name, overwrite } => {
+            let events = controller.save_queue_as_playlist_with_overwrite(&name, overwrite);
+            BridgeActionOutcome::from_events(events).with_saved_playlists(controller)
+        }
+        BridgeAction::ImportM3u { path, enqueue } => {
+            BridgeActionOutcome::from_events(controller.import_m3u_file(&path, enqueue))
+        }
+        BridgeAction::ExportQueueM3u { path, playlist_id } => match playlist_id {
+            None => match controller.export_queue_to_m3u(&path) {
+                Ok(()) => BridgeActionOutcome {
+                    exported_items: Some(controller.playlist().len()),
+                    ..Default::default()
+                },
+                Err(err) => BridgeActionOutcome {
+                    events: vec![warning_osd(format!(
+                        "ios: failed to export playlist: {err}"
+                    ))],
+                    ..Default::default()
+                },
+            },
+            Some(id) => {
+                let items = controller.saved_playlist_items(id);
+                if items.is_empty() {
+                    BridgeActionOutcome {
+                        events: vec![BridgeEvent::from(ControllerEvent::Osd(
+                            OsdMessage::PlaylistEmpty,
+                        ))],
+                        ..Default::default()
+                    }
+                } else {
+                    match write_m3u_atomic(&path, &format_m3u(&items)) {
+                        Ok(()) => BridgeActionOutcome {
+                            exported_items: Some(items.len()),
+                            ..Default::default()
+                        },
+                        Err(err) => BridgeActionOutcome {
+                            events: vec![warning_osd(format!(
+                                "ios: failed to export playlist: {err}"
+                            ))],
+                            ..Default::default()
+                        },
+                    }
+                }
+            }
+        },
+        BridgeAction::QuerySmartPlaylist { kind } => {
+            let items = controller.smart_playlist_items(kind.into());
+            let total = items.len();
+            let projected = crate::p2::project_library_items(controller.db(), items);
+            let page = LibraryPageDto {
+                items: projected,
+                total,
+                offset: 0,
+                limit: total.clamp(1, MAX_LIBRARY_PAGE),
+                tags: controller.db().list_tags().unwrap_or_default(),
+                missing_metadata: false,
+            };
+            BridgeActionOutcome {
+                library_page: Some(page),
+                ..Default::default()
+            }
+        }
+        BridgeAction::PlaySmartPlaylist { kind } => {
+            BridgeActionOutcome::from_events(controller.play_smart_playlist(kind.into()))
+        }
+        BridgeAction::EnqueueSmartPlaylist { kind } => {
+            BridgeActionOutcome::from_events(controller.enqueue_smart_playlist(kind.into()))
+        }
+        BridgeAction::SortQueue { sort_by } => {
+            BridgeActionOutcome::from_events(controller.sort_queue(sort_by))
+        }
+        BridgeAction::ReverseQueue => BridgeActionOutcome::from_events(controller.reverse_queue()),
+        BridgeAction::DeduplicateQueue => {
+            BridgeActionOutcome::from_events(controller.deduplicate_queue())
+        }
+        BridgeAction::ToggleCurrentFavorite => {
+            BridgeActionOutcome::from_events(controller.toggle_current_favorite())
+        }
+        BridgeAction::ToggleFavorite {
+            uri,
+            title,
+            media_kind,
+        } => {
+            let kind = media_kind.unwrap_or_else(|| media_kind_for_uri(&uri));
+            BridgeActionOutcome::from_events(controller.toggle_favorite(&uri, &title, kind))
+        }
+        BridgeAction::RemoveFavorite { uri } => {
+            BridgeActionOutcome::from_events(controller.remove_favorite(&uri))
+        }
+        BridgeAction::ListFavorites { query } => {
+            let favorites = controller
+                .favorites(&query)
+                .into_iter()
+                .map(|entry| {
+                    FavoriteEntryDto::from_parts(
+                        entry.uri,
+                        entry.title,
+                        entry.media_kind,
+                        entry.added_at,
+                    )
+                })
+                .collect();
+            BridgeActionOutcome {
+                favorites: Some(favorites),
+                ..Default::default()
+            }
+        }
+        BridgeAction::PlayAllFavorites { query } => {
+            let items: Vec<PlaylistItem> = controller
+                .favorites(&query)
+                .iter()
+                .map(lumina_core::FavoriteEntry::playlist_item)
+                .collect();
+            let events = if items.is_empty() {
+                vec![ControllerEvent::Osd(OsdMessage::PlaylistEmpty)]
+            } else {
+                controller.open_resolved_items(items, false)
+            };
+            BridgeActionOutcome::from_events(events)
+        }
+        other => return Err(other),
+    };
+    Ok(outcome)
 }
 
 /// Execute one bridge action with access to the backend overlay state.
@@ -310,6 +962,10 @@ pub fn execute_host_action(
     backend: &IosBackend,
     action: BridgeAction,
 ) -> BridgeActionOutcome {
+    let action = match execute_content_action(controller, action) {
+        Ok(outcome) => return outcome,
+        Err(action) => action,
+    };
     match action {
         BridgeAction::DiscoverExternalSubtitles {
             media_uri,
@@ -322,6 +978,7 @@ pub fn execute_host_action(
                         "ios: media URI is required for subtitle discovery",
                     )],
                     subtitle_discovery: None,
+                    ..Default::default()
                 };
             }
             let result =
@@ -330,6 +987,7 @@ pub fn execute_host_action(
             BridgeActionOutcome {
                 events: vec![BridgeEvent::SubtitleDiscovery { count }],
                 subtitle_discovery: Some(result),
+                ..Default::default()
             }
         }
         BridgeAction::AddExternalSubtitle { path }
@@ -345,6 +1003,8 @@ pub fn execute_host_action(
                 events.push(BridgeEvent::Osd {
                     kind: "subtitle".to_string(),
                     text: "External subtitle disabled".to_string(),
+                    i18n_key: None,
+                    i18n_args: Vec::new(),
                 });
             } else {
                 events.push(warning_osd("ios: no external subtitle is active"));
@@ -357,6 +1017,7 @@ pub fn execute_host_action(
             BridgeActionOutcome {
                 events,
                 subtitle_discovery: None,
+                ..Default::default()
             }
         }
         BridgeAction::SetSubtitleStyle { style } => {
@@ -371,6 +1032,7 @@ pub fn execute_host_action(
                     BridgeActionOutcome {
                         events,
                         subtitle_discovery: None,
+                        ..Default::default()
                     }
                 }
                 Err(err) => BridgeActionOutcome {
@@ -378,6 +1040,7 @@ pub fn execute_host_action(
                         "ios: failed to save subtitle style: {err}"
                     ))],
                     subtitle_discovery: None,
+                    ..Default::default()
                 },
             }
         }
@@ -406,6 +1069,7 @@ pub fn execute_host_action(
                 BridgeActionOutcome {
                     events,
                     subtitle_discovery: None,
+                    ..Default::default()
                 }
             }
             Err(err) => BridgeActionOutcome {
@@ -413,6 +1077,7 @@ pub fn execute_host_action(
                     "ios: failed to update appearance: {err}"
                 ))],
                 subtitle_discovery: None,
+                ..Default::default()
             },
         },
         BridgeAction::SetSubtitleTrack { track_id } => {
@@ -435,6 +1100,7 @@ pub fn execute_host_action(
             BridgeActionOutcome {
                 events,
                 subtitle_discovery: None,
+                ..Default::default()
             }
         }
         other => BridgeActionOutcome {
@@ -443,6 +1109,7 @@ pub fn execute_host_action(
                 .map(BridgeEvent::from)
                 .collect(),
             subtitle_discovery: None,
+            ..Default::default()
         },
     }
 }
@@ -460,12 +1127,14 @@ fn load_external_subtitle_action(
                 "ios: open a media file before loading subtitles",
             )],
             subtitle_discovery: None,
+            ..Default::default()
         };
     }
     match backend.load_external_subtitle(&path) {
         Err(err) => BridgeActionOutcome {
             events: vec![warning_osd(format!("ios: {err}"))],
             subtitle_discovery: None,
+            ..Default::default()
         },
         Ok(summary) => {
             let display_name = path
@@ -504,6 +1173,7 @@ fn load_external_subtitle_action(
             BridgeActionOutcome {
                 events,
                 subtitle_discovery: None,
+                ..Default::default()
             }
         }
     }
@@ -522,6 +1192,14 @@ pub enum BridgeEvent {
     Osd {
         kind: String,
         text: String,
+        /// Optional Prism i18n catalog key id for localized display
+        /// (`None` for legacy/custom messages that only carry English text).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        i18n_key: Option<String>,
+        /// Optional substitution arguments for `i18n_key`. Arguments starting
+        /// with `@` reference another catalog key id (e.g. queue sort labels).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        i18n_args: Vec<String>,
     },
     Notice {
         text: String,
@@ -557,7 +1235,16 @@ impl From<ControllerEvent> for BridgeEvent {
             ControllerEvent::FavoritesChanged => Self::FavoritesChanged,
             ControllerEvent::Osd(message) => {
                 let (kind, text) = osd_kind_and_text(&message);
-                Self::Osd { kind, text }
+                let (i18n_key, i18n_args) = match osd_i18n(&message) {
+                    Some((key, args)) => (Some(key), args),
+                    None => (None, Vec::new()),
+                };
+                Self::Osd {
+                    kind,
+                    text,
+                    i18n_key,
+                    i18n_args,
+                }
             }
             ControllerEvent::Notice(text) => Self::Notice { text },
             ControllerEvent::SleepTimerTriggeredQuit => Self::SleepQuit,
@@ -565,6 +1252,107 @@ impl From<ControllerEvent> for BridgeEvent {
             ControllerEvent::SleepTimerTriggeredLockScreen => Self::SleepLock,
         }
     }
+}
+
+/// Prism i18n catalog key/args for P2 content OSD messages that the Swift
+/// shell displays (library/history/playlists/favorites/queue). Keys match
+/// `crates/lumina-ui/assets/i18n_catalog.tsv`; args prefixed with `@` are
+/// catalog key ids that the Swift side localizes before substitution.
+fn osd_i18n(message: &OsdMessage) -> Option<(String, Vec<String>)> {
+    let (key, args): (&str, Vec<String>) = match message {
+        OsdMessage::ResumedAt(time) => ("OsdResumedAt", vec![time.clone()]),
+        OsdMessage::QueueSorted(sort_by) => {
+            let sort_key = match sort_by {
+                QueueSortBy::TitleAsc => "@OsdQueueSortTitleAsc",
+                QueueSortBy::TitleDesc => "@OsdQueueSortTitleDesc",
+                QueueSortBy::DurationAsc => "@OsdQueueSortDurationAsc",
+                QueueSortBy::DurationDesc => "@OsdQueueSortDurationDesc",
+            };
+            ("OsdQueueSorted", vec![sort_key.to_string()])
+        }
+        OsdMessage::QueueReversed => ("OsdQueueReversed", Vec::new()),
+        OsdMessage::NoQueueDuplicates => ("OsdNoQueueDuplicates", Vec::new()),
+        OsdMessage::QueueDuplicatesRemoved(count) => {
+            if *count == 1 {
+                ("OsdQueueDuplicatesRemovedOne", Vec::new())
+            } else {
+                ("OsdQueueDuplicatesRemovedMany", vec![count.to_string()])
+            }
+        }
+        OsdMessage::FavoriteAdded => ("OsdFavoriteAdded", Vec::new()),
+        OsdMessage::FavoriteRemoved => ("OsdFavoriteRemoved", Vec::new()),
+        OsdMessage::FavoriteUpdateFailed(error) => ("OsdFavoriteUpdateFailed", vec![error.clone()]),
+        OsdMessage::LibraryFolderAdded => ("OsdLibraryFolderAdded", Vec::new()),
+        OsdMessage::LibraryFolderRemoved => ("OsdLibraryFolderRemoved", Vec::new()),
+        OsdMessage::LibraryFolderAddFailed(error) => {
+            ("OsdLibraryFolderAddFailed", vec![error.clone()])
+        }
+        OsdMessage::LibraryFolderRemoveFailed(error) => {
+            ("OsdLibraryFolderRemoveFailed", vec![error.clone()])
+        }
+        OsdMessage::LibraryScanComplete(count) => {
+            ("OsdLibraryScanComplete", vec![count.to_string()])
+        }
+        OsdMessage::LibraryScanFailed(error) => ("OsdLibraryScanFailed", vec![error.clone()]),
+        OsdMessage::NotAFolder(path) => ("OsdNotAFolder", vec![path.clone()]),
+        OsdMessage::InvalidPlaylistName => ("OsdInvalidPlaylistName", Vec::new()),
+        OsdMessage::PlaylistAlreadyExists(name) => ("OsdPlaylistAlreadyExists", vec![name.clone()]),
+        OsdMessage::PlaylistCreateFailed(error) => ("OsdPlaylistCreateFailed", vec![error.clone()]),
+        OsdMessage::PlaylistCreated(name) => ("OsdPlaylistCreated", vec![name.clone()]),
+        OsdMessage::PlaylistSaveFailed(error) => ("OsdPlaylistSaveFailed", vec![error.clone()]),
+        OsdMessage::PlaylistSaved(name) => ("OsdPlaylistSaved", vec![name.clone()]),
+        OsdMessage::NothingPlaying => ("OsdNothingPlaying", Vec::new()),
+        OsdMessage::PlaylistItemAdded => ("OsdPlaylistItemAdded", Vec::new()),
+        OsdMessage::PlaylistUpdateFailed(error) => ("OsdPlaylistUpdateFailed", vec![error.clone()]),
+        OsdMessage::PlaylistEmpty => ("OsdPlaylistEmpty", Vec::new()),
+        OsdMessage::SmartPlaylistEmpty => ("OsdSmartPlaylistEmpty", Vec::new()),
+        OsdMessage::SmartPlaylistNameEmpty => ("OsdSmartPlaylistNameEmpty", Vec::new()),
+        OsdMessage::SmartPlaylistAlreadyExists(name) => {
+            ("OsdSmartPlaylistAlreadyExists", vec![name.clone()])
+        }
+        OsdMessage::SmartPlaylistInvalidLimit => ("OsdSmartPlaylistInvalidLimit", Vec::new()),
+        OsdMessage::SmartPlaylistInvalidDurationRange => {
+            ("OsdSmartPlaylistInvalidDurationRange", Vec::new())
+        }
+        OsdMessage::SmartPlaylistInvalidAddedWithin => {
+            ("OsdSmartPlaylistInvalidAddedWithin", Vec::new())
+        }
+        OsdMessage::SmartPlaylistCreated(name) => ("OsdSmartPlaylistCreated", vec![name.clone()]),
+        OsdMessage::SmartPlaylistUpdated(name) => ("OsdSmartPlaylistUpdated", vec![name.clone()]),
+        OsdMessage::SmartPlaylistCreateFailed(error) => {
+            ("OsdSmartPlaylistCreateFailed", vec![error.clone()])
+        }
+        OsdMessage::SmartPlaylistUpdateFailed(error) => {
+            ("OsdSmartPlaylistUpdateFailed", vec![error.clone()])
+        }
+        OsdMessage::SmartPlaylistDeleted => ("OsdSmartPlaylistDeleted", Vec::new()),
+        OsdMessage::SmartPlaylistNotFound => ("OsdSmartPlaylistNotFound", Vec::new()),
+        OsdMessage::SmartPlaylistDeleteFailed(error) => {
+            ("OsdSmartPlaylistDeleteFailed", vec![error.clone()])
+        }
+        OsdMessage::PlaylistItemNotFound => ("OsdPlaylistItemNotFound", Vec::new()),
+        OsdMessage::PlaylistLoaded => ("OsdPlaylistLoaded", Vec::new()),
+        OsdMessage::PlaylistRenamed(name) => ("OsdPlaylistRenamed", vec![name.clone()]),
+        OsdMessage::PlaylistNameUnavailable => ("OsdPlaylistNameUnavailable", Vec::new()),
+        OsdMessage::PlaylistRenameFailed(error) => ("OsdPlaylistRenameFailed", vec![error.clone()]),
+        OsdMessage::PlaylistDeleted => ("OsdPlaylistDeleted", Vec::new()),
+        OsdMessage::PlaylistNotFound => ("OsdPlaylistNotFound", Vec::new()),
+        OsdMessage::PlaylistDeleteFailed(error) => ("OsdPlaylistDeleteFailed", vec![error.clone()]),
+        OsdMessage::PlaylistItemRemoved => ("OsdPlaylistItemRemoved", Vec::new()),
+        OsdMessage::PlaylistReadFailed { path, error } => {
+            ("OsdPlaylistReadFailed", vec![path.clone(), error.clone()])
+        }
+        OsdMessage::PlaylistNoEntries(path) => ("OsdPlaylistNoEntries", vec![path.clone()]),
+        OsdMessage::PlaylistImported(count) => {
+            if *count == 1 {
+                ("OsdPlaylistImportedOne", Vec::new())
+            } else {
+                ("OsdPlaylistImportedMany", vec![count.to_string()])
+            }
+        }
+        _ => return None,
+    };
+    Some((key.to_string(), args))
 }
 
 fn osd_kind_and_text(message: &OsdMessage) -> (String, String) {
@@ -593,6 +1381,19 @@ fn osd_kind_and_text(message: &OsdMessage) -> (String, String) {
         | OsdMessage::PlaylistUpdateFailed(_)
         | OsdMessage::PlaylistDeleteFailed(_)
         | OsdMessage::PlaylistReadFailed { .. }
+        | OsdMessage::InvalidPlaylistName
+        | OsdMessage::PlaylistAlreadyExists(_)
+        | OsdMessage::PlaylistNameUnavailable
+        | OsdMessage::PlaylistItemNotFound
+        | OsdMessage::PlaylistNotFound
+        | OsdMessage::PlaylistRenameFailed(_)
+        | OsdMessage::PlaylistNoEntries(_)
+        | OsdMessage::SmartPlaylistNameEmpty
+        | OsdMessage::SmartPlaylistAlreadyExists(_)
+        | OsdMessage::SmartPlaylistInvalidLimit
+        | OsdMessage::SmartPlaylistInvalidDurationRange
+        | OsdMessage::SmartPlaylistInvalidAddedWithin
+        | OsdMessage::SmartPlaylistNotFound
         | OsdMessage::SmartPlaylistCreateFailed(_)
         | OsdMessage::SmartPlaylistUpdateFailed(_)
         | OsdMessage::WatchStatsResetFailed(_)
@@ -690,6 +1491,19 @@ pub struct BridgeSnapshot {
     /// Additive theme/locale appearance snapshot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub appearance: Option<AppearanceSnapshotDto>,
+    /// Additive monitored library folders with item counts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub library_folders: Vec<LibraryFolderDto>,
+    /// Additive recent in-progress history entries (resume rules applied).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_in_progress: Vec<HistoryEntryDto>,
+    /// Whether the currently loaded media is favorited.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_favorite: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl BridgeSnapshot {
@@ -740,7 +1554,26 @@ impl BridgeSnapshot {
             subtitle_overlay: None,
             subtitle_candidates: Vec::new(),
             appearance: None,
+            library_folders: Vec::new(),
+            recent_in_progress: Vec::new(),
+            is_favorite: snapshot.is_favorite,
         }
+    }
+
+    /// Apply the additive P2 library/history projection from the controller
+    /// and its database.
+    pub fn with_p2_projection(mut self, controller: &PlaybackController) -> Self {
+        self.library_folders = controller
+            .library_folders()
+            .into_iter()
+            .map(LibraryFolderDto::from)
+            .collect();
+        self.recent_in_progress = controller
+            .recent_in_progress(50)
+            .iter()
+            .map(HistoryEntryDto::from_entry)
+            .collect();
+        self
     }
 
     /// Apply the backend subtitle overlay projection (style, active document
@@ -774,13 +1607,31 @@ pub struct BridgePlaylistItem {
 }
 
 /// JSON response shape for `dispatch`, `poll_events` and `on_host_event`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct BridgeEventsResponse {
     pub events: Vec<BridgeEvent>,
     /// Additive discovery result for `discover_external_subtitles`; omitted for
     /// every other event response so legacy JSON shapes stay unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subtitle_discovery: Option<SubtitleDiscoveryResultDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library_page: Option<LibraryPageDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library_folders: Option<Vec<LibraryFolderDto>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history: Option<Vec<HistoryEntryDto>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_playlists: Option<Vec<SavedPlaylistDto>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_playlist_items: Option<Vec<SavedPlaylistItemDto>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub favorites: Option<Vec<FavoriteEntryDto>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search: Option<GlobalSearchResultDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata_outcome: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exported_items: Option<usize>,
 }
 
 impl BridgeEventsResponse {
@@ -788,6 +1639,7 @@ impl BridgeEventsResponse {
         Self {
             events,
             subtitle_discovery: None,
+            ..Default::default()
         }
     }
 
@@ -799,6 +1651,24 @@ impl BridgeEventsResponse {
         Self {
             events,
             subtitle_discovery,
+            ..Default::default()
+        }
+    }
+
+    /// Project a full action outcome (events plus additive P2 payloads).
+    pub fn from_outcome(outcome: BridgeActionOutcome) -> Self {
+        Self {
+            events: outcome.events,
+            subtitle_discovery: outcome.subtitle_discovery,
+            library_page: outcome.library_page,
+            library_folders: outcome.library_folders,
+            history: outcome.history,
+            saved_playlists: outcome.saved_playlists,
+            saved_playlist_items: outcome.saved_playlist_items,
+            favorites: outcome.favorites,
+            search: outcome.search,
+            metadata_outcome: outcome.metadata_outcome,
+            exported_items: outcome.exported_items,
         }
     }
 }

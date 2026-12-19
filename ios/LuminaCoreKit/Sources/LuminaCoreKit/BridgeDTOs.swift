@@ -898,6 +898,43 @@ public struct BridgeSnapshot: Codable, Equatable, Sendable {
     public let subtitleOverlay: SubtitleOverlaySnapshot?
     public let subtitleCandidates: [ExternalSubtitleCandidate]?
     public let appearance: AppearanceSnapshot?
+    /// Additive P2 library/history/favorite projection (legacy JSON omits).
+    public let libraryFolders: [LibraryFolder]
+    public let recentInProgress: [HistoryEntry]
+    public let isFavorite: Bool
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        status = try container.decodeIfPresent(String.self, forKey: .status) ?? "idle"
+        source = try container.decodeIfPresent(MediaSource.self, forKey: .source)
+        title = try container.decodeIfPresent(String.self, forKey: .title) ?? ""
+        position = try container.decodeIfPresent(Double.self, forKey: .position) ?? 0
+        duration = try container.decodeIfPresent(Double.self, forKey: .duration) ?? 0
+        volume = try container.decodeIfPresent(Double.self, forKey: .volume) ?? 100
+        muted = try container.decodeIfPresent(Bool.self, forKey: .muted) ?? false
+        speed = try container.decodeIfPresent(Double.self, forKey: .speed) ?? 1
+        buffering = try container.decodeIfPresent(Bool.self, forKey: .buffering) ?? false
+        bufferingPercent = try container.decodeIfPresent(Int.self, forKey: .bufferingPercent)
+        audioTracks = try container.decodeIfPresent([BridgeTrack].self, forKey: .audioTracks) ?? []
+        subtitleTracks = try container.decodeIfPresent([BridgeTrack].self, forKey: .subtitleTracks) ?? []
+        activeAudioTrack = try container.decodeIfPresent(Int64.self, forKey: .activeAudioTrack)
+        activeSubtitleTrack = try container.decodeIfPresent(Int64.self, forKey: .activeSubtitleTrack)
+        subtitleVisible = try container.decodeIfPresent(Bool.self, forKey: .subtitleVisible) ?? true
+        chapters = try container.decodeIfPresent([BridgeChapter].self, forKey: .chapters) ?? []
+        currentChapter = try container.decodeIfPresent(Int.self, forKey: .currentChapter)
+        hwdecRequested = try container.decodeIfPresent(String.self, forKey: .hwdecRequested) ?? "auto-safe"
+        hwdecInUse = try container.decodeIfPresent(String.self, forKey: .hwdecInUse)
+        lastError = try container.decodeIfPresent(String.self, forKey: .lastError)
+        viewport = try container.decode(BridgeViewport.self, forKey: .viewport)
+        playlist = try container.decode(BridgePlaylist.self, forKey: .playlist)
+        subtitleStyle = try container.decodeIfPresent(SubtitleStyle.self, forKey: .subtitleStyle)
+        subtitleOverlay = try container.decodeIfPresent(SubtitleOverlaySnapshot.self, forKey: .subtitleOverlay)
+        subtitleCandidates = try container.decodeIfPresent([ExternalSubtitleCandidate].self, forKey: .subtitleCandidates)
+        appearance = try container.decodeIfPresent(AppearanceSnapshot.self, forKey: .appearance)
+        libraryFolders = try container.decodeIfPresent([LibraryFolder].self, forKey: .libraryFolders) ?? []
+        recentInProgress = try container.decodeIfPresent([HistoryEntry].self, forKey: .recentInProgress) ?? []
+        isFavorite = try container.decodeIfPresent(Bool.self, forKey: .isFavorite) ?? false
+    }
 
     private enum CodingKeys: String, CodingKey {
         case status
@@ -926,6 +963,9 @@ public struct BridgeSnapshot: Codable, Equatable, Sendable {
         case subtitleOverlay = "subtitle_overlay"
         case subtitleCandidates = "subtitle_candidates"
         case appearance
+        case libraryFolders = "library_folders"
+        case recentInProgress = "recent_in_progress"
+        case isFavorite = "is_favorite"
     }
 }
 
@@ -936,11 +976,31 @@ public struct BridgeEvent: Codable, Equatable, Sendable {
     public let event: String
     public let kind: String?
     public let text: String?
+    /// Optional Prism i18n catalog key id for localized display of P2 OSD text.
+    public let i18nKey: String?
+    /// Optional substitution arguments; args prefixed with `@` are catalog key ids.
+    public let i18nArgs: [String]?
 
-    public init(event: String, kind: String? = nil, text: String? = nil) {
+    public init(
+        event: String,
+        kind: String? = nil,
+        text: String? = nil,
+        i18nKey: String? = nil,
+        i18nArgs: [String]? = nil
+    ) {
         self.event = event
         self.kind = kind
         self.text = text
+        self.i18nKey = i18nKey
+        self.i18nArgs = i18nArgs
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case event
+        case kind
+        case text
+        case i18nKey = "i18n_key"
+        case i18nArgs = "i18n_args"
     }
 }
 
@@ -950,10 +1010,54 @@ public struct BridgeEventsResponse: Codable, Equatable, Sendable {
     /// Additive discovery result for `discover_external_subtitles`; omitted for
     /// other responses.
     public let subtitleDiscovery: SubtitleDiscoveryResult?
+    public let libraryPage: LibraryPage?
+    public let libraryFolders: [LibraryFolder]?
+    public let history: [HistoryEntry]?
+    public let savedPlaylists: [SavedPlaylist]?
+    public let savedPlaylistItems: [SavedPlaylistItem]?
+    public let favorites: [FavoriteEntry]?
+    public let search: GlobalSearchResult?
+    public let metadataOutcome: String?
+    public let exportedItems: Int?
+
+    public init(
+        events: [BridgeEvent] = [],
+        subtitleDiscovery: SubtitleDiscoveryResult? = nil,
+        libraryPage: LibraryPage? = nil,
+        libraryFolders: [LibraryFolder]? = nil,
+        history: [HistoryEntry]? = nil,
+        savedPlaylists: [SavedPlaylist]? = nil,
+        savedPlaylistItems: [SavedPlaylistItem]? = nil,
+        favorites: [FavoriteEntry]? = nil,
+        search: GlobalSearchResult? = nil,
+        metadataOutcome: String? = nil,
+        exportedItems: Int? = nil
+    ) {
+        self.events = events
+        self.subtitleDiscovery = subtitleDiscovery
+        self.libraryPage = libraryPage
+        self.libraryFolders = libraryFolders
+        self.history = history
+        self.savedPlaylists = savedPlaylists
+        self.savedPlaylistItems = savedPlaylistItems
+        self.favorites = favorites
+        self.search = search
+        self.metadataOutcome = metadataOutcome
+        self.exportedItems = exportedItems
+    }
 
     private enum CodingKeys: String, CodingKey {
         case events
         case subtitleDiscovery = "subtitle_discovery"
+        case libraryPage = "library_page"
+        case libraryFolders = "library_folders"
+        case history
+        case savedPlaylists = "saved_playlists"
+        case savedPlaylistItems = "saved_playlist_items"
+        case favorites
+        case search
+        case metadataOutcome = "metadata_outcome"
+        case exportedItems = "exported_items"
     }
 }
 
@@ -986,6 +1090,42 @@ public enum BridgeAction: Equatable, Sendable {
     case selectExternalSubtitle(path: String?)
     case setSubtitleStyle(style: SubtitleStyle)
     case setAppearance(language: String?, themeMode: String?, accentColor: String?)
+    // P2 content actions: library, history, playlists, favorites, search, queue.
+    case addLibraryFolder(path: String)
+    case removeLibraryFolder(id: Int64)
+    case listLibraryFolders
+    case scanLibrary(folderId: Int64?, refreshMetadata: Bool)
+    case queryLibrary(kind: String?, query: String, sortBy: String, watched: String, tag: String?, offset: Int, limit: Int)
+    case missingVideoMetadata(limit: Int)
+    case updateProbedVideoMetadata(uri: String, expectedModifiedAt: Int64?, durationSecs: Double?, videoWidth: Int?, videoHeight: Int?)
+    case globalSearch(query: String)
+    case listHistory(limit: Int)
+    case recentInProgress(limit: Int)
+    case deleteHistory(uri: String)
+    case clearHistory
+    case listSavedPlaylists
+    case savedPlaylistItems(playlistId: Int64)
+    case createSavedPlaylist(name: String)
+    case renameSavedPlaylist(playlistId: Int64, name: String)
+    case deleteSavedPlaylist(playlistId: Int64)
+    case appendCurrentToPlaylist(playlistId: Int64)
+    case removeSavedPlaylistItem(playlistId: Int64, position: Int)
+    case playSavedPlaylistTrack(playlistId: Int64, position: Int)
+    case enqueueSavedPlaylist(playlistId: Int64)
+    case saveQueueAsPlaylist(name: String, overwrite: Bool)
+    case importM3u(path: String, enqueue: Bool)
+    case exportQueueM3u(path: String, playlistId: Int64?)
+    case querySmartPlaylist(kind: String)
+    case playSmartPlaylist(kind: String)
+    case enqueueSmartPlaylist(kind: String)
+    case sortQueue(sortBy: String)
+    case reverseQueue
+    case deduplicateQueue
+    case toggleCurrentFavorite
+    case toggleFavorite(uri: String, title: String, mediaKind: String?)
+    case removeFavorite(uri: String)
+    case listFavorites(query: String)
+    case playAllFavorites(query: String)
 
     private enum CodingKeys: String, CodingKey {
         case action
@@ -1010,6 +1150,28 @@ public enum BridgeAction: Equatable, Sendable {
         case language
         case themeMode = "theme_mode"
         case accentColor = "accent_color"
+        case id
+        case folderId = "folder_id"
+        case refreshMetadata = "refresh_metadata"
+        case kind
+        case query
+        case sortBy = "sort_by"
+        case watched
+        case tag
+        case offset
+        case limit
+        case uri
+        case expectedModifiedAt = "expected_modified_at"
+        case durationSecs = "duration_secs"
+        case videoWidth = "video_width"
+        case videoHeight = "video_height"
+        case playlistId = "playlist_id"
+        case position
+        case name
+        case overwrite
+        case enqueue
+        case title
+        case mediaKind = "media_kind"
     }
 }
 
@@ -1086,6 +1248,115 @@ extension BridgeAction: Codable {
                 themeMode: try container.decodeIfPresent(String.self, forKey: .themeMode),
                 accentColor: try container.decodeIfPresent(String.self, forKey: .accentColor)
             )
+        case "add_library_folder":
+            self = .addLibraryFolder(path: try container.decode(String.self, forKey: .path))
+        case "remove_library_folder":
+            self = .removeLibraryFolder(id: try container.decode(Int64.self, forKey: .id))
+        case "list_library_folders":
+            self = .listLibraryFolders
+        case "scan_library":
+            self = .scanLibrary(
+                folderId: try container.decodeIfPresent(Int64.self, forKey: .folderId),
+                refreshMetadata: try container.decodeIfPresent(Bool.self, forKey: .refreshMetadata) ?? false
+            )
+        case "query_library":
+            self = .queryLibrary(
+                kind: try container.decodeIfPresent(String.self, forKey: .kind),
+                query: try container.decodeIfPresent(String.self, forKey: .query) ?? "",
+                sortBy: try container.decodeIfPresent(String.self, forKey: .sortBy) ?? "title_asc",
+                watched: try container.decodeIfPresent(String.self, forKey: .watched) ?? "all",
+                tag: try container.decodeIfPresent(String.self, forKey: .tag),
+                offset: try container.decodeIfPresent(Int.self, forKey: .offset) ?? 0,
+                limit: try container.decodeIfPresent(Int.self, forKey: .limit) ?? 100
+            )
+        case "missing_video_metadata":
+            self = .missingVideoMetadata(limit: try container.decodeIfPresent(Int.self, forKey: .limit) ?? 20)
+        case "update_probed_video_metadata":
+            self = .updateProbedVideoMetadata(
+                uri: try container.decode(String.self, forKey: .uri),
+                expectedModifiedAt: try container.decodeIfPresent(Int64.self, forKey: .expectedModifiedAt),
+                durationSecs: try container.decodeIfPresent(Double.self, forKey: .durationSecs),
+                videoWidth: try container.decodeIfPresent(Int.self, forKey: .videoWidth),
+                videoHeight: try container.decodeIfPresent(Int.self, forKey: .videoHeight)
+            )
+        case "global_search":
+            self = .globalSearch(query: try container.decode(String.self, forKey: .query))
+        case "list_history":
+            self = .listHistory(limit: try container.decodeIfPresent(Int.self, forKey: .limit) ?? 200)
+        case "recent_in_progress":
+            self = .recentInProgress(limit: try container.decodeIfPresent(Int.self, forKey: .limit) ?? 200)
+        case "delete_history":
+            self = .deleteHistory(uri: try container.decode(String.self, forKey: .uri))
+        case "clear_history":
+            self = .clearHistory
+        case "list_saved_playlists":
+            self = .listSavedPlaylists
+        case "saved_playlist_items":
+            self = .savedPlaylistItems(playlistId: try container.decode(Int64.self, forKey: .playlistId))
+        case "create_saved_playlist":
+            self = .createSavedPlaylist(name: try container.decode(String.self, forKey: .name))
+        case "rename_saved_playlist":
+            self = .renameSavedPlaylist(
+                playlistId: try container.decode(Int64.self, forKey: .playlistId),
+                name: try container.decode(String.self, forKey: .name)
+            )
+        case "delete_saved_playlist":
+            self = .deleteSavedPlaylist(playlistId: try container.decode(Int64.self, forKey: .playlistId))
+        case "append_current_to_playlist":
+            self = .appendCurrentToPlaylist(playlistId: try container.decode(Int64.self, forKey: .playlistId))
+        case "remove_saved_playlist_item":
+            self = .removeSavedPlaylistItem(
+                playlistId: try container.decode(Int64.self, forKey: .playlistId),
+                position: try container.decode(Int.self, forKey: .position)
+            )
+        case "play_saved_playlist_track":
+            self = .playSavedPlaylistTrack(
+                playlistId: try container.decode(Int64.self, forKey: .playlistId),
+                position: try container.decodeIfPresent(Int.self, forKey: .position) ?? 0
+            )
+        case "enqueue_saved_playlist":
+            self = .enqueueSavedPlaylist(playlistId: try container.decode(Int64.self, forKey: .playlistId))
+        case "save_queue_as_playlist":
+            self = .saveQueueAsPlaylist(
+                name: try container.decode(String.self, forKey: .name),
+                overwrite: try container.decodeIfPresent(Bool.self, forKey: .overwrite) ?? false
+            )
+        case "import_m3u":
+            self = .importM3u(
+                path: try container.decode(String.self, forKey: .path),
+                enqueue: try container.decodeIfPresent(Bool.self, forKey: .enqueue) ?? false
+            )
+        case "export_queue_m3u":
+            self = .exportQueueM3u(
+                path: try container.decode(String.self, forKey: .path),
+                playlistId: try container.decodeIfPresent(Int64.self, forKey: .playlistId)
+            )
+        case "query_smart_playlist":
+            self = .querySmartPlaylist(kind: try container.decode(String.self, forKey: .kind))
+        case "play_smart_playlist":
+            self = .playSmartPlaylist(kind: try container.decode(String.self, forKey: .kind))
+        case "enqueue_smart_playlist":
+            self = .enqueueSmartPlaylist(kind: try container.decode(String.self, forKey: .kind))
+        case "sort_queue":
+            self = .sortQueue(sortBy: try container.decode(String.self, forKey: .sortBy))
+        case "reverse_queue":
+            self = .reverseQueue
+        case "deduplicate_queue":
+            self = .deduplicateQueue
+        case "toggle_current_favorite":
+            self = .toggleCurrentFavorite
+        case "toggle_favorite":
+            self = .toggleFavorite(
+                uri: try container.decode(String.self, forKey: .uri),
+                title: try container.decodeIfPresent(String.self, forKey: .title) ?? "",
+                mediaKind: try container.decodeIfPresent(String.self, forKey: .mediaKind)
+            )
+        case "remove_favorite":
+            self = .removeFavorite(uri: try container.decode(String.self, forKey: .uri))
+        case "list_favorites":
+            self = .listFavorites(query: try container.decodeIfPresent(String.self, forKey: .query) ?? "")
+        case "play_all_favorites":
+            self = .playAllFavorites(query: try container.decodeIfPresent(String.self, forKey: .query) ?? "")
         default:
             throw DecodingError.dataCorruptedError(
                 forKey: .action,
@@ -1177,6 +1448,124 @@ extension BridgeAction: Codable {
             try container.encodeIfPresent(language, forKey: .language)
             try container.encodeIfPresent(themeMode, forKey: .themeMode)
             try container.encodeIfPresent(accentColor, forKey: .accentColor)
+        case .addLibraryFolder(let path):
+            try container.encode("add_library_folder", forKey: .action)
+            try container.encode(path, forKey: .path)
+        case .removeLibraryFolder(let id):
+            try container.encode("remove_library_folder", forKey: .action)
+            try container.encode(id, forKey: .id)
+        case .listLibraryFolders:
+            try container.encode("list_library_folders", forKey: .action)
+        case .scanLibrary(let folderId, let refreshMetadata):
+            try container.encode("scan_library", forKey: .action)
+            try container.encodeIfPresent(folderId, forKey: .folderId)
+            try container.encode(refreshMetadata, forKey: .refreshMetadata)
+        case .queryLibrary(let kind, let query, let sortBy, let watched, let tag, let offset, let limit):
+            try container.encode("query_library", forKey: .action)
+            try container.encodeIfPresent(kind, forKey: .kind)
+            try container.encode(query, forKey: .query)
+            try container.encode(sortBy, forKey: .sortBy)
+            try container.encode(watched, forKey: .watched)
+            try container.encodeIfPresent(tag, forKey: .tag)
+            try container.encode(offset, forKey: .offset)
+            try container.encode(limit, forKey: .limit)
+        case .missingVideoMetadata(let limit):
+            try container.encode("missing_video_metadata", forKey: .action)
+            try container.encode(limit, forKey: .limit)
+        case .updateProbedVideoMetadata(let uri, let expectedModifiedAt, let durationSecs, let videoWidth, let videoHeight):
+            try container.encode("update_probed_video_metadata", forKey: .action)
+            try container.encode(uri, forKey: .uri)
+            try container.encodeIfPresent(expectedModifiedAt, forKey: .expectedModifiedAt)
+            try container.encodeIfPresent(durationSecs, forKey: .durationSecs)
+            try container.encodeIfPresent(videoWidth, forKey: .videoWidth)
+            try container.encodeIfPresent(videoHeight, forKey: .videoHeight)
+        case .globalSearch(let query):
+            try container.encode("global_search", forKey: .action)
+            try container.encode(query, forKey: .query)
+        case .listHistory(let limit):
+            try container.encode("list_history", forKey: .action)
+            try container.encode(limit, forKey: .limit)
+        case .recentInProgress(let limit):
+            try container.encode("recent_in_progress", forKey: .action)
+            try container.encode(limit, forKey: .limit)
+        case .deleteHistory(let uri):
+            try container.encode("delete_history", forKey: .action)
+            try container.encode(uri, forKey: .uri)
+        case .clearHistory:
+            try container.encode("clear_history", forKey: .action)
+        case .listSavedPlaylists:
+            try container.encode("list_saved_playlists", forKey: .action)
+        case .savedPlaylistItems(let playlistId):
+            try container.encode("saved_playlist_items", forKey: .action)
+            try container.encode(playlistId, forKey: .playlistId)
+        case .createSavedPlaylist(let name):
+            try container.encode("create_saved_playlist", forKey: .action)
+            try container.encode(name, forKey: .name)
+        case .renameSavedPlaylist(let playlistId, let name):
+            try container.encode("rename_saved_playlist", forKey: .action)
+            try container.encode(playlistId, forKey: .playlistId)
+            try container.encode(name, forKey: .name)
+        case .deleteSavedPlaylist(let playlistId):
+            try container.encode("delete_saved_playlist", forKey: .action)
+            try container.encode(playlistId, forKey: .playlistId)
+        case .appendCurrentToPlaylist(let playlistId):
+            try container.encode("append_current_to_playlist", forKey: .action)
+            try container.encode(playlistId, forKey: .playlistId)
+        case .removeSavedPlaylistItem(let playlistId, let position):
+            try container.encode("remove_saved_playlist_item", forKey: .action)
+            try container.encode(playlistId, forKey: .playlistId)
+            try container.encode(position, forKey: .position)
+        case .playSavedPlaylistTrack(let playlistId, let position):
+            try container.encode("play_saved_playlist_track", forKey: .action)
+            try container.encode(playlistId, forKey: .playlistId)
+            try container.encode(position, forKey: .position)
+        case .enqueueSavedPlaylist(let playlistId):
+            try container.encode("enqueue_saved_playlist", forKey: .action)
+            try container.encode(playlistId, forKey: .playlistId)
+        case .saveQueueAsPlaylist(let name, let overwrite):
+            try container.encode("save_queue_as_playlist", forKey: .action)
+            try container.encode(name, forKey: .name)
+            try container.encode(overwrite, forKey: .overwrite)
+        case .importM3u(let path, let enqueue):
+            try container.encode("import_m3u", forKey: .action)
+            try container.encode(path, forKey: .path)
+            try container.encode(enqueue, forKey: .enqueue)
+        case .exportQueueM3u(let path, let playlistId):
+            try container.encode("export_queue_m3u", forKey: .action)
+            try container.encode(path, forKey: .path)
+            try container.encodeIfPresent(playlistId, forKey: .playlistId)
+        case .querySmartPlaylist(let kind):
+            try container.encode("query_smart_playlist", forKey: .action)
+            try container.encode(kind, forKey: .kind)
+        case .playSmartPlaylist(let kind):
+            try container.encode("play_smart_playlist", forKey: .action)
+            try container.encode(kind, forKey: .kind)
+        case .enqueueSmartPlaylist(let kind):
+            try container.encode("enqueue_smart_playlist", forKey: .action)
+            try container.encode(kind, forKey: .kind)
+        case .sortQueue(let sortBy):
+            try container.encode("sort_queue", forKey: .action)
+            try container.encode(sortBy, forKey: .sortBy)
+        case .reverseQueue:
+            try container.encode("reverse_queue", forKey: .action)
+        case .deduplicateQueue:
+            try container.encode("deduplicate_queue", forKey: .action)
+        case .toggleCurrentFavorite:
+            try container.encode("toggle_current_favorite", forKey: .action)
+        case .toggleFavorite(let uri, let title, let mediaKind):
+            try container.encode("toggle_favorite", forKey: .action)
+            try container.encode(uri, forKey: .uri)
+            try container.encode(title, forKey: .title)
+            try container.encodeIfPresent(mediaKind, forKey: .mediaKind)
+        case .removeFavorite(let uri):
+            try container.encode("remove_favorite", forKey: .action)
+            try container.encode(uri, forKey: .uri)
+        case .listFavorites(let query):
+            try container.encode("list_favorites", forKey: .action)
+            try container.encode(query, forKey: .query)
+        case .playAllFavorites(let query):
+            try container.encode("play_all_favorites", forKey: .action)
+            try container.encode(query, forKey: .query)
         }
     }
 }

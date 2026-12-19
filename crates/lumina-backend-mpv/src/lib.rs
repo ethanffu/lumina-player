@@ -9,9 +9,11 @@
 //!   (`renderer_egl`), VideoToolbox-copy + IOSurface/Metal EDR rendering
 //!   on macOS (`renderer_macos`), and headless WGL + OpenGL FBO rendering
 //!   with asynchronous double-buffered PBO readback on Windows
-//!   (`renderer_windows`). Hardware decoding (VA-API / NVDEC / Vulkan /
-//!   VideoToolbox), YUV→BGRA conversion, HDR tone mapping, scaling and ASS
-//!   subtitle compositing all happen on the GPU via libmpv.
+//!   (`renderer_windows`). Hardware decoding uses copy-back modes
+//!   (VA-API / NVDEC / Vulkan on Linux desktop, VideoToolbox on macOS,
+//!   D3D11VA on Windows) so either a GPU renderer or the software fallback
+//!   can read the decoded frames; YUV→BGRA conversion, HDR tone mapping,
+//!   scaling and ASS subtitle compositing happen via libmpv.
 //! * Fallback video path: `MPV_RENDER_API_TYPE_SW` via `libmpv2-sys`
 //!   (`renderer_sw`) when the platform GPU renderer is unavailable, forced
 //!   off, or the target has no GPU renderer. Capability reporting keys off

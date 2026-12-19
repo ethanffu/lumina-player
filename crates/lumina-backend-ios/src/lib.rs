@@ -18,6 +18,7 @@
 pub mod avplayer;
 mod backend;
 pub mod bridge;
+pub mod p2;
 pub mod parity;
 pub mod subtitle;
 
@@ -31,9 +32,17 @@ pub use bridge::{
     BridgePlaylist, BridgePlaylistItem, BridgeSnapshot, execute_action, execute_host_action,
     parse_bridge_action, parse_ios_event,
 };
+pub use p2::{
+    FavoriteEntryDto, GlobalSearchGroupDto, GlobalSearchHitDto, GlobalSearchResultDto,
+    HistoryEntryDto, LibraryFolderDto, LibraryItemDto, LibraryPageDto, LibraryQueryDto,
+    LibraryWatchedFilter, MetadataUpdateOutcomeDto, SavedPlaylistDto, SavedPlaylistItemDto,
+    SmartPlaylistKindDto, media_kind_for_uri, project_library_items, project_library_page,
+    project_missing_metadata_page, scan_and_sync_folder, source_from_storage_uri,
+};
 pub use parity::{
-    IOS_IMPLEMENTED_PARITY_FEATURES, IosCapabilityWire, IosExemptionStatus, IosExemptions,
-    IosP2PlatformCapabilities, IosParityCapabilities, IosUiCapabilities, all_parity_feature_ids,
+    IOS_CONTENT_BRIDGE_ACTIONS, IOS_CONTENT_PARITY_FEATURES, IOS_IMPLEMENTED_PARITY_FEATURES,
+    IosCapabilityWire, IosExemptionStatus, IosExemptions, IosP2PlatformCapabilities,
+    IosParityCapabilities, IosUiCapabilities, all_parity_feature_ids,
 };
 pub use subtitle::{
     ActiveSubtitleCueDto, ExternalSubtitleCandidateDto, SubtitleAlignmentDto,

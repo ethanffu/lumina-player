@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use lumina_backend_ios::{
-    BridgeAction, BridgeEvent, BridgeSnapshot, CommandKind, IOS_API_VERSION,
+    BridgeAction, BridgeEvent, BridgeEventsResponse, BridgeSnapshot, CommandKind, IOS_API_VERSION,
     IOS_VOLUME_MAX_PERCENT, IosBackend, IosCapabilities, IosEvent, IosEventKind, IosOp, IosOpKind,
     IosState, ViewportSize, execute_action, parse_bridge_action, parse_ios_event,
 };
@@ -692,6 +692,12 @@ fn capabilities_json_matrix_matches_ios_avfoundation_scope() {
         json!([
             "subtitle_discovery",
             "subtitle_basic_styling",
+            "library_scan",
+            "library_resume",
+            "history",
+            "playlists",
+            "favorites",
+            "search",
             "themes",
             "locale",
             "shortcuts"
@@ -709,8 +715,8 @@ fn capabilities_json_matrix_matches_ios_avfoundation_scope() {
     assert_eq!(
         value["p2Capabilities"],
         json!({
-            "media_library": false,
-            "history_playlists_favorites_search": false,
+            "media_library": true,
+            "history_playlists_favorites_search": true,
             "themes_locale": true,
             "background_audio_mini_player": false,
             "media_session": false,
@@ -752,13 +758,19 @@ fn capabilities_json_matrix_matches_ios_avfoundation_scope() {
     for feature in [
         lumina_mobile_core::UiParityFeature::SubtitleDiscovery,
         lumina_mobile_core::UiParityFeature::SubtitleBasicStyling,
+        lumina_mobile_core::UiParityFeature::LibraryScan,
+        lumina_mobile_core::UiParityFeature::LibraryResume,
+        lumina_mobile_core::UiParityFeature::History,
+        lumina_mobile_core::UiParityFeature::Playlists,
+        lumina_mobile_core::UiParityFeature::Favorites,
+        lumina_mobile_core::UiParityFeature::Search,
         lumina_mobile_core::UiParityFeature::Themes,
         lumina_mobile_core::UiParityFeature::Locale,
         lumina_mobile_core::UiParityFeature::Shortcuts,
     ] {
         assert!(view.parity.supports(feature), "missing {feature}");
     }
-    assert_eq!(view.parity.features.len(), 5);
+    assert_eq!(view.parity.features.len(), 11);
     assert!(view.parity.supports_feature_str("subtitle_discovery"));
     for exempt in lumina_mobile_core::UiExemptFeature::ALL {
         assert!(!view.exemption_supported(exempt));
@@ -776,7 +788,8 @@ fn capabilities_json_matrix_matches_ios_avfoundation_scope() {
     let legacy_p2 = view.legacy_p2_platform();
     assert!(legacy_p2.themes_locale);
     assert!(legacy_p2.keyboard_pointer_shortcuts);
-    assert!(!legacy_p2.media_library);
+    assert!(legacy_p2.media_library);
+    assert!(legacy_p2.history_playlists_favorites_search);
 
     let parsed: IosCapabilities = serde_json::from_value(value).unwrap();
     assert_eq!(parsed, capabilities);
@@ -902,6 +915,69 @@ fn bridge_action_and_snapshot_json_contract() {
                 b: None,
             },
         ),
+        (
+            r#"{"action":"query_library"}"#,
+            BridgeAction::QueryLibrary {
+                kind: None,
+                query: String::new(),
+                sort_by: lumina_core::LibrarySortBy::TitleAsc,
+                watched: lumina_backend_ios::LibraryWatchedFilter::All,
+                tag: None,
+                offset: 0,
+                limit: 100,
+            },
+        ),
+        (
+            r#"{"action":"scan_library"}"#,
+            BridgeAction::ScanLibrary {
+                folder_id: None,
+                refresh_metadata: false,
+            },
+        ),
+        (
+            r#"{"action":"global_search","query":"clip"}"#,
+            BridgeAction::GlobalSearch {
+                query: "clip".to_string(),
+            },
+        ),
+        (
+            r#"{"action":"list_history"}"#,
+            BridgeAction::ListHistory { limit: 200 },
+        ),
+        (
+            r#"{"action":"save_queue_as_playlist","name":"Mix"}"#,
+            BridgeAction::SaveQueueAsPlaylist {
+                name: "Mix".to_string(),
+                overwrite: false,
+            },
+        ),
+        (
+            r#"{"action":"export_queue_m3u","path":"/sandbox/q.m3u"}"#,
+            BridgeAction::ExportQueueM3u {
+                path: PathBuf::from("/sandbox/q.m3u"),
+                playlist_id: None,
+            },
+        ),
+        (
+            r#"{"action":"sort_queue","sort_by":"duration_desc"}"#,
+            BridgeAction::SortQueue {
+                sort_by: lumina_core::QueueSortBy::DurationDesc,
+            },
+        ),
+        (
+            r#"{"action":"toggle_favorite","uri":"https://example.invalid/a","title":"A","media_kind":"audio"}"#,
+            BridgeAction::ToggleFavorite {
+                uri: "https://example.invalid/a".to_string(),
+                title: "A".to_string(),
+                media_kind: Some(lumina_core::MediaKind::Audio),
+            },
+        ),
+        (
+            r#"{"action":"query_smart_playlist","kind":"most_played"}"#,
+            BridgeAction::QuerySmartPlaylist {
+                kind: lumina_backend_ios::SmartPlaylistKindDto::MostPlayed,
+            },
+        ),
     ];
     for (input, expected) in cases {
         assert_eq!(parse_bridge_action(input).unwrap(), expected);
@@ -933,6 +1009,8 @@ fn bridge_action_and_snapshot_json_contract() {
             BridgeEvent::Osd {
                 kind: "volume".to_string(),
                 text: "Volume 80%".to_string(),
+                i18n_key: None,
+                i18n_args: Vec::new(),
             },
             json!({"event": "osd", "kind": "volume", "text": "Volume 80%"}),
         ),
@@ -964,4 +1042,27 @@ fn bridge_action_and_snapshot_json_contract() {
     assert_eq!(value["viewport"], json!({"width": 1280, "height": 720}));
     let viewport: ViewportSize = serde_json::from_value(value["viewport"].clone()).unwrap();
     assert_eq!(viewport, ViewportSize::default());
+
+    // Legacy snapshot JSON omits additive P2 fields and still decodes.
+    let legacy_snapshot: BridgeSnapshot = serde_json::from_value(value).unwrap();
+    assert!(legacy_snapshot.library_folders.is_empty());
+    assert!(legacy_snapshot.recent_in_progress.is_empty());
+    assert!(!legacy_snapshot.is_favorite);
+
+    // Additive response payloads are omitted when absent and serialize when present.
+    let empty_response = serde_json::to_value(BridgeEventsResponse::new(Vec::new())).unwrap();
+    assert_eq!(empty_response, json!({"events": []}));
+    let response = BridgeEventsResponse {
+        events: vec![BridgeEvent::LibraryChanged],
+        library_page: Some(lumina_backend_ios::LibraryPageDto {
+            total: 1,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let serialized = serde_json::to_value(&response).unwrap();
+    assert_eq!(serialized["library_page"]["total"], 1);
+    assert!(serialized.get("search").is_none());
+    let decoded: BridgeEventsResponse = serde_json::from_value(serialized).unwrap();
+    assert_eq!(decoded, response);
 }
