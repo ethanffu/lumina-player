@@ -85,7 +85,7 @@ declare module 'liblumina_ohos_bridge.so' {
      *   duration_secs, start_secs, end_secs}]}], favorites_query, favorites
      * [{uri, title, media_kind, added_at}], media_tags [{uri, tags}], all_tags,
      * global_search_query, global_search [{kind, category_key, title, uri,
-     * subtitles, playlist_id, media_kind, duration_secs, source}],
+     * subtitle, playlist_id, media_kind, duration_secs, source}],
      * smart_playlists [{kind, name_key, item_count}] and
      * custom_smart_playlists [{...rule fields, item_count}]. Missing legacy
      * fields decode to safe defaults (empty lists, idle scan, default limits).
@@ -155,6 +155,9 @@ declare module 'liblumina_ohos_bridge.so' {
      *   update_custom_smart_playlist {id, draft} /
      *   delete_custom_smart_playlist {id} / play_custom_smart_playlist {id} /
      *   enqueue_custom_smart_playlist {id}
+     * Queue operations:
+     * - sort_queue {sort_by: "title_asc"|"title_desc"|"duration_asc"|"duration_desc"} /
+     *   reverse_queue / deduplicate_queue / move_playlist_item {from, to}
      * Sandbox paths must be absolute local paths or file:// URIs without `..`
      * traversal. Actions are capability-gated on the canonical parity flags
      * (library_scan, library_resume, history, playlists, favorites, search).
@@ -171,6 +174,10 @@ declare module 'liblumina_ohos_bridge.so' {
      * - subtitles_discovered {candidates}
      * - subtitle_cue_changed {text: string|null, start_secs: number|null,
      *   end_secs: number|null}
+     * `osd` events may additively carry `message_key` (Prism catalog/local i18n
+     * key id) and `message_args` (ordered template arguments) so the shell can
+     * localize content/queue feedback; older/other OSD events omit both fields
+     * and keep the legacy `kind`/`text` shape.
      */
     pollEvents(): string;
     /**

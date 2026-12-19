@@ -1469,8 +1469,20 @@ struct Index {
 
   private eventsContainError(events: BridgeEventPayload[]): boolean {
     for (let i = 0; i < events.length; i++) {
-      if (events[i].event === 'osd' && events[i].kind === 'error') {
+      if (events[i].event !== 'osd') {
+        continue;
+      }
+      if (events[i].kind === 'error') {
         return true;
+      }
+      const key: string | null | undefined = events[i].message_key;
+      if (key !== undefined && key !== null && key.length > 0) {
+        if (key.indexOf('Failed') >= 0 || key.indexOf('AlreadyExists') >= 0
+          || key.indexOf('Invalid') >= 0 || key.indexOf('NotFound') >= 0
+          || key.indexOf('NameEmpty') >= 0 || key.indexOf('NameUnavailable') >= 0
+          || key === 'OsdPlaylistEmpty' || key === 'OsdSmartPlaylistEmpty') {
+          return true;
+        }
       }
     }
     return false;
@@ -1543,6 +1555,14 @@ struct Index {
     if (key !== undefined && key !== null && key.length > 0) {
       let args: string[] = event.message_args !== undefined && event.message_args !== null
         ? event.message_args : [];
+      if (key === 'OsdError' && args.length > 0) {
+        const exportMarker: string = 'failed to export playlist:';
+        const markerIndex: number = args[0].indexOf(exportMarker);
+        if (markerIndex >= 0) {
+          const detail: string = args[0].substring(markerIndex + exportMarker.length).trim();
+          return this.formatTemplate('ExportFailed', 'Export failed: {0}', [detail.length > 0 ? detail : args[0]]);
+        }
+      }
       if (key === 'OsdQueueSorted' && args.length > 0) {
         args = [this.queueSortOsdLabel(args[0])];
       }
@@ -2741,10 +2761,18 @@ struct Index {
       folder_ids: [],
       folder_scope: 'any'
     };
-    const action: BridgeAction = this.smartEditId >= 0
-      ? { action: 'update_custom_smart_playlist', id: this.smartEditId, draft: draft }
-      : { action: 'create_custom_smart_playlist', draft: draft };
-    const outcome: BridgeDispatchOutcome = this.dispatchActionOutcome(action);
+    let outcome: BridgeDispatchOutcome;
+    if (this.smartEditId >= 0) {
+      const action: BridgeAction = {
+        action: 'update_custom_smart_playlist',
+        id: this.smartEditId,
+        draft: draft
+      };
+      outcome = this.dispatchActionOutcome(action);
+    } else {
+      const action: BridgeAction = { action: 'create_custom_smart_playlist', draft: draft };
+      outcome = this.dispatchActionOutcome(action);
+    }
     if (outcome.ok && !this.eventsContainError(outcome.events)) {
       this.smartEditorVisible = false;
       this.smartEditId = -1;

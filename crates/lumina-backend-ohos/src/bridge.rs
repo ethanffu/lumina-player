@@ -1192,9 +1192,7 @@ fn osd_localization(message: &OsdMessage) -> (Option<String>, Vec<String>) {
         OsdMessage::SmartPlaylistInvalidDurationRange => {
             key("OsdSmartPlaylistInvalidDurationRange")
         }
-        OsdMessage::SmartPlaylistInvalidAddedWithin => {
-            key("OsdSmartPlaylistInvalidAddedWithin")
-        }
+        OsdMessage::SmartPlaylistInvalidAddedWithin => key("OsdSmartPlaylistInvalidAddedWithin"),
         OsdMessage::SmartPlaylistCreated(name) => {
             key_args("OsdSmartPlaylistCreated", vec![name.clone()])
         }
@@ -1225,13 +1223,10 @@ fn osd_localization(message: &OsdMessage) -> (Option<String>, Vec<String>) {
             key_args("OsdPlaylistDeleteFailed", vec![error.clone()])
         }
         OsdMessage::PlaylistItemRemoved => key("OsdPlaylistItemRemoved"),
-        OsdMessage::PlaylistReadFailed { path, error } => key_args(
-            "OsdPlaylistReadFailed",
-            vec![path.clone(), error.clone()],
-        ),
-        OsdMessage::PlaylistNoEntries(path) => {
-            key_args("OsdPlaylistNoEntries", vec![path.clone()])
+        OsdMessage::PlaylistReadFailed { path, error } => {
+            key_args("OsdPlaylistReadFailed", vec![path.clone(), error.clone()])
         }
+        OsdMessage::PlaylistNoEntries(path) => key_args("OsdPlaylistNoEntries", vec![path.clone()]),
         OsdMessage::PlaylistImported(count) => {
             if *count == 1 {
                 key("OsdPlaylistImportedOne")

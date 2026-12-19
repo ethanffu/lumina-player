@@ -1,15 +1,15 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use lumina_backend_ohos::{
-    AvPlayerBackend, AvPlayerCapabilities, BridgeAction, BridgeCapabilitiesResponse,
-    BridgeSnapshot, ContentSessionState, LibraryFilter, LibraryScanView, MAX_HISTORY_LIMIT,
-    execute_action_with_backend, parse_bridge_action, project_bridge_content,
+    AvPlayerBackend, AvPlayerCapabilities, BridgeAction, BridgeCapabilitiesResponse, BridgeEvent,
+    BridgeSnapshot, ContentSessionState, ContentSnapshotCache, LibraryFilter, LibraryScanView,
+    MAX_HISTORY_LIMIT, execute_action_with_backend, parse_bridge_action, project_bridge_content,
     validate_bridge_action, validate_content_action,
 };
 use lumina_core::{
     AppPaths, Config, ControllerEvent, CustomSmartPlaylistDraft as CoreDraft, LibraryDb, MediaKind,
-    MediaSource, OsdMessage, ParityCapabilities, PlaybackBackend, PlaybackController,
+    MediaSource, OsdMessage, ParityCapabilities, PlaybackBackend, PlaybackController, QueueSortBy,
     ScannedMediaItem, SmartPlaylistKind,
 };
 use lumina_mobile_core::media::probe::VideoProbeMetadata;
@@ -80,6 +80,18 @@ fn p2_content_bridge_actions_wire_shapes_round_trip() {
     }];
     let cases: Vec<(BridgeAction, &str)> = vec![
         (BridgeAction::ListLibraryFolders, "list_library_folders"),
+        (
+            BridgeAction::SortQueue {
+                sort_by: QueueSortBy::TitleDesc,
+            },
+            "sort_queue",
+        ),
+        (BridgeAction::ReverseQueue, "reverse_queue"),
+        (BridgeAction::DeduplicateQueue, "deduplicate_queue"),
+        (
+            BridgeAction::MovePlaylistItem { from: 1, to: 0 },
+            "move_playlist_item",
+        ),
         (
             BridgeAction::AddLibraryFolder {
                 path: "/sandbox/media".to_string(),
@@ -363,6 +375,17 @@ fn p2_content_bridge_actions_wire_shapes_round_trip() {
             "playlist_id": 9,
             "position": null
         })
+    );
+    assert_eq!(
+        serde_json::to_value(BridgeAction::SortQueue {
+            sort_by: QueueSortBy::DurationAsc,
+        })
+        .unwrap(),
+        json!({"action": "sort_queue", "sort_by": "duration_asc"})
+    );
+    assert_eq!(
+        serde_json::to_value(BridgeAction::MovePlaylistItem { from: 1, to: 0 }).unwrap(),
+        json!({"action": "move_playlist_item", "from": 1, "to": 0})
     );
     let favorite = BridgeAction::ToggleFavorite {
         uri: "https://example.com/a.mp4".to_string(),
@@ -1224,14 +1247,34 @@ fn saved_playlist_crud_m3u_roundtrip_smart_playlists_and_enqueue_actions() {
             path: export_path.to_string_lossy().to_string(),
         },
     );
-    assert!(export_events.iter().any(|event| matches!(
-        event,
-        ControllerEvent::Notice(text) if text.contains("Playlist exported")
-    )));
+    // Success emits no Notice/OSD event; the shell shows its localized
+    // PlaylistExported message only after confirming no error event occurred.
+    assert!(export_events.is_empty());
     let exported = std::fs::read_to_string(&export_path).unwrap();
     assert!(exported.starts_with("#EXTM3U"));
     assert!(exported.contains("one.mp4"));
     assert!(exported.contains("two.mp4"));
+
+    // Export failure surfaces an error OSD (never a success Notice).
+    let blocking_file = paths.data_dir.join("not-a-directory");
+    std::fs::write(&blocking_file, b"x").unwrap();
+    let failed_export_path = blocking_file.join("queue.m3u");
+    let failed_export_events = run(
+        &mut controller,
+        &backend,
+        BridgeAction::ExportM3u {
+            path: failed_export_path.to_string_lossy().to_string(),
+        },
+    );
+    assert!(failed_export_events.iter().any(|event| matches!(
+        event,
+        ControllerEvent::Osd(OsdMessage::Error(message)) if message.contains("failed to export playlist")
+    )));
+    assert!(
+        !failed_export_events
+            .iter()
+            .any(|event| matches!(event, ControllerEvent::Notice(_)))
+    );
 
     let backend2 = Arc::new(AvPlayerBackend::new());
     let mut controller2 = new_controller(&backend2);
@@ -1274,6 +1317,79 @@ fn saved_playlist_crud_m3u_roundtrip_smart_playlists_and_enqueue_actions() {
             .saved_playlists
             .iter()
             .any(|playlist| playlist.name == "Saved Queue Copy" && playlist.items.len() == 4)
+    );
+
+    // SaveQueueAsPlaylist with overwrite=true replaces the existing playlist
+    // items in place while overwrite=false reports the duplicate OSD.
+    let overwrite_name = "Overwrite Me";
+    run(
+        &mut controller2,
+        &backend2,
+        BridgeAction::SaveQueueAsPlaylist {
+            name: overwrite_name.to_string(),
+            overwrite: false,
+        },
+    );
+    let before_overwrite = snapshot(&controller2, &backend2);
+    let overwrite_id = before_overwrite
+        .content
+        .saved_playlists
+        .iter()
+        .find(|playlist| playlist.name == overwrite_name)
+        .expect("overwrite playlist created")
+        .id;
+    assert_eq!(
+        before_overwrite
+            .content
+            .saved_playlists
+            .iter()
+            .find(|playlist| playlist.id == overwrite_id)
+            .unwrap()
+            .items
+            .len(),
+        4
+    );
+    run(&mut controller2, &backend2, BridgeAction::ClearPlaylist);
+    run(
+        &mut controller2,
+        &backend2,
+        BridgeAction::OpenSource {
+            source: MediaSource::Uri("file:///sandbox/overwrite-only.mp4".to_string()),
+        },
+    );
+    let duplicate_save = run(
+        &mut controller2,
+        &backend2,
+        BridgeAction::SaveQueueAsPlaylist {
+            name: overwrite_name.to_string(),
+            overwrite: false,
+        },
+    );
+    assert!(duplicate_save.iter().any(|event| matches!(
+        event,
+        ControllerEvent::Osd(OsdMessage::PlaylistAlreadyExists(name)) if name == overwrite_name
+    )));
+    let replaced = run(
+        &mut controller2,
+        &backend2,
+        BridgeAction::SaveQueueAsPlaylist {
+            name: overwrite_name.to_string(),
+            overwrite: true,
+        },
+    );
+    assert!(replaced.contains(&ControllerEvent::SavedPlaylistsChanged));
+    let after_overwrite = snapshot(&controller2, &backend2);
+    let overwritten = after_overwrite
+        .content
+        .saved_playlists
+        .iter()
+        .find(|playlist| playlist.name == overwrite_name)
+        .expect("overwritten playlist present");
+    assert_eq!(overwritten.id, overwrite_id);
+    assert_eq!(overwritten.items.len(), 1);
+    assert_eq!(
+        overwritten.items[0].uri,
+        "file:///sandbox/overwrite-only.mp4"
     );
 
     // Delete saved playlist removes it from the snapshot.
@@ -1662,19 +1778,200 @@ fn ohos_content_ui_contract_docs_localization_and_resource_parity() {
     let index_ets = include_str!("../../../ohos/entry/src/main/ets/pages/Index.ets");
     let localization = include_str!("../../../ohos/entry/src/main/ets/common/Localization.ets");
     let bridge_dts = include_str!("../../../ohos/entry/src/main/ets/types/lumina_ohos_bridge.d.ts");
+    let readme = include_str!("../../../ohos/README.md");
     let base_strings =
         include_str!("../../../ohos/entry/src/main/resources/base/element/string.json");
     let zh_strings =
         include_str!("../../../ohos/entry/src/main/resources/zh_CN/element/string.json");
     let catalog = include_str!("../../../crates/lumina-ui/assets/i18n_catalog.tsv");
-    let catalog_keys: HashSet<&str> = catalog
-        .lines()
-        .filter(|line| !line.starts_with('#') && !line.trim().is_empty())
-        .filter_map(|line| line.split('\t').next())
+
+    // Parse the Prism catalog rows (id -> en, zh_cn).
+    let mut catalog_rows: HashMap<String, (String, String)> = HashMap::new();
+    for line in catalog.lines() {
+        if line.starts_with('#') || line.trim().is_empty() {
+            continue;
+        }
+        let columns: Vec<&str> = line.split('\t').collect();
+        if columns.len() >= 4 {
+            catalog_rows.insert(
+                columns[0].to_string(),
+                (columns[2].to_string(), columns[3].to_string()),
+            );
+        }
+    }
+
+    // Parse every Localization.ets case and verify EN/zh copy matches the
+    // Prism catalog exactly for reused ids; local ids must stay ohos.*.
+    let loc_lines: Vec<&str> = localization.lines().collect();
+    let mut loc_cases: HashMap<String, (String, String)> = HashMap::new();
+    let mut duplicate_cases: Vec<String> = Vec::new();
+    for (index, line) in loc_lines.iter().enumerate() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix("case '") else {
+            continue;
+        };
+        let Some(key) = rest.split('\'').next() else {
+            continue;
+        };
+        if !trimmed.ends_with("':") || index + 1 >= loc_lines.len() {
+            continue;
+        }
+        let ret = loc_lines[index + 1].trim();
+        let (en, zh): (String, String) = if let Some(literal) = ret
+            .strip_prefix("return '")
+            .and_then(|value| value.strip_suffix("';"))
+        {
+            (literal.to_string(), literal.to_string())
+        } else {
+            let prefix = "return L10n.pick(language, '";
+            let suffix = "');";
+            let inner = ret
+                .strip_prefix(prefix)
+                .and_then(|value| value.strip_suffix(suffix))
+                .unwrap_or_else(|| {
+                    panic!("Localization.ets case '{key}' has an unexpected return: {ret}")
+                });
+            let (en, zh) = inner.split_once("', '").unwrap_or_else(|| {
+                panic!("Localization.ets case '{key}' must have EN and zh values")
+            });
+            (en.to_string(), zh.to_string())
+        };
+        if loc_cases.insert(key.to_string(), (en, zh)).is_some() {
+            duplicate_cases.push(key.to_string());
+        }
+    }
+    assert!(
+        duplicate_cases.is_empty(),
+        "Localization.ets has duplicate cases: {duplicate_cases:?}"
+    );
+    assert!(loc_cases.len() > 100);
+    for (key, (en, zh)) in &loc_cases {
+        if key.starts_with("ohos.") {
+            assert!(
+                !catalog_rows.contains_key(key),
+                "local key '{key}' unexpectedly exists in Prism catalog; swap it"
+            );
+        } else {
+            let (catalog_en, catalog_zh) = catalog_rows.get(key).unwrap_or_else(|| {
+                panic!("Localization.ets key '{key}' is missing from the Prism catalog")
+            });
+            assert_eq!(en, catalog_en, "EN copy mismatch for Prism key '{key}'");
+            assert_eq!(zh, catalog_zh, "zh_CN copy mismatch for Prism key '{key}'");
+        }
+    }
+    let mut local_keys: Vec<&str> = loc_cases
+        .keys()
+        .filter(|key| key.starts_with("ohos."))
+        .map(String::as_str)
         .collect();
+    local_keys.sort();
+    assert_eq!(
+        local_keys,
+        vec![
+            "ohos.platform.limitations",
+            "ohos.queue.moveDown",
+            "ohos.queue.moveUp",
+            "ohos.shortcut.focusNext",
+            "ohos.shortcuts.hide",
+            "ohos.shortcuts.show",
+            "ohos.subtitle.active",
+            "ohos.subtitle.applyStyle",
+            "ohos.subtitle.unsupportedFormat",
+            "ohos.subtitle.use",
+        ]
+    );
+
+    // Every literal l10n/formatTemplate call site in Index.ets resolves to a
+    // Localization.ets case, and dynamic displayed keys (categories, smart
+    // playlists, OSD message keys) exist too.
+    let mut call_keys: HashSet<String> = HashSet::new();
+    for prefix in ["l10n('", "formatTemplate('"] {
+        let mut rest = index_ets;
+        while let Some(pos) = rest.find(prefix) {
+            rest = &rest[pos + prefix.len()..];
+            if let Some(end) = rest.find('\'') {
+                call_keys.insert(rest[..end].to_string());
+            }
+        }
+    }
+    assert!(!call_keys.is_empty());
+    for key in &call_keys {
+        assert!(
+            loc_cases.contains_key(key),
+            "Index.ets calls l10n/formatTemplate with key '{key}' missing from Localization.ets"
+        );
+    }
+    for key in [
+        "GlobalSearchQueue",
+        "GlobalSearchLibrary",
+        "GlobalSearchFavorites",
+        "GlobalSearchHistory",
+        "GlobalSearchSaved",
+        "SmartPlaylistRecentlyAdded",
+        "SmartPlaylistMostPlayed",
+        "SmartPlaylistUnwatchedVideos",
+        "SmartPlaylistInProgress",
+        "OsdError",
+        "OsdLibraryScanComplete",
+        "OsdLibraryScanFailed",
+        "OsdPlaylistAlreadyExists",
+        "OsdPlaylistEmpty",
+        "OsdPlaylistItemNotFound",
+        "OsdPlaylistImportedOne",
+        "OsdPlaylistImportedMany",
+        "OsdPlaylistReadFailed",
+        "OsdPlaylistNoEntries",
+        "OsdQueueSorted",
+        "OsdQueueReversed",
+        "OsdNoQueueDuplicates",
+        "OsdQueueDuplicatesRemovedOne",
+        "OsdQueueDuplicatesRemovedMany",
+        "OsdQueueSortTitleAsc",
+        "OsdQueueSortTitleDesc",
+        "OsdQueueSortDurationAsc",
+        "OsdQueueSortDurationDesc",
+        "OsdFavoriteAdded",
+        "OsdFavoriteRemoved",
+        "OsdLibraryFolderAdded",
+        "OsdLibraryFolderRemoved",
+        "OsdSmartPlaylistCreated",
+        "OsdSmartPlaylistUpdated",
+        "OsdSmartPlaylistDeleted",
+        "OsdSmartPlaylistAlreadyExists",
+        "OsdSmartPlaylistInvalidLimit",
+        "OsdSmartPlaylistCreateFailed",
+        "OsdSmartPlaylistUpdateFailed",
+        "OsdSmartPlaylistDeleteFailed",
+    ] {
+        assert!(
+            catalog_rows.contains_key(key),
+            "dynamic displayed key '{key}' must exist in the Prism catalog"
+        );
+        assert!(
+            loc_cases.contains_key(key),
+            "dynamic displayed key '{key}' must exist in Localization.ets"
+        );
+    }
+    for key in [
+        "ImportMedia",
+        "ImportComplete",
+        "ImportFailed",
+        "ScanFailed",
+        "Remove",
+        "Delete",
+        "AddCurrent",
+        "NoCurrentMedia",
+        "UnsupportedM3u",
+        "PlaylistImportFailed",
+    ] {
+        assert!(
+            catalog_rows.contains_key(key) && loc_cases.contains_key(key),
+            "shared Prism key '{key}' must be consumed instead of an ohos.* alias"
+        );
+    }
 
     // Bridge declaration documents every additive P2 content snapshot field
-    // and action family consumed by the shell.
+    // and action family consumed by the shell, with the singular `subtitle`.
     for token in [
         "library_filter",
         "library_folders",
@@ -1700,27 +1997,38 @@ fn ohos_content_ui_contract_docs_localization_and_resource_parity() {
         "global_search",
         "play_smart_playlist",
         "create_custom_smart_playlist",
+        "sort_queue",
+        "reverse_queue",
+        "deduplicate_queue",
+        "move_playlist_item",
     ] {
         assert!(
             bridge_dts.contains(token),
             "lumina_ohos_bridge.d.ts is missing content token '{token}'"
         );
     }
+    assert!(
+        bridge_dts.contains("subtitle, playlist_id, media_kind, duration_secs, source"),
+        "lumina_ohos_bridge.d.ts must document the singular `subtitle` field"
+    );
+    assert!(!bridge_dts.contains("subtitles, playlist_id"));
 
-    // New entry points use capability gating, Prism catalog/local l10n keys,
-    // Prism theme accent methods, and focus/picker guards for text inputs.
+    // New entry points use capability gating, shared Prism/local l10n keys,
+    // Prism theme accent methods, focus/picker guards, mutable-key helpers,
+    // error-aware success messages, queue ops, custom smart playlist editor
+    // and tag removal.
     for token in [
         "this.contentSection()",
         "this.l10n('Library'",
         "this.l10n('History'",
-        "this.l10n('Saved'",
-        "this.l10n('Favorites'",
-        "this.l10n('GlobalSearchTitle'",
         "this.l10n('SmartPlaylists'",
         "this.l10n('WelcomeContinueWatching'",
         "this.l10n('P2ClearHistoryConfirm'",
-        "this.l10n('ohos.content.remove'",
-        "this.l10n('ohos.playlist.addCurrent'",
+        "this.l10n('Remove'",
+        "this.l10n('AddCurrent'",
+        "this.l10n('ImportMedia'",
+        "this.l10n('SmartPlaylistNew'",
+        "this.l10n('ohos.queue.moveUp'",
         ".enabled(this.librarySupported",
         ".enabled(this.favoriteSupported",
         ".enabled(this.searchSupported",
@@ -1731,11 +2039,59 @@ fn ohos_content_ui_contract_docs_localization_and_resource_parity() {
         "this.pickerActive = true;",
         "this.textInputFocused = true;",
         "if (this.textInputFocused || this.pickerActive)",
-        "scan_library_folder",
-        "set_library_filter",
-        "play_saved_playlist",
-        "enqueue_saved_playlist",
-        "global_search",
+        "private libraryFolderKey(",
+        "private libraryItemKey(",
+        "private historyEntryKey(",
+        "private smartPlaylistKey(",
+        "private savedPlaylistKey(",
+        "private customSmartPlaylistKey(",
+        "this.libraryFolderKey(folder)",
+        "this.libraryItemKey(item)",
+        "this.historyEntryKey(",
+        "this.smartPlaylistKey(playlist)",
+        "this.savedPlaylistKey(playlist)",
+        "this.customSmartPlaylistKey(playlist)",
+        "item.favorite",
+        "item.tags.join",
+        "resume.position_secs",
+        "resume.watched",
+        "thumb.bucket_width_secs",
+        "probe.metadata_empty",
+        "savedPlaylistItemKey(playlist.id, item, index)",
+        "folder.item_count",
+        "folder.last_scanned_at",
+        "this.dispatchActionOutcome(",
+        "this.eventsContainError(outcome.events)",
+        "this.libraryScan.status !== 'failed'",
+        "this.message = '';",
+        "handleExportM3u",
+        "private handleQueueSort(",
+        "private handleQueueReverse(",
+        "private handleQueueDeduplicate(",
+        "private handleQueueMove(",
+        "action: 'sort_queue'",
+        "action: 'reverse_queue'",
+        "action: 'deduplicate_queue'",
+        "action: 'move_playlist_item'",
+        "private handleOpenNewSmartPlaylist(",
+        "private handleEditSmartPlaylist(",
+        "private handleSaveSmartPlaylist(",
+        "private handleDeleteCustomSmartPlaylist(",
+        "action: 'create_custom_smart_playlist'",
+        "action: 'update_custom_smart_playlist'",
+        "action: 'delete_custom_smart_playlist'",
+        "private handleRemoveTagFromCurrent(",
+        "action: 'remove_media_tag'",
+        "this.localizedOsdText(event)",
+        "event.message_key",
+        "failed to export playlist:",
+        "this.formatTemplate('ExportFailed'",
+        "this.handlePlayFavoriteItem(favorite)",
+        "this.handleEnqueueFavoriteItem(favorite)",
+        "if (!this.favoriteSupported || !this.librarySupported)",
+        "if (!this.playlistsSupported)",
+        "if (!this.librarySupported)",
+        "this.currentMediaTags()",
     ] {
         assert!(
             index_ets.contains(token),
@@ -1746,37 +2102,22 @@ fn ohos_content_ui_contract_docs_localization_and_resource_parity() {
         !index_ets.contains("action: 'scan_library_folder', folder_id: ids[i], path: '"),
         "scan action must send folder_id with null path"
     );
+    // Canonical parity feature precedence: legacy aliases only converted when
+    // the canonical list is empty, never OR'd into the derived flags.
+    assert!(index_ets.contains("if (parity.length === 0) {"));
+    assert!(!index_ets.contains("legacyThemesLocale ||"));
+    assert!(!index_ets.contains("legacyShortcuts ||"));
+    assert!(!index_ets.contains("legacyMediaLibrary\n        ||"));
+    assert!(!index_ets.contains("legacyHistoryContent ||"));
+    assert!(index_ets.contains("this.librarySupported = this.hasParityFeature('library_scan') && this.hasParityFeature('library_resume');"));
+    // Focus guard coverage grew with the new content/editor inputs.
+    assert!(index_ets.matches(".onFocus(() => {").count() >= 12);
 
-    // Every Localization.ets key is either a Prism catalog id or an explicit
-    // ohos.* local addition pending a catalog request via Helm.
-    for line in localization.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("case '")
-            && let Some(key) = rest.split('\'').next()
-        {
-            assert!(
-                catalog_keys.contains(key) || key.starts_with("ohos."),
-                "Localization.ets key '{key}' is neither in the Prism catalog nor ohos.*"
-            );
-        }
-    }
-    for key in [
-        "Library",
-        "History",
-        "Saved",
-        "Favorites",
-        "GlobalSearchTitle",
-        "SmartPlaylistRecentlyAdded",
-        "WelcomeContinueWatching",
-        "FolderScanFinished",
-        "ohos.content.remove",
-        "ohos.playlist.addCurrent",
-    ] {
-        assert!(
-            localization.contains(&format!("case '{key}':")),
-            "Localization.ets missing case for '{key}'"
-        );
-    }
+    // M3U relative-entry limitation and performance bounds are documented.
+    assert!(readme.contains("relative entries"));
+    assert!(readme.contains("${filesDir}/playlists"));
+    assert!(readme.contains("ContentSnapshotCache"));
+    assert!(readme.contains("MAX_FAVORITES_PROJECTION"));
 
     // Base and zh_CN string resources stay in exact name parity.
     let base: Value = serde_json::from_str(base_strings).unwrap();
@@ -1792,4 +2133,158 @@ fn ohos_content_ui_contract_docs_localization_and_resource_parity() {
         names
     };
     assert_eq!(names(&base), names(&zh));
+}
+
+#[test]
+fn queue_sort_reverse_deduplicate_and_reorder_actions_drive_shared_controller() {
+    let backend = Arc::new(AvPlayerBackend::new());
+    let mut controller = new_controller(&backend);
+    let source_b = MediaSource::Uri("file:///sandbox/b.mp4".to_string());
+    let source_a = MediaSource::Uri("file:///sandbox/a.mp4".to_string());
+    run(
+        &mut controller,
+        &backend,
+        BridgeAction::OpenSources {
+            sources: vec![source_b, source_a.clone()],
+        },
+    );
+    run(
+        &mut controller,
+        &backend,
+        BridgeAction::EnqueueSources {
+            sources: vec![source_a],
+        },
+    );
+    assert_eq!(controller.playlist().len(), 3);
+
+    let sorted = run(
+        &mut controller,
+        &backend,
+        BridgeAction::SortQueue {
+            sort_by: QueueSortBy::TitleAsc,
+        },
+    );
+    assert!(sorted.contains(&ControllerEvent::PlaylistChanged));
+    let titles = |controller: &PlaybackController| -> Vec<String> {
+        controller
+            .playlist()
+            .items()
+            .iter()
+            .map(|item| item.title.clone())
+            .collect()
+    };
+    assert_eq!(
+        titles(&controller),
+        vec![
+            "a.mp4".to_string(),
+            "a.mp4".to_string(),
+            "b.mp4".to_string()
+        ]
+    );
+
+    let reversed = run(&mut controller, &backend, BridgeAction::ReverseQueue);
+    assert!(reversed.contains(&ControllerEvent::PlaylistChanged));
+    assert_eq!(
+        titles(&controller),
+        vec![
+            "b.mp4".to_string(),
+            "a.mp4".to_string(),
+            "a.mp4".to_string()
+        ]
+    );
+
+    let deduped = run(&mut controller, &backend, BridgeAction::DeduplicateQueue);
+    assert!(deduped.contains(&ControllerEvent::PlaylistChanged));
+    assert_eq!(
+        titles(&controller),
+        vec!["b.mp4".to_string(), "a.mp4".to_string()]
+    );
+
+    let moved = run(
+        &mut controller,
+        &backend,
+        BridgeAction::MovePlaylistItem { from: 0, to: 1 },
+    );
+    assert!(moved.contains(&ControllerEvent::PlaylistChanged));
+    assert_eq!(
+        titles(&controller),
+        vec!["a.mp4".to_string(), "b.mp4".to_string()]
+    );
+}
+
+#[test]
+fn content_osd_events_emit_stable_localization_keys_and_keep_legacy_text() {
+    let events: Vec<BridgeEvent> = vec![
+        ControllerEvent::Osd(OsdMessage::LibraryScanComplete(2)),
+        ControllerEvent::Osd(OsdMessage::PlaylistAlreadyExists("Mix".to_string())),
+        ControllerEvent::Osd(OsdMessage::PlaylistEmpty),
+        ControllerEvent::Osd(OsdMessage::PlaylistItemNotFound),
+        ControllerEvent::Osd(OsdMessage::LibraryScanFailed("disk full".to_string())),
+        ControllerEvent::Osd(OsdMessage::Error(
+            "ohos: failed to export playlist: io".to_string(),
+        )),
+        ControllerEvent::Osd(OsdMessage::QueueDuplicatesRemoved(1)),
+        ControllerEvent::Osd(OsdMessage::PlaylistImported(3)),
+    ]
+    .into_iter()
+    .map(BridgeEvent::from)
+    .collect();
+    let value = serde_json::to_value(&events).unwrap();
+    assert_eq!(value[0]["message_key"], "OsdLibraryScanComplete");
+    assert_eq!(value[0]["message_args"], json!(["2"]));
+    assert_eq!(value[0]["text"], "Library scan complete: 2 items");
+    assert_eq!(value[1]["message_key"], "OsdPlaylistAlreadyExists");
+    assert_eq!(value[1]["message_args"], json!(["Mix"]));
+    assert_eq!(value[2]["message_key"], "OsdPlaylistEmpty");
+    assert_eq!(value[3]["message_key"], "OsdPlaylistItemNotFound");
+    assert_eq!(value[4]["message_key"], "OsdLibraryScanFailed");
+    assert_eq!(value[4]["message_args"], json!(["disk full"]));
+    assert_eq!(value[5]["message_key"], "OsdError");
+    assert_eq!(
+        value[5]["message_args"],
+        json!(["ohos: failed to export playlist: io"])
+    );
+    assert_eq!(value[6]["message_key"], "OsdQueueDuplicatesRemovedOne");
+    assert_eq!(value[7]["message_key"], "OsdPlaylistImportedMany");
+    assert_eq!(value[7]["message_args"], json!(["3"]));
+
+    // Legacy OSD payloads without additive fields still decode and keep text.
+    let legacy: BridgeEvent =
+        serde_json::from_value(json!({"event": "osd", "kind": "volume", "text": "Volume 50%"}))
+            .unwrap();
+    match legacy {
+        BridgeEvent::Osd {
+            kind,
+            text,
+            message_key,
+            message_args,
+        } => {
+            assert_eq!(kind, "volume");
+            assert_eq!(text, "Volume 50%");
+            assert_eq!(message_key, None);
+            assert!(message_args.is_empty());
+        }
+        other => panic!("unexpected event {other:?}"),
+    }
+}
+
+#[test]
+fn content_snapshot_cache_recomputes_only_when_invalidated() {
+    let backend = Arc::new(AvPlayerBackend::new());
+    let controller = new_controller(&backend);
+    let mut cache = ContentSnapshotCache::new();
+    let session = ContentSessionState::default();
+    let scan = LibraryScanView::default();
+    let initial = cache.snapshot(&controller, &session, &scan).clone();
+    assert!(initial.all_tags.is_empty());
+
+    controller
+        .db()
+        .add_tag("/sandbox/cache-check.mp4", "cached")
+        .unwrap();
+    let still_cached = cache.snapshot(&controller, &session, &scan).clone();
+    assert!(still_cached.all_tags.is_empty());
+    cache.invalidate();
+    let refreshed = cache.snapshot(&controller, &session, &scan).clone();
+    assert_eq!(refreshed.all_tags, vec!["cached".to_string()]);
 }

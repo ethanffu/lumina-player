@@ -569,15 +569,14 @@ pub fn project_bridge_content(
         })
         .collect();
 
-    let favorites: Vec<FavoriteView> = match db
-        .list_favorites(&session.favorites_query, MAX_FAVORITES_PROJECTION)
-    {
-        Ok(entries) => entries.into_iter().map(project_favorite).collect(),
-        Err(err) => {
-            tracing::warn!(%err, "failed to query favorites");
-            Vec::new()
-        }
-    };
+    let favorites: Vec<FavoriteView> =
+        match db.list_favorites(&session.favorites_query, MAX_FAVORITES_PROJECTION) {
+            Ok(entries) => entries.into_iter().map(project_favorite).collect(),
+            Err(err) => {
+                tracing::warn!(%err, "failed to query favorites");
+                Vec::new()
+            }
+        };
 
     let mut media_tags: Vec<MediaTagView> = library_items
         .iter()
@@ -712,7 +711,11 @@ fn project_library_item(
 ) -> LibraryItemView {
     let history_entry = history_by_uri.get(&item.uri);
     let resume_row: Option<(f64, f64, Option<i64>)> = if let Some(entry) = history_entry {
-        Some((entry.position_secs, entry.duration_secs, Some(entry.updated_at)))
+        Some((
+            entry.position_secs,
+            entry.duration_secs,
+            Some(entry.updated_at),
+        ))
     } else {
         match db.get_resume(&item.uri) {
             Ok(Some(entry)) => Some((entry.position_secs, entry.duration_secs, None)),

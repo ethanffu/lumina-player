@@ -610,6 +610,8 @@ export class L10n {
         return L10n.pick(language, 'Imported {0} playlist items', '已导入 {0} 个播放列表条目');
       case 'OsdNotAMediaFile':
         return L10n.pick(language, 'Not a media file: {0}', '不是媒体文件：{0}');
+      case 'OsdNoQueueDuplicates':
+        return L10n.pick(language, 'No duplicate queue items found', '未发现重复的队列项目');
       case 'ohos.queue.moveUp':
         return L10n.pick(language, 'Move Up', '上移');
       case 'ohos.queue.moveDown':

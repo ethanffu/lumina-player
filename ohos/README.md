@@ -355,7 +355,19 @@ artifact location (directory ignored by git).
   `tags`, `favorite`, `resume {position_secs, duration_secs, progress_percent,
   resumable, updated_at, watched}`, `thumbnail {width, height,
   bucket_width_secs, available}` and `probe {duration_secs, video_width,
-  video_height, metadata_empty}`. Thumbnail dimensions/time-bucket width use the
+  video_height, metadata_empty}`. Projections are bounded: the favorites list
+  uses `MAX_FAVORITES_PROJECTION` (500; `play_favorites` still plays every
+  stored favorite through the controller), saved playlists cap at
+  `MAX_SAVED_PLAYLISTS_PROJECTION` (200) with
+  `MAX_SAVED_PLAYLIST_ITEMS_PROJECTION` (500) items each, custom smart
+  playlists cap at `MAX_CUSTOM_SMART_PLAYLISTS_PROJECTION` (100), and distinct
+  tag chips cap at `MAX_TAGS_PROJECTION` (200); per-item favorite/tag/resume/
+  watched lookups use bounded point queries instead of unbounded full-table
+  scans. `ContentSnapshotCache` caches the content projection and the NAPI
+  bridge invalidates it only on dispatch or content-changing events/tags
+  (`library_changed`, `history_changed`, `saved_playlists_changed`,
+  `favorites_changed`), so the 250 ms UI snapshot poll does not rerun SQLite
+  content queries on every tick. Thumbnail dimensions/time-bucket width use the
   shared `lumina-mobile-core::media::thumbnail::{thumbnail_dimensions,
   thumbnail_bucket_width}` helpers and probe status uses
   `media::probe::VideoProbeMetadata`; actual video frame extraction is not
@@ -380,30 +392,59 @@ artifact location (directory ignored by git).
   (`GlobalSearchQueue`/`GlobalSearchLibrary`/`GlobalSearchFavorites`/
   `GlobalSearchHistory`/`GlobalSearchSaved`). M3U import/export uses the shared
   decoder/atomic writer (UTF-8/UTF-16/GBK imports, CUE ranges, parent directory
-  creation) inside the injected sandbox.
+  creation) inside the injected sandbox. **M3U relative-entry limitation:**
+  `pickAndImportM3u` copies the playlist file into `${filesDir}/playlists/` and
+  `import_m3u` resolves relative entries against that copied playlist's parent
+  directory; relative paths in the source playlist must therefore be imported
+  into `${filesDir}/playlists/` (or rewritten to absolute/`file://`/network
+  URIs) before import. Absolute paths, `file://` and network URIs work directly.
+  The shell also adds queue sort/reverse/deduplicate/reorder controls
+  (`sort_queue`, `reverse_queue`, `deduplicate_queue`, `move_playlist_item`),
+  OSD feedback localization via additive `message_key`/`message_args` (Prism
+  `Osd*` catalog ids), and success messages that inspect dispatched events /
+  scan status before overwriting failure OSDs (export no longer emits an extra
+  English Notice toast).
 - **ArkTS content browser**: `Index.ets` adds a content section under the
   player controls with Library / History / Saved / Favorites / Search tabs,
-  each gated by its canonical parity feature (with legacy `p2Capabilities`
-  fallback for old payloads) and showing the unavailable explanation when
-  disabled. Library offers picker import copied into `${filesDir}/library`
-  followed by `scan_library_folder`, rescan-all/rescan/remove per folder,
-  grid/list toggle (3 columns on wide layouts, 2 on phone), search/kind/
-  watched/sort/tag filters, matched count, Play All/Enqueue All, current-media
-  favorite toggle and tag add, contract-dimension thumbnail placeholder cards
-  with progress/resume text, and per-item Play/Enqueue/Favorite actions.
-  History shows Clear History with a two-step confirm arm, a Continue Watching
+  plus queue sort/reverse/deduplicate and per-item move-up/move-down controls
+  in the queue section. Each tab is gated only by normalized canonical
+  `parityFeatures` (legacy `p2Capabilities` aliases are converted only when the
+  canonical feature list is empty, so canonical precedence is honored) and
+  shows the unavailable explanation when disabled; cross-group handlers such as
+  favorite/search Play/Enqueue check every required group flag before
+  dispatching `play_library_item`/`enqueue_library_item`/playlist actions.
+  Library offers picker import copied into `${filesDir}/library` followed by
+  `scan_library_folder`, rescan-all/rescan/remove per folder, grid/list toggle
+  (3 columns on wide layouts, 2 on phone), search/kind/watched/sort/tag
+  filters, matched count, Play All/Enqueue All, current-media favorite toggle,
+  tag add and tag removal, contract-dimension thumbnail placeholder cards with
+  progress/resume text, and per-item Play/Enqueue/Favorite actions. History
+  shows Clear History with a two-step confirm arm, a Continue Watching
   subsection, progress/resume detail, and Play/Enqueue/Remove per entry. Saved
   provides playlist name create/rename, Save Queue with an explicit overwrite
-  toggle, M3U import/export, built-in/custom smart-playlist Play/Enqueue,
-  playlist Play/Enqueue/Add Current/Rename/Delete and item Play/Remove.
-  Favorites provides current-media toggle, search/clear, Play All/Enqueue All,
-  and per-entry Play/Enqueue/Remove. Search merges all categories with
-  localized Prism category labels and Play/Enqueue (saved-playlist hits route
-  to playlist actions). New `TextInput` controls set `textInputFocused` on
-  focus/blur and picker flows set `pickerActive`, preserving the existing
-  shortcut focus guard; all new UI strings use Prism catalog ids or explicit
-  `ohos.*` local keys (see the requests below), and surfaces use the existing
-  Prism accent/surface helpers rather than divergent colors.
+  toggle, M3U import/export, built-in/custom smart-playlist Play/Enqueue, a
+  custom smart-playlist create/edit/delete editor (name, query, tags, media
+  kind, watched/resume state, sort and limit), playlist Play/Enqueue/Add
+  Current/Rename/Delete and item Play/Remove. Favorites provides current-media
+  toggle, search/clear, Play All/Enqueue All, and per-entry Play/Enqueue/Remove.
+  Search merges all categories with localized Prism category labels and
+  Play/Enqueue (saved-playlist hits route to playlist actions). Import/export
+  and smart-playlist save flows inspect returned events (including localized
+  OSD error keys) and only show success messages when no error/failed status was
+  produced. All mutable `ForEach` projections use composite key helpers
+  (`libraryFolderKey`, `libraryItemKey`, `historyEntryKey`,
+  `smartPlaylistKey`, `customSmartPlaylistKey`, `savedPlaylistKey`,
+  `savedPlaylistItemKey`, `favoriteKey`, `globalSearchHitKey`) that include
+  displayed mutable fields (counts, favorite, tags, resume/progress, thumbnail,
+  probe, updated_at, items) so ArkUI re-renders after edits/deletes. New
+  `TextInput` controls (including the smart-playlist editor) set
+  `textInputFocused` on focus/blur and picker flows set `pickerActive`,
+  preserving the existing shortcut focus guard; all new UI strings use Prism
+  catalog ids (including the shared W-A2 keys merged via Prism PR #149) or
+  explicit `ohos.*` local keys (see the requests below), and surfaces use the
+  existing Prism accent/surface helpers rather than divergent colors. OSD
+  events with additive `message_key`/`message_args` localize content/queue
+  feedback in English and `简体中文`.
 
 ### In-app theme and locale switching
 
@@ -429,9 +470,12 @@ artifact location (directory ignored by git).
   `Exempt*` degrade keys) with matching English and `简体中文` values; the few
   OHOS-only additions not yet in the Prism catalog are explicitly namespaced
   `ohos.*` (subtitle use/active/apply/unsupported-format, shortcuts show/hide,
-  focus-next, platform limitations, and W-A2 content keys for remove/delete/
-  add-current/import/scan/no-current-media/M3U errors) and are pending a Prism
-  catalog addition via Helm. Switching language updates P2 sections/controls immediately and
+  focus-next, platform limitations, and queue move-up/move-down) and are
+  pending a Prism catalog addition via Helm; the W-A2 generic content keys
+  (`Remove`, `Delete`, `AddCurrent`, `ImportMedia`, `ImportComplete`,
+  `ImportFailed`, `ScanFailed`, `NoCurrentMedia`, `UnsupportedM3u`,
+  `PlaylistImportFailed`) were merged in Prism PR #149 and are now consumed by
+  their shared catalog ids. Switching language updates P2 sections/controls immediately and
   `system` resolves through the `locale_probe` OHOS resource (`base=en`,
   `zh_CN=zh_cn`). P1 resource strings remain selected by the OS locale (in-app
   switching fully covers the P2 theme/locale, subtitle, shortcut and exemption
@@ -506,9 +550,11 @@ artifact location (directory ignored by git).
   (with conservative legacy fallbacks for old payloads): network and track gating
   use the feature ids; subtitle discovery/styling, theme/locale and shortcut
   controls disable with an explanation when their flags are absent; W-A2
-  library/history/playlist/favorite/search controls use their canonical flags
-  (with legacy P2 fallback for old payloads) and disable with an explanation
-  when absent; exemption claims are logged and kept denied.
+  library/history/playlist/favorite/search controls derive flags only from the
+  normalized canonical parity list (legacy P2 aliases are converted only when
+  the canonical list is empty), cross-group actions require all involved group
+  flags, and disabled controls show an explanation; exemption claims are logged
+  and kept denied.
 - Exempt items are never hidden by absence: the shell always renders a
   `Platform limitations` panel with disabled controls and Prism degrade
   explanation key ids (`ExemptShadersTitle/Unavailable/Hint`,
@@ -632,7 +678,7 @@ installed):
   exit 0 (only workspace pre-existing `lumina-mobile-core` missing `[lints]` manifest warning).
 - `cargo test -p lumina-backend-ohos -p lumina-ohos-bridge --locked`: exit 0;
   6 backend unit tests + 27 backend contract tests + 10 bridge contract tests +
-  9 wire contract tests + 9 W-A2 `content_contract` tests passed (the NAPI bridge
+  9 wire contract tests + 12 W-A2 `content_contract` tests passed (the NAPI bridge
   cdylib has `test = false`, so its coverage is compile/Clippy via `--all-targets`;
   pure `BridgeEventAssembler`/content projections used by the NAPI layer are covered
   by backend tests).
@@ -778,6 +824,10 @@ catch and surface errors via log/message/prompt without crashing.
   - `{"action":"shortcut","id":"<shortcut id>"}` — unknown ids fail with
     `invalid_action:`; window/navigation ids validate and return no controller
     events (handled by ArkTS); controller ids execute the mapped action
+  - Queue P2 actions: `{"action":"sort_queue","sort_by":"title_asc"|"title_desc"|"duration_asc"|"duration_desc"}`,
+    `{"action":"reverse_queue"}`, `{"action":"deduplicate_queue"}` and
+    `{"action":"move_playlist_item","from":<usize>,"to":<usize>}` route to the
+    shared `PlaybackController` queue methods.
   - W-A2 additive content actions: the media library actions (`list_library_folders`,
     `add_library_folder {path}`, `remove_library_folder {id}`,
     `scan_library_folder {folder_id?|path?}`, `apply_library_scan {folder_id, items}`,
@@ -844,7 +894,9 @@ Subtitle/path inputs accept absolute sandbox paths or local `file://` URIs only.
 
 `pollEvents()` returns `{"events":[BridgeEvent...]}` with `event` tags
 `state_changed`, `playlist_changed`, `history_changed`, `saved_playlists_changed`,
-`library_changed`, `favorites_changed`, `osd` (`kind`, `text`), `notice` (`text`),
+`library_changed`, `favorites_changed`, `osd` (`kind`, `text`, plus additive
+`message_key`/`message_args` Prism `Osd*` i18n key ids for content/queue
+feedback; both omitted when absent for legacy wire compatibility), `notice` (`text`),
 `sleep_quit`, `sleep_suspend`, `sleep_lock`, plus additive P2 events
 `subtitles_discovered` (`candidates`) and `subtitle_cue_changed` (`text`,
 `start_secs`, `end_secs`, nullable clear event).
@@ -870,7 +922,8 @@ and the W-A2 flattened snake_case content fields `is_favorite`,
 `global_search_query`, `global_search`, `smart_playlists` and
 `custom_smart_playlists`. Old payloads missing those fields decode to empty
 lists, `library_scan.status = "idle"`, default filter limit `500` and history
-limit `200`. `capabilities()` advertises `resize_viewport`, `set_audio_track` and
+limit `200`; content projections are bounded/cached as described in the W-A2
+section. `capabilities()` advertises `resize_viewport`, `set_audio_track` and
 `set_subtitle_track` in `supported_commands`.
 
 ## Shell behavior
@@ -1048,26 +1101,38 @@ limit `200`. `capabilities()` advertises `resize_viewport`, `set_audio_track` an
   scans, sandbox SQLite/`config.toml` behavior across process death, AVPlayer
   resume-start timing, M3U reload timing, actual thumbnail pixels (bridge
   exposes contract dimensions/time buckets with `available: false` and ArkTS
-  draws placeholder tiles; native frame extraction is not implemented), and
-  new ArkUI content browser interaction/rendering/scroll/focus behavior.
+  draws placeholder tiles; native frame extraction is not implemented),
+  M3U relative entries resolving under `${filesDir}/playlists/` after the
+  copy-only picker import, per-250ms content projection performance/bounds
+  (`ContentSnapshotCache` invalidation and `MAX_*_PROJECTION` caps are host-tested
+  but device frame-time/memory behavior is UNVERIFIED), and new ArkUI content
+  browser interaction/rendering/scroll/focus and mutable ForEach re-render
+  behavior (keys are contract-tested and compiled in CI; device re-render
+  behavior remains unverified).
 - W-A2 shared-contract boundary: no shared crate, root manifest, `Cargo.lock`,
   workflow or shared doc was modified. The bridge consumes Compass's
   `LibraryDb`/`LibraryScan`/`Config`/`AppPaths`/`ParityFeature` APIs, Keel's
   `UiP2PlatformCapabilities`/`LibraryScanStatus`/`VideoProbeMetadata`/thumbnail
   helpers, and Prism catalog ids/theme helpers; serde DTOs mirror the
-  serde-free mobile models with identifier-locking tests. Prism catalog
-  additions pending via Helm: generic `Remove`, `Delete`, `AddCurrent`,
-  `ImportMedia`, `ImportComplete`, `ImportFailed`, `ScanFailed`,
-  `NoCurrentMedia`, `UnsupportedM3u`, `PlaylistImportFailed` (currently served
-  by the explicit `ohos.*` local keys above). `docs/OHOS.md` remains planned
-  (Beacon/Helm); proposed W-A2 content should be reported in the PR notes.
+  serde-free mobile models with identifier-locking tests. The 10 generic W-A2
+  Prism keys (`Remove`, `Delete`, `AddCurrent`, `ImportMedia`, `ImportComplete`,
+  `ImportFailed`, `ScanFailed`, `NoCurrentMedia`, `UnsupportedM3u`,
+  `PlaylistImportFailed`) merged in Prism PR #149 and are consumed by their
+  shared ids; remaining Prism catalog requests via Helm are queue reorder labels
+  (`MoveUp`/`MoveDown` equivalents, currently `ohos.queue.moveUp`/
+  `ohos.queue.moveDown`) plus the existing A1 local keys. `docs/OHOS.md` has
+  landed on main (Beacon-owned); W-A2 details are documented here for Beacon
+  sync without editing shared docs.
 - Shared-contract coverage: the OHOS crates consume the merged
   `lumina-mobile-core` parity/exemption/FFI/degrade contracts (dependency edges
   landed on main) and contract tests decode the emitted capability payload
   through `UiMobileCapabilitiesWire`; the serde subtitle DTOs keep the additive
-  `outline_size` field and mirror the mobile-core enum/preset ids. `docs/OHOS.md`
-  remains planned (Beacon/Helm); proposed content is reported to Helm/Beacon in
-  the PR notes.
+  `outline_size` field and mirror the mobile-core enum/preset ids, and the W-A2
+  content/queue contracts are covered by `content_contract` (wire shapes, scan/
+  persistence, resume rules, OSD localization keys, cache invalidation, queue
+  ops, overwrite replacement, localization/call-site parity and UI key/gating
+  tokens). `docs/OHOS.md` has landed on main (Beacon-owned); proposed content is
+  reported to Helm/Beacon in the PR notes.
 - T4 alignment limitations: `HostBridge`/`HostSession` adoption, structured
   `MobileError` error-code fields, and shared crate `UiCapabilitySnapshot` parsing are
   not wired into the bridge runtime; capabilities expose the additive
