@@ -66,6 +66,7 @@
 //!         title: snapshot.title.clone(),
 //!         artist: /* snapshot metadata or tag fallback */,
 //!         album: /* snapshot metadata or tag fallback */,
+//!         artwork: art_url.map(str::to_string),
 //!         playback_status: windows::smtc::SmtcPlaybackStatus::from(snapshot.status),
 //!         position_secs: snapshot.display_position(),
 //!         duration_secs: snapshot.display_duration(),
@@ -81,9 +82,23 @@
 //! ```
 //!
 //! `update` normalizes/sanitizes state through [`smtc_logic`] and skips all
-//! WinRT calls when nothing significant changed (metadata, playback status,
-//! duration, rate, or position drift beyond [`smtc_logic::POSITION_REFRESH_SECS`]).
-//! Even on significant updates it only touches the changed WinRT properties.
+//! WinRT calls when nothing significant changed (metadata, artwork, playback
+//! status, duration, rate, or position drift beyond
+//! [`smtc_logic::POSITION_REFRESH_SECS`]). Even on significant updates it only
+//! touches the changed WinRT properties.
+//!
+//! # Artwork / `Storage_Streams` status
+//!
+//! [`SmtcState::artwork`] is sanitized and included in metadata change
+//! detection, so artwork changes force a metadata refresh. The actual WinRT
+//! `DisplayUpdater::SetThumbnail(RandomAccessStreamReference)` call requires
+//! the `Storage_Streams` feature on the Windows `windows` crate dependency
+//! (`crates/lumina-platform/Cargo.toml`, Compass-owned) and shared
+//! `PlatformBridge::update` `art_url` forwarding (Compass-owned `lib.rs`).
+//! Both are pending Compass PR #131; once enabled, apply the sanitized
+//! artwork via `Windows::Foundation::Uri` +
+//! `Windows::Storage::Streams::RandomAccessStreamReference::CreateFromUri`
+//! (and clear it when `artwork` is `None`) inside [`apply_metadata`].
 
 use std::ffi::c_void;
 use std::sync::Mutex;
@@ -570,6 +585,10 @@ fn apply_metadata(
                 .map_err(|err| windows_error("set video subtitle", err))?;
         }
     }
+    // Thumbnail application (`DisplayUpdater::SetThumbnail`) is intentionally
+    // deferred until `Storage_Streams` is enabled on the Windows `windows`
+    // crate dependency; `SmtcState::artwork` already participates in metadata
+    // change detection so adding it is a localized follow-up.
     inner
         .updater
         .Update()

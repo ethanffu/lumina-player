@@ -42,6 +42,15 @@ exact shared-layer requests. It does not modify shared crates, Cargo manifests/l
 `lumina-app`, assets/packaging or workflow files; real Windows 10/11 device/runtime behavior
 remains **UNVERIFIED**.
 
+This Windows follow-up PR (item 48) lands the Rudder-owned
+`crates/lumina-backend-mpv/src/renderer_windows.rs` WGL/OpenGL FBO + double-PBO renderer
+implementation (Chord wiring pending; Windows still uses the software renderer until wired), adds
+`SmtcState::artwork` with pure sanitization/change detection in `smtc_logic.rs` (shared
+`art_url` forwarding and `Storage_Streams` `SetThumbnail` remain pending Compass PR #131), and
+documents the GPUI 0.3.0 force-enabled `windows-manifest` limitation as a tracked open item. It
+does not modify shared crates, Cargo manifests/lockfile or workflows; Windows runtime behavior
+remains **UNVERIFIED**.
+
 ## Merged work map
 
 | PR | Change |
@@ -101,12 +110,14 @@ remains **UNVERIFIED**.
 - **Cross-platform gating:** `lumina-backend-mpv` gates EGL/GL dependencies and `renderer_egl`
   to Linux desktop; other targets use the cross-platform software renderer (`renderer_sw.rs`,
   `MPV_RENDER_API_TYPE_SW`). On non-Linux targets `lumina-app` selects `gpui_platform` without
-  Wayland/X11 features. On Windows the software renderer is the only renderer until a
-  Rudder-owned `renderer_windows.rs` lands; GLSL shaders (`glsl-shaders` needs a GPU VO), deband,
-  motion interpolation, HDR/tone-mapping presentation (8-bit `bgra`/`bgr0` output only) and the
-  audio visualizer feed (Unix-FIFO-only `analysis.rs`, no-op on non-Unix) are **not functional**
-  on the Windows software renderer even though `PlaybackCapabilities::desktop_full` still
-  advertises them (shared capability-gating request below).
+  Wayland/X11 features. On Windows the software renderer remains the active renderer because the
+  Rudder-owned `renderer_windows.rs` (WGL/OpenGL FBO + double PBO) has landed but its Chord-owned
+  `lib.rs`/`engine/mod.rs` wiring and GPU `RendererKind::WglPbo` variant are still pending; GLSL
+  shaders (`glsl-shaders` needs a GPU VO), deband, motion interpolation, HDR/tone-mapping
+  presentation (8-bit `bgra`/`bgr0` output only) and the audio visualizer feed (Unix-FIFO-only
+  `analysis.rs`, no-op on non-Unix) are **not functional** on the Windows software renderer even
+  though `PlaybackCapabilities::desktop_full` still advertises them (shared capability-gating
+  request below).
 - **libmpv linking:** `libmpv2-sys 4.0.1` uses pregenerated bindings and emits
   `cargo:rustc-link-lib=mpv` with no pkg-config/header probe, so Windows linking needs a
   provisioned import library (`mpv.lib` / `libmpv.dll.a`) and a runtime `libmpv-2.dll` next to
@@ -155,23 +166,35 @@ remains **UNVERIFIED**.
 - **Resource embedding:** `crates/lumina-app/build.rs` compiles
   `assets/windows/lumina-player.rc` via the Windows-only `embed-resource` build dependency; the
   `.rc` contains only the `.ico` and `VERSIONINFO` resources. GPUI's default `windows-manifest`
-  feature embeds the single application manifest (`gpui/resources/windows/gpui.rc`); Lumina's
-  `.rc` must not embed a second `RT_MANIFEST` resource (duplicate `MANIFEST` resource causes
+  feature embeds the single application manifest (`gpui/resources/windows/gpui.manifest.xml`);
+  Lumina's `.rc` must not embed a second `RT_MANIFEST` resource (duplicate `MANIFEST` resource causes
   `CVTRES` `CVT1100` / `LNK1123` at link time). The unused draft
   `assets/windows/lumina-player.manifest` was removed; the active manifest is GPUI's (`asInvoker`,
   Windows 10 `supportedOS`, PerMonitorV2, `SegmentHeap`, Common-Controls v6), so the earlier draft's
   `longPathAware`/UTF-8 `activeCodePage`/root `assemblyIdentity` settings are not embedded unless
   GPUI's manifest is customized upstream.
-  - **Open item — re-add manifest settings via an upstream-compatible single manifest:** the
-    draft manifest removed in PR #78 carried `longPathAware` (`true`), `activeCodePage` (`UTF-8`)
-    and a root `assemblyIdentity` (alongside the GPUI-supplied manifest entries). These settings
-    remain absent on `main`; they must be re-added later through a single-manifest mechanism
-    compatible with upstream (for example customizing GPUI's manifest, or another single-manifest
-    approach), **not** by re-embedding an `RT_MANIFEST` resource in
-    `assets/windows/lumina-player.rc`. Lumina's `.rc` embeds only icon/`VERSIONINFO`; a second
-    manifest resource causes duplicate `MANIFEST` link failures (`CVTRES` `CVT1100` / `LNK1123`).
-    Until then, long-path (>260 characters) behavior, UTF-8 active code page assumptions and any
-    explicit assembly identity remain unverified on Windows 10/11 devices.
+  - **Open item — re-add manifest settings via an upstream-compatible single manifest (blocked
+    by GPUI 0.3.0 force-enabled `windows-manifest`):** the draft manifest removed in PR #78
+    carried `longPathAware` (`true`), `activeCodePage` (`UTF-8`) and a root `assemblyIdentity`
+    (alongside the GPUI-supplied manifest entries). These settings remain absent on `main`.
+    **GPUI 0.3.0 limitation:** GPUI's default `windows-manifest` feature embeds the single
+    `RT_MANIFEST` from `gpui`'s `resources/windows/gpui.manifest.xml`; the feature is
+    force-enabled through transitive default features (`gpui-component`, `gpui-base`,
+    `gpui-kit-assets`, `gpui_platform`, `gpui_platform_windows`), so workspace
+    `default-features = false` cannot disable it. Adding a duplicate `RT_MANIFEST` resource in
+    `lumina-app/build.rs` (or `assets/windows/lumina-player.rc`) recreates `CVTRES` `CVT1100` /
+    `LNK1123` link failures, and no GPUI manifest file exists in a Compass-owned repository path
+    to edit directly. **Exact needed change (tracked open item pending upstream GPUI or Helm
+    decision):** either (a) upstream GPUI customizes `resources/windows/gpui.manifest.xml` adding
+    `longPathAware` (2016 `WindowsSettings`), UTF-8 `activeCodePage` (2019 `WindowsSettings`) and
+    a root `assemblyIdentity` (`type="win32" name="io.github.ethanffu.LuminaPlayer"
+    version="<workspace 4-part version>" processorArchitecture="*"`) while preserving
+    `asInvoker`, Windows 10 `supportedOS`, `PerMonitorV2`, `SegmentHeap` and Common-Controls v6,
+    or (b) vendor/patch the GPUI crates to disable `windows-manifest` and embed that single
+    manifest from `lumina-app/build.rs`. **Do not** re-embed an `RT_MANIFEST` resource in
+    `assets/windows/lumina-player.rc`: Lumina's `.rc` embeds only icon/`VERSIONINFO`. Until this
+    open item is resolved, long-path (>260 characters) behavior, UTF-8 active code page
+    assumptions and any explicit assembly identity remain unverified on Windows 10/11 devices.
 - **Shared Windows fixes merged in PR #22:** `lumina-core/src/playlist.rs` encodes drive paths
   as `file:///C:/...` and UNC paths as `file:////server/share/...`, decodes
   `file:///C:/...`, `file://localhost/C:/...`, UNC/verbatim forms and normalizes separators;
@@ -185,7 +208,8 @@ remains **UNVERIFIED**.
     compile a no-op `AnalysisControl` stub, so the audio visualizer feed is inactive on Windows.
   - The Windows software renderer is SDR 8-bit `bgra`/`bgr0` only: GLSL shader chains, deband,
     motion interpolation, HDR/tone-mapping presentation and the visualizer are not functional
-    on Windows until `renderer_windows.rs` and the Windows analysis branch land. The backend
+    on Windows until `renderer_windows.rs` is wired (implementation landed in item 48, Chord
+    wiring pending) and the Windows analysis branch lands. The backend
     still reports `PlaybackCapabilities::desktop_full` (all `BackendFeature`s), so UI menus and
     settings currently appear enabled; treat those features as non-functional on Windows and
     expect the capability-honesty shared request below to hide/disable them.
@@ -195,9 +219,14 @@ remains **UNVERIFIED**.
     C numeric locale must be verified at runtime on Windows.
   - `lumina-platform/src/dialog.rs` uses `rfd` for native dialogs; Windows dialog behavior is
     unverified on a device.
-  - No `crates/lumina-backend-mpv/src/renderer_windows.rs` (planned WGL/ANGLE) exists yet; the
-    pilot uses the shared software renderer plus `hwdec=auto-safe` (explicit `D3d11va`
-    capability/enum work remains a shared contract item per `docs/OWNERSHIP.md`).
+  - `crates/lumina-backend-mpv/src/renderer_windows.rs` (WGL/OpenGL FBO + double-PBO) now exists
+    as a Rudder-owned module implementing the `EngineRenderer`/`hooks.rs` contract (hidden WGL
+    context, async double-PBO readback, `Err(String)` fallback, clean `Drop`, pure/context unit
+    tests), but it is not yet declared or wired by Chord (`lib.rs`, `engine/mod.rs`, GPU
+    `RendererKind::WglPbo`, `create_renderer` Windows arm), so Windows still uses the shared
+    software renderer plus `hwdec=auto-safe` and GPU rendering runtime behavior remains
+    **UNVERIFIED** (explicit `D3d11va` capability/enum work remains a shared contract item per
+    `docs/OWNERSHIP.md`).
 
 ### Implemented Windows modules (`crates/lumina-platform/src/windows/**`)
 
@@ -216,7 +245,7 @@ compiled on Linux via `#[path]` in integration tests (and recompiled/run on Wind
 | `tray` / `tray_logic` (#40, P3) | `TrayService::{start, update, is_watcher_active, shutdown}` on a dedicated hidden top-level window thread (created without `WS_VISIBLE`, never shown, and not an `HWND_MESSAGE` message-only window so Explorer broadcasts reach it) using `Shell_NotifyIconW`; menu actions Show/Hide, Play/Pause, Next, Previous and Quit map to `PlatformCommand`; localized tooltip/menu labels. Loads the app icon through `app_icon::AppIcon`, registers `RegisterWindowMessageW("TaskbarCreated")` and re-adds the icon with the latest/last state when the broadcast arrives (Explorer-restart recovery remains device-UNVERIFIED), and falls back to `NIM_ADD` when `NIM_MODIFY` fails. Pure message-dispatch/menu/icon logic tested by `tests/windows_tray_notify_logic.rs`. |
 | `notify` / `notify_logic` (#40, P3) | `DesktopNotifier::{start, start_with_commands, notify, shutdown}` presenting track changes as `Shell_NotifyIconW` balloons (`NIF_INFO`) anchored to a hidden top-level window (never shown, not message-only so broadcasts reach it); best-effort (never panics), localized fallback formatting and Win32 buffer truncation. Uses `app_icon::AppIcon`, registers `TaskbarCreated` to reset the hidden anchor when the broadcast arrives (Explorer-restart recovery remains device-UNVERIFIED), and handles balloon callback clicks (`NIN_BALLOONUSERCLICK` / legacy `WM_LBUTTONUP`) to send `PlatformCommand::Raise` when started with a command sender (`start_with_commands`). `PlatformBridge` still calls `start()` without a sender (shared request below), so click-to-raise is inactive in the app until wired. Balloons do not display artwork (`ARTWORK_PATH_SUPPORTED = false`); WinRT toasts are deferred pending Compass-owned `windows` crate features. Pure message-dispatch/formatting/click logic tested by `tests/windows_tray_notify_logic.rs`. |
 | `watcher` / `watcher_logic` (#35, P3) | `LibraryWatcher::{start, start_with_debounce, set_folders, shutdown}` using the `notify` crate recursive Windows watcher with a ~1.5 s debounce; emits `PlatformCommand::LibraryFolderChanged`. Resolves `MetadataExt::file_attributes` for event paths and their ancestors below the watched root and ignores `FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM` entries (in addition to dot-prefixed components); injectable via `record_event_changes_with_attributes`/`WatchPathInfo`. Pure logic covers debounce, case-insensitive Windows root containment (including UNC/verbatim paths), hidden attributes/paths and event normalization (`tests/windows_watcher_logic.rs`); a Windows-only unit test in `watcher.rs` covers hidden/system ancestor directories and watched-root exclusion. |
-| `smtc` / `smtc_logic` (#44, P3) | `SmtcService::{start(hwnd, sender), update, update_with_media_type, shutdown}` obtains controls via `CLSID_SystemMediaTransportControlsInterop::GetForWindow` on a COM STA, updates metadata/playback status/timeline/rate only on significant changes, maps hardware/UI buttons (Play, Pause, Stop, Next, Previous) to `PlatformCommand`, and reports non-fatal classified errors. Also forwards `PlaybackPositionChangeRequested` → `SetPositionMicros`, `PlaybackRateChangeRequested` → `SetRate` (clamped), `ShuffleEnabledChangeRequested` → `SetShuffle`, and `AutoRepeatModeChangeRequested` → `SetLoopStatus` best-effort; SMTC has no volume-change-request event. `update` defaults to `SmtcMediaType::Music`; `update_with_media_type` accepts `Video` (title + artist/album subtitle, always written/cleared when absent) once the shared contract forwards media kind. Pure logic tested by `tests/windows_smtc_logic.rs`. Artwork via `Storage_Streams` remains deferred. |
+| `smtc` / `smtc_logic` (#44, P3) | `SmtcService::{start(hwnd, sender), update, update_with_media_type, shutdown}` obtains controls via `CLSID_SystemMediaTransportControlsInterop::GetForWindow` on a COM STA, updates metadata/playback status/timeline/rate only on significant changes, maps hardware/UI buttons (Play, Pause, Stop, Next, Previous) to `PlatformCommand`, and reports non-fatal classified errors. Also forwards `PlaybackPositionChangeRequested` → `SetPositionMicros`, `PlaybackRateChangeRequested` → `SetRate` (clamped), `ShuffleEnabledChangeRequested` → `SetShuffle`, and `AutoRepeatModeChangeRequested` → `SetLoopStatus` best-effort; SMTC has no volume-change-request event. `update` defaults to `SmtcMediaType::Music`; `update_with_media_type` accepts `Video` (title + artist/album subtitle, always written/cleared when absent) once the shared contract forwards media kind. Pure logic tested by `tests/windows_smtc_logic.rs`. `SmtcState::artwork: Option<String>` (default `None`) is sanitized/normalized by `smtc_logic::sanitize_artwork_url` (trim, reject empty/control chars/unsupported schemes, normalize Windows drive/UNC/POSIX paths to percent-encoded `file://` URIs, accept `file://`/`http://`/`https://`) and included in metadata/significant change detection so artwork changes trigger a metadata update. Actual `DisplayUpdater::SetThumbnail` via `Storage_Streams` remains gated on Compass PR #131 (`windows` crate feature + shared `art_url` forwarding). |
 
 ## Rollout status (Phase A/B/C)
 
@@ -350,15 +379,18 @@ are committed to the repository; ffmpeg and yt-dlp remain optional user-provisio
 
 - **UI:** reuse `lumina-ui` on GPUI's Windows backend (present).
 - **Playback:** reuse `lumina-backend-mpv` with the shared software renderer and
-  `hwdec=auto-safe`; a later Rudder-owned
-  `crates/lumina-backend-mpv/src/renderer_windows.rs` (WGL/ANGLE FBO+PBO) would wire through
-  Compass-owned `lib.rs`/engine cfg points. Explicit `D3d11va` capability/enum work remains a
-  shared contract item per `docs/OWNERSHIP.md`.
+  `hwdec=auto-safe`; Rudder-owned `crates/lumina-backend-mpv/src/renderer_windows.rs`
+  (WGL/OpenGL FBO + double PBO) has landed but still needs Chord-owned `lib.rs`/`engine/mod.rs`
+  wiring and a GPU `RendererKind::WglPbo` variant, so Windows keeps the software renderer until
+  that lands. Explicit `D3d11va` capability/enum work remains a shared contract item per
+  `docs/OWNERSHIP.md`.
 - **Platform integration:** all pilot modules (named-pipe IPC, SMTC/media keys, tray,
   notifications, idle inhibit via `SetThreadExecutionState`, power actions, always-on-top and
   library watching) are merged and wired behind `PlatformBridge`/`PlatformCommand`/
-  `PlatformError`. Remaining gaps are runtime validation, SMTC artwork (`Storage_Streams`), and
-  optional Windows-native audio-analysis/font/locale work.
+  `PlatformError`. Remaining gaps are runtime validation, SMTC artwork (Rudder-owned
+  `SmtcState::artwork` field/sanitization/change detection landed; shared `art_url` forwarding
+  and `Storage_Streams` `SetThumbnail` pending Compass PR #131), and optional Windows-native
+  audio-analysis/font/locale work.
 - **App wiring:** `lumina-app` attaches SMTC to the window, embeds Windows resources and uses
   the GUI subsystem for release builds (PR #22, #60). `packaging/windows/check-version-parity.sh`
   now checks the workspace version against `assets/windows/lumina-player.rc` and the optional tag
@@ -374,7 +406,7 @@ are committed to the repository; ffmpeg and yt-dlp remain optional user-provisio
 
 | Owner | Windows-relevant paths |
 | :--- | :--- |
-| **Rudder** (Windows lead) | Modules under `crates/lumina-platform/src/windows/**`, planned `crates/lumina-backend-mpv/src/renderer_windows.rs`, `crates/lumina-app/src/windows.rs` / `src/platform/windows/**`; `assets/windows/**`, `packaging/windows/**`, `docs/WINDOWS.md`, `.github/workflows/release-windows.yml` (unsigned skeleton). |
+| **Rudder** (Windows lead) | Modules under `crates/lumina-platform/src/windows/**`, `crates/lumina-backend-mpv/src/renderer_windows.rs`, `crates/lumina-app/src/windows.rs` / `src/platform/windows/**`; `assets/windows/**`, `packaging/windows/**`, `docs/WINDOWS.md`, `.github/workflows/release-windows.yml` (unsigned skeleton). |
 | **Compass** (shared foundation/quality) | `crates/lumina-core/**`, `crates/lumina-ui/**`, shared `crates/lumina-platform/{Cargo.toml,src/lib.rs,src/dialog.rs,src/power.rs,src/ipc.rs}`, shared `crates/lumina-backend-mpv` files, `crates/lumina-app/{build.rs,Cargo.toml,src/main.rs}`, root `Cargo.toml`/`Cargo.lock`, `.github/workflows/*`, shared docs, `assets/icons/**`. Platform bots request changes via Helm; Compass writes them. |
 | **Anchor** | Linux modules and `packaging/**` Linux content, `.github/workflows/release-linux.yml`, `.github/scripts/check-release-versions.sh` (cross-platform parity additions via Helm). |
 | **Tiller / Lantern** | macOS (`packaging/macos`, `assets/macos`, `docs/MACOS.md`) and HarmonyOS paths; Windows work does not touch them. |
@@ -557,7 +589,9 @@ this docs PR edits only that file.
       PerMonitorV2/DPI, `supportedOS` and `asInvoker` from the GPUI manifest; confirm the
       executable links without a duplicate `MANIFEST` resource (`CVT1100`/`LNK1123`). Note that the
       removed draft manifest's `longPathAware`, UTF-8 `activeCodePage` and root `assemblyIdentity`
-      are not embedded unless GPUI's manifest is customized upstream. Confirm release double-click
+      are not embedded unless GPUI's manifest is customized upstream (GPUI 0.3.0 force-enables
+      its `windows-manifest` default feature through transitive default features; see the tracked
+      open item above for the exact upstream/vendored-GPUI change). Confirm release double-click
       shows no console window while debug builds keep the console and CLI diagnostics.
 - [ ] Clean-VM portable zip smoke test (`stage-windows-portable.sh`): staged
       `Lumina Player/{lumina-player.exe,libmpv-2.dll,LICENSE,NOTICE}` and zip layout; window
@@ -600,8 +634,9 @@ this docs PR edits only that file.
       dual primaries, and a sustained idle ping run with bounded resources.
 - [ ] SMTC/media keys: Windows Now Playing overlay, lock screen and hardware media keys; metadata,
       playback status, timeline and rate updates; button events map to play/pause/stop/next/
-      previous; COM/STA attach on the UI thread and clean shutdown. SMTC artwork
-      (`Storage_Streams`) is deferred/unverified.
+      previous; COM/STA attach on the UI thread and clean shutdown. SMTC artwork forwarding and
+      `Storage_Streams` `SetThumbnail` remain deferred/unverified (Rudder `SmtcState::artwork`
+      sanitization/change detection landed; shared `art_url` forwarding/`Storage_Streams` pending).
 - [ ] Tray and notifications: tray icon/menu/actions/tooltip/localized labels, Explorer restart
       re-add, `is_watcher_active`; track-change balloon notifications render via the hidden
       anchor icon with expected truncation and no artwork.
@@ -926,10 +961,17 @@ executes it on a real Windows 10/11 x64 host/device and records the evidence.
   (`winver`/`systeminfo`), session type (local console or RDP), x64 host, test commit SHA,
   artifact SHA-256, exact steps and observed result for every run.
 - **Known P2 limitations and deferred items (record honestly, not as regressions):**
-  - **SMTC artwork (`Storage_Streams`) is deferred.** Now Playing shows sanitized metadata and a
-    timeline only; no artwork/thumbnail or app media id is pushed. `SmtcService::update` defaults
-    to `Music` because the shared `PlatformBridge::update`/`SmtcState` contract lacks a media-kind
-    field; `update_with_media_type(SmtcMediaType::Video)` is implemented and tested but the shared
+  - **SMTC artwork (`Storage_Streams` / shared `art_url` forwarding) remains deferred.**
+    `SmtcState` now carries `artwork: Option<String>` (Default `None`), sanitized/normalized via
+    `smtc_logic::sanitize_artwork_url` and compared as part of metadata/significant change
+    detection (pure tests in `windows_smtc_logic.rs`), but shared `PlatformBridge::update` still
+    discards `art_url` in the Windows arm (`let _ = (playlist, art_url);`, Compass PR #131 open
+    at the time of writing) and `crates/lumina-platform/Cargo.toml` still lacks the
+    `Storage_Streams` feature on `windows 0.61`, so `DisplayUpdater::SetThumbnail` is not called
+    yet; Now Playing shows sanitized metadata and a timeline only, with no artwork/thumbnail or
+    app media id. `SmtcService::update` defaults to `Music` because the shared
+    `PlatformBridge::update`/`SmtcState` contract lacks a media-kind field;
+    `update_with_media_type(SmtcMediaType::Video)` is implemented and tested but the shared
     Windows arm still does not forward video/audio kind or `art_url` (request below). Verify
     missing artwork as the expected deferred behavior.
   - **"Follow System" language uses POSIX environment variables only.**
@@ -968,12 +1010,16 @@ executes it on a real Windows 10/11 x64 host/device and records the evidence.
     `mini_player_always_on_top` is true (default) and exit restores the pre-Mini pin state;
     pin toggles made while inside Mini are discarded on exit by design. Verify the OSD and
     actual z-order against another window.
-  - **GPUI-supplied manifest settings remain open.** `longPathAware`, UTF-8 `activeCodePage` and
-    root `assemblyIdentity` from the removed draft manifest are not embedded unless GPUI's
-    manifest is customized upstream (see the open item above). Long paths (>260 characters),
-    UTF-8 active-code-page assumptions and assembly identity remain UNVERIFIED on Windows
-    10/11 devices. Release workflow gates, unsigned-only artifacts and signing/store/winget
-    deferrals above remain unchanged.
+  - **GPUI-supplied manifest settings remain open (GPUI 0.3.0 force-enabled `windows-manifest`).**
+    `longPathAware`, UTF-8 `activeCodePage` and root `assemblyIdentity` from the removed draft
+    manifest are not embedded because GPUI 0.3.0's `windows-manifest` feature is force-enabled
+    through transitive default features and workspace `default-features = false` cannot disable
+    it; a duplicate `RT_MANIFEST` in `lumina-app/build.rs` recreates `CVTRES` `CVT1100` /
+    `LNK1123`. The exact upstream manifest-customization or vendored-GPUI change is tracked in
+    the open item above pending upstream/Helm decision. Long paths (>260 characters), UTF-8
+    active-code-page assumptions and assembly identity remain UNVERIFIED on Windows 10/11
+    devices. Release workflow gates, unsigned-only artifacts and signing/store/winget deferrals
+    above remain unchanged.
   - **Numeric locale, audio visualizer and rfd dialogs remain as documented in the P1/module
     checklists.** `configure_numeric_locale()` is a non-Unix no-op; the audio visualizer feed is
     inactive on Windows; native dialog behavior is device-only.
@@ -1333,8 +1379,10 @@ logs, screenshots/short recording and pass criteria), prepare:
      test a live/unknown-duration stream and confirm all-zero timeline/seek limits with position
      reset to zero while metadata/status still update; test a metadata-less local file and stale
      tag clearing on track switch/stop. Confirm control chars/whitespace/non-ASCII/emoji are
-     sanitized as documented. Verify cover art/thumbnail is absent (known deferred
-     `Storage_Streams` limitation) and note any missing art as expected.
+     sanitized as documented. Confirm cover art/thumbnail behavior honestly: Rudder
+     `SmtcState::artwork` sanitization/change detection has landed, but shared `art_url`
+     forwarding and `Storage_Streams` `SetThumbnail` remain pending Compass PR #131, so artwork
+     is expected absent unless both have landed; note any missing art as expected/deferred.
   4. Lifecycle/background: pause and stop notifications; close the app while playing and confirm
      the media session clears metadata/disables controls and exits without COM/STA hang or
      orphaned process; restart and confirm SMTC attaches on the first window and works again.
@@ -1349,13 +1397,15 @@ logs, screenshots/short recording and pass criteria), prepare:
   seek/track/rate/stop; overlay/hardware controls map to Play/Pause/Stop/Next/Previous (plus
   best-effort position/rate/shuffle/auto-repeat requests where exposed) and unsupported buttons are
   ignored; sanitization/fallback/unknown-duration behavior is correct;
-  artwork is honestly absent (deferred), shutdown clears/disables controls and releases COM
+  artwork is honestly absent/deferred unless shared forwarding and `Storage_Streams` have
+  landed, shutdown clears/disables controls and releases COM
   cleanly; failures are non-fatal and classified. No crash, hang, stale metadata, duplicate
   session or orphaned process.
 - **Evidence/notes capture:** Windows build/session, screenshots or short recordings of the
   media overlay/lock screen for audio/video/stream states, exact fixture metadata, key/button
   action log, observed latency/stale-field notes, debug log lines for SMTC updates/failures and
-  shutdown, plus explicit note that artwork via `Storage_Streams` remains deferred/unverified.
+  shutdown, plus explicit note whether shared `art_url`/`Storage_Streams` thumbnail support is
+  present and that artwork remains deferred/unverified when absent.
 
 ### P2 shared-layer requests and remaining non-local test gaps (not edited by this PR)
 
@@ -1370,13 +1420,19 @@ Chord, Prism, Beacon) with current file/line references are in the P3 checklist 
   `Win32_Globalization`) mapping `zh*` to `Language::ZhCn` and other locales to `En`, while keeping
   explicit/env overrides testable; add pure unit tests. Until then, P2 theme/i18n device checks
   must record that `Follow System` likely resolves to English on standard Windows launches.
-- **SMTC artwork `Storage_Streams` wiring (`crates/lumina-platform/src/lib.rs` shared Windows arm +
-  Windows-owned `smtc.rs`/`smtc_logic.rs`):** `PlatformBridge::update` currently discards
-  `art_url` in the Windows arm (`let _ = (playlist, art_url);`). Request forwarding a local
-  artwork path/URL from shared `PlatformBridge::update` into the SMTC state/service (or a helper
-  new field on `SmtcState`/`SmtcService::update`), then implement `Storage_Streams` random-access
-  thumbnail setting in Windows-owned `smtc.rs` with pure logic tests. Artwork remains deferred
-  until that shared contract change lands.
+- **SMTC artwork `Storage_Streams` wiring (`crates/lumina-platform/src/lib.rs` shared Windows arm
+  + `Cargo.toml`):** Rudder-owned `SmtcState` now carries `pub artwork: Option<String>`,
+  sanitized/normalized and included in metadata/significant comparison with pure tests in
+  `tests/windows_smtc_logic.rs`. Compass PR #131 (open at the time of writing) forwards `art_url`
+  into the Windows SMTC path but still leaves `let _ = art_url;` and constructs `SmtcState`
+  without the new field; it needs the one-line add `artwork: art_url.map(str::to_string)` in the
+  Windows arm `SmtcState` literal. `crates/lumina-platform/Cargo.toml` still does not enable the
+  `windows 0.61` `Storage_Streams` feature, so `SetThumbnail` cannot be compiled yet. Once PR #131
+  (or a follow-up) enables `Storage_Streams` (plus `UI_Notifications`/`Data_Xml_Dom` for future
+  toasts), implement `DisplayUpdater::SetThumbnail` via `Windows::Foundation::Uri` +
+  `Windows::Storage::Streams::RandomAccessStreamReference::CreateFromUri` in Rudder-owned
+  `smtc.rs` (apply when `Some`, clear when `None`, WinRT errors non-fatal/logged). Artwork remains
+  deferred until that shared change lands.
 - **Windows subtitle font fallback (`lumina-backend-mpv` shared backend):** `detect_subtitle_font`
   returns the trimmed preferred font unchanged on non-Linux targets. Request Windows font
   enumeration/fallback (DirectWrite/GDI or a portable font database) for missing/CJK preferred
@@ -1428,13 +1484,15 @@ artifact SHA-256, exact fixtures/steps, observed result, screenshots/logs).
   resolution and process cleanup; ffmpeg export/contact sheets/subtitle burn-in/extraction;
   profiles/chapter-skip/bookmarks flows; sleep timer/watch stats/continue-watching UI.
 - **Windows software-renderer limitations (honest current status, not regressions):**
-  - **GLSL shaders are non-functional on Windows.** `lumina-backend-mpv` always selects the
-    `MPV_RENDER_API_TYPE_SW` software renderer on non-Linux targets (`engine/mod.rs:1210–1287`),
-    and libmpv's `glsl-shaders` pipeline requires a GPU VO. `apply_glsl_shaders` is still called
+  - **GLSL shaders are non-functional on Windows.** `lumina-backend-mpv` selects the
+    `MPV_RENDER_API_TYPE_SW` software renderer on non-Linux targets (`engine/mod.rs:1210–1287`)
+    while the Rudder-owned `crates/lumina-backend-mpv/src/renderer_windows.rs` implementation is
+    not yet wired by Chord (`lib.rs`/`engine/mod.rs`/GPU `RendererKind::WglPbo`), and libmpv's
+    `glsl-shaders` pipeline requires a GPU VO. `apply_glsl_shaders` is still called
     and the UI/menus appear enabled because the backend still advertises
     `BackendFeature::GlslShaders` through `PlaybackCapabilities::desktop_full`. Treat shader
-    presets/custom chains as non-functional until `crates/lumina-backend-mpv/src/renderer_windows.rs`
-    lands and shared capability gating omits the feature.
+    presets/custom chains as non-functional until `renderer_windows.rs` is wired and shared
+    capability gating omits or supports the feature.
   - **Deband / motion interpolation are non-functional on Windows until a GPU renderer and shared
     capability gating land.** `deband`/`interpolation`/`video-sync` options are passed to libmpv,
     but the software renderer is SDR 8-bit `bgra`/`bgr0` only and the features remain advertised
@@ -1443,14 +1501,18 @@ artifact SHA-256, exact fixtures/steps, observed result, screenshots/logs).
     `hdr-compute-peak` and color adjustments are set in mpv options, but `renderer_sw.rs` outputs
     only 8-bit `bgra`/`bgr0` and there is no GPU/10-bit/HDR presentation path or explicit
     `D3d11va`/D3D11 capability on Windows. Treat HDR/tone-mapping presentation as non-functional
-    for parity until `renderer_windows.rs` and the shared capability/hwdec contract land.
+    for parity until `renderer_windows.rs` is wired (implementation landed in item 48, Chord
+    wiring pending) and the shared capability/hwdec contract lands.
   - **Audio visualizer is inactive on Windows.** `lumina-backend-mpv/src/analysis.rs:608–627`
     compiles a no-op `AnalysisControl` on non-Unix targets and the auxiliary PCM feed is
     Unix-FIFO-only, so spectrum/waveform views have no data while `BackendFeature::Visualizer` is
     still advertised as desktop-full. Treat the visualizer as non-functional on Windows until the
     Windows analysis branch and shared capability gating land.
 - **Other known P3 limitations/deferred items:**
-  - SMTC artwork (`Storage_Streams`) remains deferred; SMTC media type defaults to `Music` until
+  - SMTC artwork (`Storage_Streams` / shared `art_url` forwarding) remains deferred: Rudder
+    `SmtcState::artwork` sanitization/change detection is landed and tested, but shared
+    `PlatformBridge::update` forwarding and the `Storage_Streams` `SetThumbnail` call are pending
+    Compass PR #131; SMTC media type defaults to `Music` until
     the shared `PlatformBridge::update`/`SmtcState` contract forwards media kind (`Video` path is
     implemented in `SmtcService::update_with_media_type`); SMTC has no volume-change-request event;
     position/rate/shuffle/auto-repeat handlers are best-effort and device-unverified.
@@ -1543,8 +1605,8 @@ artifact SHA-256, exact fixtures/steps, observed result, screenshots/logs).
 ### 4. HDR, tone mapping and color
 
 - [ ] **Status: UNVERIFIED on Windows 10/11 device.** **SW-renderer limitation: 8-bit SDR
-  presentation only; HDR output and GPU tone-mapping presentation are non-functional until
-  `renderer_windows.rs`.**
+  presentation only; HDR output and GPU tone-mapping presentation remain non-functional until
+  `renderer_windows.rs` is wired (implementation landed in item 48, Chord wiring pending).**
 - **Code-level status:** `tone-mapping`, `hdr-compute-peak` and color adjustments are shared mpv
   options (`engine/mod.rs`), but `renderer_sw.rs` outputs only 8-bit `bgra`/`bgr0` and Windows
   reports only `AutoSafe`/`Off` hwdec modes (no explicit `D3d11va`/GPU contract).
@@ -1556,8 +1618,8 @@ artifact SHA-256, exact fixtures/steps, observed result, screenshots/logs).
 - **Expected result:** Commands/state/UI operate without crash or hang and settings persist, but
   the rendered output remains SDR 8-bit through the software renderer with no HDR/10-bit
   presentation; no black screen, wrong color matrix corruption beyond expected SDR conversion or
-  filter error spam. Do not mark HDR parity passed until `renderer_windows.rs` and shared
-  capability/hwdec gating land.
+  filter error spam. Do not mark HDR parity passed until `renderer_windows.rs` is wired and
+  shared capability/hwdec gating lands.
 - **Evidence/notes capture:** clip metadata (`ffprobe`), screenshots of each tone-mapping mode on
   both clips, stats/hwdec overlay, `config.toml` values and logs.
 
@@ -1565,7 +1627,8 @@ artifact SHA-256, exact fixtures/steps, observed result, screenshots/logs).
 
 - [ ] **Status: UNVERIFIED on Windows 10/11 device.** **SW-renderer limitation: GLSL shaders,
   deband and motion interpolation are non-functional on the Windows software renderer until
-  `renderer_windows.rs` and shared capability gating land.**
+  `renderer_windows.rs` is wired (implementation landed in item 48, Chord wiring pending) and
+  shared capability gating lands.**
 - **Code-level status:** `apply_glsl_shaders` is wired on all targets and `deband`/`interpolation`
   options are set, but the only Windows renderer is `MPV_RENDER_API_TYPE_SW` (no GPU VO), while
   `BackendFeature::{GlslShaders, Deband, Interpolation}` are still advertised via
@@ -1580,8 +1643,8 @@ artifact SHA-256, exact fixtures/steps, observed result, screenshots/logs).
 - **Expected result:** The UI accepts/imports/persists selections without crash, but no GLSL
   shader effect is applied and deband/interpolation provide no functional parity on the software
   renderer; logs may show mpv shader/VO limitations. Mark the group UNVERIFIED/failing parity
-  until `renderer_windows.rs` + shared capability gating omit or implement these features and
-  hide/disable their controls.
+  until `renderer_windows.rs` is wired + shared capability gating omits or implements these
+  features and hides/disables their controls.
 - **Evidence/notes capture:** shader file/preset list, settings screenshot, info stats, mpv/app
   logs including any `glsl-shaders` errors, before/after frame screenshots and feature-advertising
   observation.
@@ -1741,9 +1804,15 @@ this branch (shared files unchanged from `main`).
    record and document an explicit accepted-risk decision with tests.
 6. **Single-manifest Windows settings** — `crates/lumina-app/build.rs:1–20` embeds
    `assets/windows/lumina-player.rc` (icon + VERSIONINFO only; no `RT_MANIFEST`), while GPUI's
-   default manifest supplies the single application manifest. Re-add `longPathAware`, UTF-8
-   `activeCodePage` and root `assemblyIdentity` via one upstream-compatible manifest mechanism
-   (do not add a second `RT_MANIFEST` resource to the `.rc`).
+   default manifest supplies the single application manifest. GPUI 0.3.0 force-enables its
+   `windows-manifest` feature through transitive default features (`gpui-component`, `gpui-base`,
+   `gpui-kit-assets`, `gpui_platform`, `gpui_platform_windows`), so workspace
+   `default-features = false` cannot disable it and no GPUI manifest is in a Compass repo path.
+   Re-add `longPathAware`, UTF-8 `activeCodePage` and root `assemblyIdentity` via upstream GPUI's
+   `resources/windows/gpui.manifest.xml` (preserving `asInvoker`/Windows 10 `supportedOS`/
+   `PerMonitorV2`/`SegmentHeap`/Common-Controls v6) or vendor/patch GPUI to disable
+   `windows-manifest` and embed that single manifest from `lumina-app/build.rs`; do not add a
+   second `RT_MANIFEST` resource to the `.rc`.
 7. **Capability honesty contract** — `crates/lumina-core/src/backend.rs:407–430`
    (`BackendFeature::ALL` includes `ToneMapping`, `Deband`, `Interpolation`, `GlslShaders`,
    `Visualizer`), `:544–560` (`PlaybackCapabilities::desktop_full` returns all features), and
@@ -1764,12 +1833,25 @@ this branch (shared files unchanged from `main`).
    Windows PCM analysis path (named pipe/child stdout or shared memory) and coordinate engine
    hooks (`engine/mod.rs:165` visualizer_enabled and command wiring), or confirm ownership split
    for a Rudder-owned new file and wire it.
-3. **Windows renderer hook / `renderer_windows.rs`** —
+3. **Windows renderer hook / `renderer_windows.rs` wiring** —
    `crates/lumina-backend-mpv/src/engine/mod.rs:1210–1287` (`create_renderer` always uses
    `SwRenderer` on non-Linux) and `crates/lumina-backend-mpv/src/lib.rs:26–27` (module
-   declarations). Accept/coordinate the planned Rudder-owned
-   `crates/lumina-backend-mpv/src/renderer_windows.rs` (WGL/ANGLE FBO+PBO), add target cfg wiring
-   and expose renderer kind so capability gating can tell GPU vs SW.
+   declarations). Rudder-owned `crates/lumina-backend-mpv/src/renderer_windows.rs` now exists:
+   `WindowsRenderer<'a>` with the `hooks.rs`/`EngineRenderer` contract, hidden dummy Win32
+   window/HDC + WGL context (OpenGL 3.3-core → 3.2-core → 2.1 fallback, runtime
+   `wglGetProcAddress` + `GetProcAddress(opengl32)` loading, raw FFI without new Cargo deps),
+   offscreen FBO + double-PBO async readback publishing top-down BGRA8 frames via
+   `FrameExchange`/`notify(generation)`/`report_swap`, panic-safe update callback, `Err(String)`
+   context/symbol failure for `SwRenderer` fallback, ordered `Drop` cleanup, and pure/Windows
+   unit tests. Requested Chord wiring: (a) `#[cfg(target_os = "windows")] pub mod
+   renderer_windows;` in `src/lib.rs`; (b) `#[cfg(target_os = "windows")]` `Renderer` variant +
+   match arms (kind/resize/render/flush_pending/has_pending/discard_pending/update) and a
+   `create_renderer` Windows arm trying `WindowsRenderer::new` with `SwRenderer` fallback while
+   respecting `config.force_software_renderer`; (c) add GPU `RendererKind::WglPbo` (label e.g.
+   "WGL/OpenGL (FBO + double PBO)", `is_gpu() == true`), update `renderer_windows.rs` to return
+   it (currently temporary `RendererKind::EglPbo`), and update any `RendererKind::ALL`/tests;
+   (d) optional test harness so the module's unit tests run in hosted CI. Until wired, Windows
+   stays on the software renderer and GPU capabilities stay gated/UNVERIFIED.
 4. **Explicit `D3d11va`/D3D11 hwdec contract** —
    `crates/lumina-backend-mpv/src/engine/mod.rs:354–365` (`platform_hwdec_capabilities` adds only
    `AutoSafe` + `Off` on Windows). Add the `D3d11va` (or equivalent) `HwDecMode` variant in
@@ -1780,7 +1862,8 @@ this branch (shared files unchanged from `main`).
    `PlaybackCapabilities::desktop_full` even on Windows/software renderer. Override
    `capabilities()` to omit `Visualizer`, `GlslShaders`, `ToneMapping`, `Deband` and
    `Interpolation` (and any other GPU-only/unsupported feature) whenever the active renderer is
-   `RendererKind::Software` (including Windows until `renderer_windows.rs`), with unit tests.
+   `RendererKind::Software` (including Windows until `renderer_windows.rs` is wired;
+  implementation landed in item 48, Chord wiring pending), with unit tests.
 
 **Prism — shared UI/GPUI:**
 
@@ -1845,14 +1928,24 @@ follow-ups until their owning modules land changes.
   contract, `MpvBackend::capabilities()` SW gating), Prism (Windows tray true hide/restore +
   `Raise`, settings/menus/shortcut capability gating) and Beacon (Windows fmt/Clippy/core-UI test
   coverage). The P2 list above remains part of this scope.
-- **Manifest settings follow-up (open item):** re-add the settings from the removed draft
-  `assets/windows/lumina-player.manifest` — `longPathAware`, UTF-8 `activeCodePage` and root
-  `assemblyIdentity` — through an upstream-compatible single-manifest mechanism (for example
-  customizing GPUI's manifest or another single-manifest approach). **Do not** re-embed an
-  `RT_MANIFEST` resource in `assets/windows/lumina-player.rc`: GPUI already supplies the one
-  application manifest, and a duplicate manifest resource causes `CVTRES` `CVT1100` / `LNK1123`
-  link failures. Until this follow-up lands, these settings remain absent and long-path/codepage/
-  assembly-identity behavior remains UNVERIFIED on Windows 10/11 devices.
+- **Manifest settings follow-up (open item, GPUI 0.3.0 force-enabled `windows-manifest`):**
+  re-add the settings from the removed draft `assets/windows/lumina-player.manifest` —
+  `longPathAware`, UTF-8 `activeCodePage` and root `assemblyIdentity` — through a single-manifest
+  mechanism. GPUI 0.3.0 force-enables its `windows-manifest` default feature through transitive
+  default features (`gpui-component`, `gpui-base`, `gpui-kit-assets`, `gpui_platform`,
+  `gpui_platform_windows`), so workspace `default-features = false` cannot disable it; no GPUI
+  manifest exists in a Compass repo path, and a duplicate `RT_MANIFEST` in
+  `lumina-app/build.rs` recreates `CVTRES` `CVT1100` / `LNK1123`. Exact needed change (tracked
+  pending upstream/Helm decision): customize GPUI's `resources/windows/gpui.manifest.xml`
+  upstream adding `longPathAware` (2016 `WindowsSettings`), UTF-8 `activeCodePage` (2019
+  `WindowsSettings`) and root `assemblyIdentity` (`type="win32"
+  name="io.github.ethanffu.LuminaPlayer" version="<workspace 4-part>"
+  processorArchitecture="*"`) while preserving `asInvoker`/Windows 10 `supportedOS`/
+  `PerMonitorV2`/`SegmentHeap`/Common-Controls v6, or vendor/patch GPUI to disable
+  `windows-manifest` and embed that single manifest from `lumina-app/build.rs`. **Do not**
+  re-embed an `RT_MANIFEST` resource in `assets/windows/lumina-player.rc`. Until this lands,
+  these settings remain absent and long-path/codepage/assembly-identity behavior remains
+  UNVERIFIED on Windows 10/11 devices.
 - **Signed/published Windows release:** `.github/workflows/release-windows.yml` now provides the
   unsigned `workflow_dispatch`/`v*` skeleton (pinned NSIS/WiX/libmpv provisioning, portable
   zip/NSIS/MSI builds and workflow-artifact upload only). Authenticode signing, timestamping,
@@ -1864,13 +1957,17 @@ follow-ups until their owning modules land changes.
   skeleton sharing the staged payload. Install/repair/upgrade/uninstall and enterprise/winget
   integration remain unvalidated; NSIS + portable zip remain the primary pilot formats (rationale
   in [`packaging/windows/README.md`](../packaging/windows/README.md)).
-- **SMTC artwork:** deferred (`Storage_Streams` not implemented); Now Playing shows metadata and
-  timeline only. Requires the shared `PlatformBridge::update` artwork forwarding/media-kind
-  contract and `Storage_Streams` feature request plus Windows-owned `smtc.rs` work described in
-  the P2/P3 shared-layer requests above; the P3 PR already implements
-  `SmtcService::update_with_media_type` and the seek/rate/shuffle/auto-repeat handlers.
-- **Shared-layer additions for Windows:** planned `renderer_windows.rs` WGL/ANGLE wiring and
-  `D3d11va` capability; Windows audio-analysis/visualizer branch (currently Unix FIFO-only);
+- **SMTC artwork:** deferred (`Storage_Streams` not implemented; shared `art_url` forwarding
+  pending Compass PR #131); Now Playing shows metadata and timeline only. Rudder-owned
+  `SmtcState::artwork` sanitization/change detection is landed and tested, and `SmtcState` now
+  has the `artwork` field; remaining work is shared `PlatformBridge::update` forwarding
+  (`artwork: art_url.map(str::to_string)`) plus the `Storage_Streams` `windows` crate feature
+  and `SetThumbnail` in Rudder-owned `smtc.rs` described in the P2/P3 shared-layer requests
+  above; the P3 PR already implements `SmtcService::update_with_media_type` and the
+  seek/rate/shuffle/auto-repeat handlers.
+- **Shared-layer additions for Windows:** Chord wiring for the landed
+  `renderer_windows.rs` (module declaration, `Renderer` enum/`create_renderer` Windows arm,
+  GPU `RendererKind::WglPbo`) and `D3d11va` capability; Windows audio-analysis/visualizer branch (currently Unix FIFO-only);
   C numeric locale handling (`configure_numeric_locale` no-op on non-Unix); Windows system-locale
   detection for `Language::System` (currently POSIX env vars only); subtitle font
   detection/fallback (`detect_subtitle_font` returns the preferred font on non-Linux); SW-renderer
@@ -1894,5 +1991,5 @@ trigger paths (the temporary PR validation trigger has been removed). Record OS 
 commit and fix any defects found. After validation, request approval for the manifest settings
 follow-up (`longPathAware`/UTF-8 `activeCodePage`/root `assemblyIdentity` via a single upstream-
 compatible manifest), Authenticode signing, GitHub Release publication, store/winget distribution
-and the remaining follow-ups (SMTC artwork, audio visualizer/locale/font handling and
-`renderer_windows.rs`).
+and the remaining follow-ups (SMTC artwork/`Storage_Streams`, audio visualizer/locale/font
+handling, and Chord wiring for the landed `renderer_windows.rs` plus GPU `RendererKind::WglPbo`).

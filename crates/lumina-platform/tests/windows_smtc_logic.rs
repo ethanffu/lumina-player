@@ -19,6 +19,7 @@ fn state() -> SmtcState {
         title: "Track".into(),
         artist: Some("Artist".into()),
         album: Some("Album".into()),
+        artwork: None,
         playback_status: SmtcPlaybackStatus::Playing,
         position_secs: 42.5,
         duration_secs: 120.0,
@@ -251,6 +252,7 @@ fn state_helpers_normalize_metadata_timeline_and_rate() {
         title: "  ".into(),
         artist: Some("".into()),
         album: Some(" Album ".into()),
+        artwork: Some("  C:\\Music\\cover art.jpg  ".into()),
         playback_status: SmtcPlaybackStatus::Paused,
         position_secs: 500.0,
         duration_secs: 100.0,
@@ -260,6 +262,10 @@ fn state_helpers_normalize_metadata_timeline_and_rate() {
     assert_eq!(normalized.title, "Lumina Player");
     assert_eq!(normalized.artist, None);
     assert_eq!(normalized.album.as_deref(), Some("Album"));
+    assert_eq!(
+        normalized.artwork.as_deref(),
+        Some("file:///C:/Music/cover%20art.jpg")
+    );
     assert_eq!(normalized.position_secs, 100.0);
     assert_eq!(normalized.duration_secs, 100.0);
     assert_eq!(normalized.rate, 1.0);
@@ -270,6 +276,94 @@ fn state_helpers_normalize_metadata_timeline_and_rate() {
     let timeline = unnormalized.timeline();
     assert_eq!(timeline.end_ticks, 1_000_000_000);
     assert_eq!(timeline.position_ticks, timeline.end_ticks);
+}
+
+#[test]
+fn artwork_is_sanitized_normalized_and_tracked_as_metadata() {
+    // Empty, whitespace-only and control-character values are rejected.
+    assert_eq!(smtc_logic::sanitize_artwork_url(""), None);
+    assert_eq!(smtc_logic::sanitize_artwork_url("   \t\n"), None);
+    assert_eq!(smtc_logic::sanitize_artwork_url("file:///C:/a\n.png"), None);
+    assert_eq!(smtc_logic::sanitize_artwork_url("file:///C:/a b.png"), None);
+    assert_eq!(
+        smtc_logic::sanitize_artwork_url("javascript:alert(1)"),
+        None
+    );
+    assert_eq!(
+        smtc_logic::sanitize_artwork_url("relative\\cover.jpg"),
+        None
+    );
+    let overlong = format!(
+        "file:///C:/{}.png",
+        "a".repeat(smtc_logic::MAX_ARTWORK_URL_LEN)
+    );
+    assert_eq!(smtc_logic::sanitize_artwork_url(&overlong), None);
+
+    // Accepted URIs are trimmed and preserved.
+    assert_eq!(
+        smtc_logic::sanitize_artwork_url("  file:///C:/Music/cover%20art.jpg  ").as_deref(),
+        Some("file:///C:/Music/cover%20art.jpg")
+    );
+    assert_eq!(
+        smtc_logic::sanitize_artwork_url("https://example.com/cover.png").as_deref(),
+        Some("https://example.com/cover.png")
+    );
+    assert_eq!(
+        smtc_logic::sanitize_artwork_url("HTTP://example.com/cover.png").as_deref(),
+        Some("HTTP://example.com/cover.png")
+    );
+
+    // Local Windows drive, UNC and POSIX paths normalize to file:// URIs and
+    // are idempotent once normalized.
+    let drive = smtc_logic::sanitize_artwork_url("C:\\Music\\专辑 #1.png").expect("drive path");
+    assert_eq!(drive, "file:///C:/Music/%E4%B8%93%E8%BE%91%20%231.png");
+    assert_eq!(
+        smtc_logic::sanitize_artwork_url(&drive).as_deref(),
+        Some(drive.as_str())
+    );
+    assert_eq!(
+        smtc_logic::sanitize_artwork_url("D:/covers/front.jpg").as_deref(),
+        Some("file:///D:/covers/front.jpg")
+    );
+    assert_eq!(
+        smtc_logic::sanitize_artwork_url("\\\\server\\share\\cover art.jpg").as_deref(),
+        Some("file://server/share/cover%20art.jpg")
+    );
+    assert_eq!(
+        smtc_logic::sanitize_artwork_url("//server/share/front.jpg").as_deref(),
+        Some("file://server/share/front.jpg")
+    );
+    assert_eq!(smtc_logic::sanitize_artwork_url("\\\\"), None);
+    assert_eq!(
+        smtc_logic::sanitize_artwork_url("/home/user/cover art.png").as_deref(),
+        Some("file:///home/user/cover%20art.png")
+    );
+
+    // Artwork participates in metadata and significant-change comparisons.
+    let base = state();
+    let mut with_art = base.clone();
+    with_art.artwork = Some("file:///C:/Music/cover.jpg".into());
+    assert!(!base.same_metadata(&with_art));
+    assert!(!base.same_significant(&with_art));
+    assert!(!smtc_logic::same_metadata_normalized(
+        &base.normalized(),
+        &with_art.normalized()
+    ));
+    assert!(!smtc_logic::same_significant_normalized(
+        &base.normalized(),
+        &with_art.normalized()
+    ));
+
+    let mut equivalent = with_art.clone();
+    equivalent.artwork = Some("  file:///C:/Music/cover.jpg  ".into());
+    assert!(with_art.same_metadata(&equivalent));
+    assert!(with_art.same_significant(&equivalent));
+
+    let mut cleared = with_art.clone();
+    cleared.artwork = None;
+    assert!(!with_art.same_metadata(&cleared));
+    assert!(!with_art.same_significant(&cleared));
+    assert_eq!(cleared.normalized().artwork, None);
 }
 
 #[test]
@@ -591,6 +685,7 @@ fn p2_now_playing_session_metadata_timeline_and_rate_transitions() {
         title: " 电影 主题曲 ".into(),
         artist: Some("作曲家\n".into()),
         album: Some(" 原声带 ".into()),
+        artwork: None,
         playback_status: SmtcPlaybackStatus::Playing,
         position_secs: 0.0,
         duration_secs: 180.0,
@@ -674,6 +769,7 @@ fn p2_now_playing_session_metadata_timeline_and_rate_transitions() {
         title: "Live Stream".into(),
         artist: None,
         album: None,
+        artwork: None,
         playback_status: SmtcPlaybackStatus::Playing,
         position_secs: 999.0,
         duration_secs: 0.0,
