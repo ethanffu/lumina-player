@@ -58,7 +58,9 @@ final class PlaybackCapabilitiesTests: XCTestCase {
         XCTAssertEqual(caps.clampSpeed(8.0), 4.0)
         XCTAssertEqual(caps.clampSpeed(0.1), 0.25)
         XCTAssertEqual(caps.clampSpeed(1.256), 1.26)
-        XCTAssertEqual(caps.clampSpeed(.infinity), 4.0)
+        XCTAssertEqual(caps.clampSpeed(.infinity), 1.0)
+        XCTAssertEqual(caps.clampSpeed(-.infinity), 1.0)
+        XCTAssertEqual(caps.clampSpeed(.nan), 1.0)
     }
 
     func testLegacyCapabilitiesDecodeWithoutGenericField() throws {
