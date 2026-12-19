@@ -122,6 +122,7 @@ interface BridgeAction {
   name?: string;
   overwrite?: boolean;
   query?: string;
+  kind?: string;
 }
 
 interface BridgeLibraryFilter {
