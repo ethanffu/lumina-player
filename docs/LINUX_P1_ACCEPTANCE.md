@@ -4,10 +4,12 @@ Status: Anchor Linux P1 acceptance map and manual checklist (Item 114; refined b
 Linux reference behavior contract for all platforms). This document maps the Linux
 basic-playback P1 loop to observable behavior criteria, exact automated tests and the
 desktop-only checks that still require a real Linux session with an audio output device and
-compositor. Automated verification was run in the Linux headless environment documented below;
-manual desktop verification was NOT executed here and remains unverified until run in a
-Wayland/X11 session with audio output. It is Linux-owned; the shared-testing summary in
-`docs/TESTING.md` remains Beacon-owned.
+compositor. Automated verification was run on a Linux reference host at baseline commit
+`8d85e37d81e19fbcfc397960f42bf276817e9de6` (2026-12-19) with `ffmpeg`/libmpv 0.42.0/dbus-daemon;
+manual desktop verification was only partially observed in a live GNOME Wayland/Mutter session
+(see "Local manual verification record" below) and the remaining interactive/textual checks stay
+unverified. It is Linux-owned; the shared-testing summary in `docs/TESTING.md` remains
+Beacon-owned.
 
 P1 loop items:
 
@@ -40,14 +42,14 @@ external-network behavior remain manual checklist items.
 
 ## Verification status on Linux
 
-| P1 item | Automated verification (this headless environment) | Manual desktop verification | Notes |
+| P1 item | Automated verification (local Linux run, `8d85e37`) | Manual desktop verification | Notes |
 | :--- | :--- | :--- | :--- |
-| 1. Open file and URL | Yes | NOT executed in this headless environment (unverified; checklist below requires Wayland/X11 + audio output) | Local path, encoded `file://` URI, CLI forwarding and a real local HTTP URL are automated. Native file dialogs, external network streams/HLS and yt-dlp playlists are manual checklist items. |
-| 2. Play / pause / seek / volume / speed | Yes | NOT executed in this headless environment (unverified; checklist below requires Wayland/X11 + audio output) | Backend headless tests cover play/pause quiescence, absolute/chapter seeks, volume/mute and speed. Audible output, HUD sliders and real volume/speed perception are manual checklist items. |
-| 3. Audio and subtitle track selection | Yes | NOT executed in this headless environment (unverified; checklist below requires Wayland/X11 + audio output) | Headless multi-track MKV test verifies two audio/two subtitle tracks, selected-track state and live cue text changes after switching. Audible track switching, dual subtitles and the track menus are manual checklist items. |
-| 4. Settings persistence | Yes | NOT executed in this headless environment (unverified; checklist below requires Wayland/X11 + audio output) | New Linux XDG acceptance test round-trips `config.toml` (0600) and reopens `library.db` queue/history, including saved track choices. Settings UI controls and appearance/theme updates are manual checklist items. |
-| 5. Fullscreen | Partial | NOT executed in this headless environment (unverified; checklist below requires Wayland/X11 + audio output) | UI helper tests cover double-click/escape/fullscreen ordering and window-size persistence is automated; actual compositor fullscreen across Wayland/X11 is a manual checklist item and remains unverified by tests. |
-| 6. Basic playlist | Yes | NOT executed in this headless environment (unverified; checklist below requires Wayland/X11 + audio output) | Core queue tests plus a new headless real-file queue test verify load, EOF auto-advance, previous navigation and restart persistence. Playlist UI drag/reorder, repeat/shuffle controls and M3U dialogs are manual checklist items. |
+| 1. Open file and URL | Yes | Partial (live GNOME Wayland session): CLI local files incl. spaces/CJK, single-instance forwarding/rejection, and local HTTP loopback playback/seek observed; native portal picker, drag/drop and external HLS/yt-dlp unverified. | Local path, encoded `file://` URI, CLI forwarding and a real local HTTP URL are automated. Native file dialogs, external network streams/HLS and yt-dlp playlists are manual checklist items. |
+| 2. Play / pause / seek / volume / speed | Yes | Partial (live GNOME Wayland session): MPRIS play/pause/seek/SetPosition/volume/rate and PipeWire `mpv` sink-input observed; audible output and HUD sliders/OSD visuals unverified. | Backend headless tests cover play/pause quiescence, absolute/chapter seeks, volume/mute and speed. Audible output, HUD sliders and real volume/speed perception are manual checklist items. |
+| 3. Audio and subtitle track selection | Yes | Not observed live: audible track switching, rendered dual subtitles and track menus unverified (headless multi-track test passed). | Headless multi-track MKV test verifies two audio/two subtitle tracks, selected-track state and live cue text changes after switching. Audible track switching, dual subtitles and the track menus are manual checklist items. |
+| 4. Settings persistence | Yes | Partial (live GNOME Wayland session): `config.toml` mode 0600, partial-config defaults, runtime volume persisted while ad-hoc speed reset, `library.db` history/queue persisted; Settings widgets/live theme refresh unverified. | New Linux XDG acceptance test round-trips `config.toml` (0600) and reopens `library.db` queue/history, including saved track choices. Settings UI controls and appearance/theme updates are manual checklist items. |
+| 5. Fullscreen | Partial | Unverified: real compositor fullscreen/mini transitions were not exercised; helper tests passed. | UI helper tests cover double-click/escape/fullscreen ordering and window-size persistence is automated; actual compositor fullscreen across Wayland/X11 is a manual checklist item and remains unverified by tests. |
+| 6. Basic playlist | Yes | Partial (live GNOME Wayland session): sibling queue scan, EOF auto-advance, MPRIS Next/Previous and saved queue/history persistence observed; drag reorder, HUD repeat/shuffle controls and M3U dialogs unverified. | Core queue tests plus a new headless real-file queue test verify load, EOF auto-advance, previous navigation and restart persistence. Playlist UI drag/reorder, repeat/shuffle controls and M3U dialogs are manual checklist items. |
 
 ### Automated tests and what they assert
 
@@ -154,21 +156,28 @@ Anchor for Linux platform/EGL/headless-playback tests and Beacon for shared CI/d
 
 ### Commands verified in this environment
 
-Run from the repository root on Linux with `ffmpeg` (libx264) and `libmpv` available:
+Run from the repository root on Linux at baseline commit `8d85e37d81e19fbcfc397960f42bf276817e9de6`
+with `ffmpeg` (libx264), libmpv 0.42.0 and `dbus-daemon` available (all exit 0):
 
 ```bash
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test -p lumina-platform --test linux_p1_acceptance --locked
-cargo test -p lumina-backend-mpv --test headless_playback --locked p1_ -- --nocapture
-cargo test -p lumina-backend-mpv --test headless_playback --locked auto_renderer_loads_plays_seeks_and_shuts_down -- --nocapture
+cargo test -p lumina-backend-mpv --test headless_playback --locked -- --nocapture
+LUMINA_RENDERER=sw cargo test -p lumina-backend-mpv --test headless_playback --locked -- --nocapture
 cargo test --workspace --locked
 git diff --check
 ```
 
-The headless playback tests skip cleanly when `ffmpeg` with the `libx264` encoder is unavailable;
-report skips rather than treating them as passes. The D-Bus integration tests skip cleanly when
-`dbus-daemon` is unavailable.
+Results: `linux_p1_acceptance` 2 passed; full `headless_playback` 36 passed in both default EGL and
+forced software renderer runs (including `p1_audio_and_subtitle_track_selection_headless`,
+`p1_local_http_url_opens_plays_and_seeks_headless`,
+`p1_playlist_queue_advances_navigates_and_restores_headless`,
+`auto_renderer_loads_plays_seeks_and_shuts_down` and
+`software_fallback_renders_bgra_frames_and_resizes`); workspace 1509 passed, 0 failed, 2 intentional
+ignored asset-regeneration tests. The headless playback tests skip cleanly when `ffmpeg` with the
+`libx264` encoder is unavailable; report skips rather than treating them as passes. The D-Bus
+integration tests skip cleanly when `dbus-daemon` is unavailable. No skips occurred on this host.
 
 ## Manual P1 acceptance checklist
 
@@ -314,6 +323,44 @@ Launch the app in another terminal with the same exported `LUMINA_CONFIG_DIR` / 
    current item.
 7. Optional: export the queue to `.m3u` and re-import it. Expected: titles/URIs round-trip and
    network URIs remain URLs.
+
+## Local manual verification record (2026-12-19, GNOME Wayland/Mutter)
+
+Environment: Arch Linux x86_64; live GNOME/Mutter Wayland session (`DISPLAY=:0`,
+`WAYLAND_DISPLAY=wayland-0`), NVIDIA RTX 3050/Intel GPUs, libmpv 0.42.0, ffmpeg, dbus-daemon,
+PipeWire-Pulse. The release binary (`cargo build --release --locked`) was launched with isolated
+`LUMINA_CONFIG_DIR`/`LUMINA_DATA_DIR`/`LUMINA_SOCKET` under `/tmp/anchor-linux-verify/manual/`;
+no personal profile or system setting was modified. Evidence logs/session databases are in
+`/tmp/anchor-linux-verify/manual/session{1..5}/` and `/tmp/anchor-linux-verify/logs/`.
+
+Observed from the running app:
+
+- Default renderer log: `libmpv engine started (mpv mpv v0.42.0) renderer="EGL/OpenGL (FBO + double PBO)"`
+  with OpenGL 3.3.0 on the NVIDIA RTX 3050 and continuous frame publication; `LUMINA_RENDERER=sw`
+  logged `Software (libmpv SW)` and played/quit cleanly.
+- MPRIS on the real user session bus via `busctl`: `OpenUri` (local `file://` and loopback
+  `http://127.0.0.1:8765/p1/long.mkv`), Pause (position held at 232999 us), Play, `SetPosition`
+  (5000000 us), `Seek` (+2 s), stale-track `SetPosition` ignored (no jump to 25 s), Volume
+  0.45→0.75, Rate 1.5→1.0, LoopStatus Track/Playlist/None, Shuffle true/false, PlayPause, Stop,
+  Next/Previous, Quit. Audio-only tagged `cover.flac` published title/artist/album and cached
+  `mpris:artUrl`.
+- Active PipeWire sink-input (`application.name = "mpv"`) observed while media played; audible
+  output, device switching and loudness/EQ perception were not human-verified.
+- Real `org.freedesktop.ScreenSaver` `Inhibit`/`UnInhibit` calls with `Lumina Player`/`Playing media`
+  and cookie release on pause/EOF/stop/quit; app debug log recorded acquired/released transitions.
+- Real `org.freedesktop.Notifications` `Notify` calls on track change with `Lumina Player`,
+  `lumina-player` icon, track title and `Now playing`; `cover.flac` notification carried
+  `Cover Artist · Cover Album` and the `image-path` cached artwork hint.
+- CLI/IPC: second invocation forwarded a local path containing spaces/CJK in ~354 ms and exited
+  0; `--enqueue` exited 0; `--software-render` forwarded to a running primary was rejected with a
+  clear error; single-instance forwarding and sibling queue expansion/auto-advance/Next/Previous
+  worked. No portal file picker or desktop drag/drop was exercised.
+- Config/data persistence: `LUMINA_CONFIG_DIR/config.toml` mode 0600, partial config gained full
+  defaults on exit, volume 80.0 persisted while ad-hoc speed reset to 1.0, `library.db` contained
+  11 history rows and saved queue state, artwork cache was written.
+- Native window pixels/screenshots, fullscreen/mini-player/compositor window-menu behavior, X11
+  pin, keyboard/mouse/gesture input, HUD/OSD visuals, subtitle rendering, audio-track switching,
+  external HTTPS/HLS/yt-dlp, and XDG portal dialogs were NOT observed and remain unverified.
 
 ## Known automated coverage gaps (out-of-scope owners)
 
