@@ -1,18 +1,18 @@
-# Windows assets (draft)
+# Windows assets
 
-Status: **unverified on Windows device** (Phase 4 Windows pilot resources). The `.rc` script is
-compiled by `crates/lumina-app/build.rs` through `embed-resource` (wired in PR #22), and the
-`.ico` is referenced by the NSIS and WiX packaging scripts. The release build linked successfully
-with the embedded icon/`VERSIONINFO` and GPUI's single application manifest on the hosted
-`windows-latest` runner in PR #78; resource/manifest rendering, version metadata inspection and
-icon appearance remain UNVERIFIED on a real Windows host/device. See
+Status: **merged; unverified on a real Windows 10/11 device.** The `.rc` script is compiled by
+`crates/lumina-app/build.rs` through `embed-resource` (wired in PR #22), and the `.ico` is
+referenced by the NSIS and WiX packaging scripts. The release build linked successfully with the
+embedded icon/`VERSIONINFO` and GPUI's single application manifest on the hosted `windows-latest`
+runner in PR #78; resource/manifest rendering, version metadata inspection and icon appearance
+remain UNVERIFIED on a real Windows host/device. See
 [`docs/WINDOWS.md`](../../docs/WINDOWS.md).
 
 ## Files
 
 | File | Purpose |
 | :--- | :--- |
-| `lumina-player.rc` | Resource script draft: application icon and `VERSIONINFO` metadata only. It intentionally has no `RT_MANIFEST` resource because GPUI's default `windows-manifest` feature embeds the single application manifest. |
+| `lumina-player.rc` | Resource script compiled by `build.rs`: application icon and `VERSIONINFO` metadata only. It intentionally has no `RT_MANIFEST` resource because GPUI's default `windows-manifest` feature embeds the single application manifest. |
 | `lumina-player.ico` | Real multi-resolution 32-bit BGRA icon (16/24/32/48/64/128/256 px), generated from `assets/icons/lumina-player.svg`; referenced by `packaging/windows/lumina-player.nsi` (installer/uninstaller UI) and `packaging/windows/build-msi.sh` (WiX shortcut/ARP icon). |
 | `generate-icon.sh` | Reproducible icon generation script using existing `rsvg-convert` and `ffmpeg`; it does not download or install anything. |
 
@@ -47,14 +47,16 @@ GPUI's default `windows-manifest` feature already embeds exactly one Windows app
 (`gpui/resources/windows/gpui.rc` / `gpui.manifest.xml`, type `RT_MANIFEST` ID 1). Embedding a
 second manifest resource in `lumina-player.rc` fails at link time with `CVTRES` `CVT1100`
 (duplicate `MANIFEST` resource) and `LNK1123`, so do not add one back. The standalone
-`lumina-player.manifest` draft used by the original PR #16 assets was removed for the same reason.
+`lumina-player.manifest` from PR #16 was removed for the same reason.
 
 The active executable manifest therefore comes from GPUI (`asInvoker`, Windows 10 `supportedOS`,
 PerMonitorV2 DPI awareness, `SegmentHeap` and the Common-Controls v6 dependency); the earlier
 Lumina draft settings that GPUI does not emit (`longPathAware`, UTF-8 `activeCodePage`, a root
 `assemblyIdentity`) are not embedded unless GPUI's manifest is customized upstream or the
-`windows-manifest` feature is replaced. Actual compilation through `rc.exe`/`llvm-rc`, the
-embedded resources and the resulting manifest behavior remain unverified on Windows.
+`windows-manifest` feature is replaced. The hosted `windows-latest` release build compiled and
+linked the resources through `build.rs` in PR #78, but `rc.exe`/resource inspection, rendered
+resources/manifest behavior and version metadata remain **UNVERIFIED** on a real Windows 10/11
+device.
 
 `VERSIONINFO` carries `0.1.0` from the workspace version and must be updated when the version
 changes; `packaging/windows/check-version-parity.sh` verifies it against `Cargo.toml` and the

@@ -1,4 +1,6 @@
-// DRAFT / UNVERIFIED ON WINDOWS (not compiled by a Windows resource compiler yet).
+// Compiled by crates/lumina-app/build.rs through embed-resource (PR #22);
+// the embedded resource/version metadata and manifest rendering remain
+// UNVERIFIED on a real Windows 10/11 device.
 //
 // Windows resource script for lumina-player.exe: application icon and
 // VERSIONINFO metadata only.

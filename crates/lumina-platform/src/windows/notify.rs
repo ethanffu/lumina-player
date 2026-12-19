@@ -1,12 +1,18 @@
-//! Windows track-change notifications using `Shell_NotifyIconW` balloons.
+//! Windows track-change notifications: WinRT toasts with a balloon fallback.
 //!
-//! No WinRT/Windows App SDK toast dependency is used: notifications are shown
-//! as classic notification-area balloons (`NIF_INFO`) anchored to a dedicated
-//! hidden top-level window on its own worker thread. The window is created
-//! without `WS_VISIBLE` and is never shown; it uses a null parent instead of
-//! `HWND_MESSAGE` because message-only windows do not receive Explorer's
-//! broadcast `TaskbarCreated` message. The public contract mirrors the Linux
-//! `DesktopNotifier`:
+//! Track changes are attempted first through a WinRT toast
+//! (`Windows.UI.Notifications`, ToastGeneric XML) built from the existing
+//! `windows` crate features (`UI_Notifications`, `Data_Xml_Dom`,
+//! `Win32_System_Com`) without adding Windows App SDK or a new dependency.
+//! The toast XML embeds a valid local artwork path as a percent-encoded
+//! `file://` image (`appLogoOverride`); see [`notify_logic::toast_xml`].
+//! When toast creation or `Show` fails, the notifier falls back to a classic
+//! notification-area balloon (`Shell_NotifyIconW` `NIF_INFO`) anchored to a
+//! dedicated hidden top-level window on its own worker thread. That window is
+//! created without `WS_VISIBLE` and is never shown; it uses a null parent
+//! instead of `HWND_MESSAGE` because message-only windows do not receive
+//! Explorer's broadcast `TaskbarCreated` message. The public contract mirrors
+//! the Linux `DesktopNotifier`:
 //!
 //! * [`DesktopNotifier::start`] spawns the notification worker;
 //! * [`DesktopNotifier::notify`] queues a [`TrackNotification`] without
@@ -14,30 +20,36 @@
 //! * [`DesktopNotifier::shutdown`] removes the hidden icon, destroys the
 //!   window and unregisters the window class.
 //!
+//! WinRT toasts are created with an explicit AppUserModelID
+//! ([`TOAST_APP_ID`]). For an unpackaged Win32 executable, Windows requires an
+//! identity registration for reliable toast delivery (normally a Start Menu
+//! shortcut carrying `System.AppUserModel.ID`, plus a `ToastActivatorCLSID`
+//! COM local server for notification activation when the app is not running).
+//! The current unsigned packaging skeleton does not register that AppUserModelID
+//! or COM activator yet, so on portable/unpackaged builds `CreateToastNotifierWithId`
+//! or `Show` may fail (or the OS may suppress the toast); the notifier then
+//! uses the balloon fallback. Balloons do not display `image_path` artwork,
+//! so artwork is best-effort and actual display remains **UNVERIFIED** on a
+//! Windows 10/11 device. See `docs/WINDOWS.md` for the tracked identity/COM
+//! follow-up.
+//!
 //! Shell/Explorer failures (`Shell_NotifyIconW` returning false) are treated
-//! as best-effort: they are logged at debug level and never panic.
-//!
-//! The balloon uses a hidden icon (`NIS_HIDDEN`) so the notifier does not add
-//! a second visible notification-area icon next to the tray icon. Runtime
-//! balloon visibility with a hidden anchor icon is unverified until tested on
-//! a Windows 10/11 host.
-//!
-//! Artwork paths are not supported by `NIF_INFO` balloons (only a local
-//! `HICON` via `hBalloonIcon` + `NIIF_USER`); [`TrackNotification::image_path`]
-//! is retained for parity with the Linux formatter but is not displayed.
-//! WinRT toast notifications (artwork, activation identity) are not used
-//! because the `windows` crate features/target dependencies are owned by the
-//! shared manifest; see `docs/WINDOWS.md`.
+//! as best-effort: they are logged at debug level and never panic. The balloon
+//! uses a hidden icon (`NIS_HIDDEN`) so the notifier does not add a second
+//! visible notification-area icon next to the tray icon.
 //!
 //! Clicking the balloon/notification icon callback forwards
 //! [`PlatformCommand::Raise`] when the notifier was started with a command
 //! sender ([`DesktopNotifier::start_with_commands`]); the shared
-//! `PlatformBridge` wiring is requested separately in `docs/WINDOWS.md`. The
-//! hidden top-level worker window also handles Explorer's `TaskbarCreated`
-//! broadcast by forgetting the dropped hidden anchor icon so the next balloon
-//! re-adds it on demand; Explorer-restart recovery remains unverified on a
-//! real Windows 10/11 device.
-//! Pure formatting/truncation logic lives in `crate::windows::notify_logic`.
+//! `PlatformBridge` now starts it with that sender. The toast path also
+//! registers an in-process `Activated` handler for `Raise` best-effort, but
+//! unpackaged toast activation still depends on OS/COM registration and is
+//! device-unverified. The hidden top-level worker window also handles
+//! Explorer's `TaskbarCreated` broadcast by forgetting the dropped hidden
+//! anchor icon so the next balloon re-adds it on demand; Explorer-restart
+//! recovery remains unverified on a real Windows 10/11 device.
+//! Pure formatting/truncation/toast-XML logic lives in
+//! `crate::windows::notify_logic`.
 
 use std::collections::VecDeque;
 use std::ffi::c_void;
@@ -49,6 +61,11 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use crossbeam_channel::Sender;
+use windows::Data::Xml::Dom::XmlDocument;
+use windows::UI::Notifications::{ToastNotification, ToastNotificationManager, ToastNotifier};
+use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+use windows::core::{HSTRING, IInspectable};
 use windows_sys::Win32::Foundation::{
     ERROR_CLASS_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, WPARAM,
 };
@@ -68,8 +85,9 @@ use crate::PlatformCommand;
 use crate::windows::app_icon;
 use crate::windows::notify_logic::{self, WM_NOTIFY_CALLBACK, WM_NOTIFY_SHOW};
 pub use crate::windows::notify_logic::{
-    APP_ICON, APP_NAME, ARTWORK_PATH_SUPPORTED, NOTIFICATION_TIMEOUT_MS, TrackNotification,
-    format_track_notification, format_track_notification_with_fallback,
+    APP_ICON, APP_NAME, ARTWORK_PATH_SUPPORTED, BALLOON_ARTWORK_PATH_SUPPORTED,
+    NOTIFICATION_TIMEOUT_MS, TOAST_APP_ID, TrackNotification, format_track_notification,
+    format_track_notification_with_fallback,
 };
 use crate::windows::tray_logic;
 
@@ -78,6 +96,130 @@ const NOTIFY_ICON_ID: u32 = 1;
 const MAX_PENDING_NOTIFICATIONS: usize = 32;
 
 static NEXT_CLASS_ID: AtomicU32 = AtomicU32::new(0);
+
+/// Owns a successful `CoInitializeEx` call on the notifier worker thread so
+/// WinRT toast activation runs on an initialized apartment and is balanced
+/// before the thread exits.
+struct ToastApartment {
+    uninitialize: bool,
+}
+
+impl ToastApartment {
+    fn acquire() -> windows::core::Result<Self> {
+        // SAFETY: CoInitializeEx has no other preconditions; every successful
+        // call (S_OK or S_FALSE) is balanced by CoUninitialize in Drop.
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        if hr.is_ok() {
+            Ok(Self { uninitialize: true })
+        } else if hr == RPC_E_CHANGED_MODE {
+            // COM was already initialized on this thread in another apartment
+            // by the host; continue without balancing this call.
+            Ok(Self {
+                uninitialize: false,
+            })
+        } else {
+            Err(hr.into())
+        }
+    }
+}
+
+impl Drop for ToastApartment {
+    fn drop(&mut self) {
+        if self.uninitialize {
+            // SAFETY: pairs the successful CoInitializeEx call on this thread.
+            unsafe {
+                CoUninitialize();
+            }
+        }
+    }
+}
+
+/// Best-effort WinRT toast presenter. A failure to create the notifier or to
+/// show a toast falls back to the balloon path; the notifier is disabled after
+/// creation fails so an unpackaged/missing-identity host does not retry on
+/// every track change.
+struct ToastPresenter {
+    notifier: Option<ToastNotifier>,
+    last_toast: Option<ToastNotification>,
+    commands: Option<Sender<PlatformCommand>>,
+    disabled: bool,
+}
+
+impl ToastPresenter {
+    fn new(com_ready: bool, commands: Option<Sender<PlatformCommand>>) -> Self {
+        Self {
+            notifier: None,
+            last_toast: None,
+            commands,
+            disabled: !com_ready,
+        }
+    }
+
+    fn try_show(&mut self, notification: &TrackNotification) -> bool {
+        if self.disabled {
+            return false;
+        }
+        if self.notifier.is_none() {
+            let app_id = HSTRING::from(TOAST_APP_ID);
+            match ToastNotificationManager::CreateToastNotifierWithId(&app_id) {
+                Ok(notifier) => self.notifier = Some(notifier),
+                Err(err) => {
+                    tracing::debug!(
+                        %err,
+                        "WinRT toast notifier unavailable; falling back to balloon notifications"
+                    );
+                    self.disabled = true;
+                    return false;
+                }
+            }
+        }
+        let Some(notifier) = self.notifier.as_ref() else {
+            return false;
+        };
+        let xml = notify_logic::toast_xml(notification);
+        let toast = match build_toast(&xml) {
+            Ok(toast) => toast,
+            Err(err) => {
+                tracing::debug!(%err, "WinRT toast XML could not be loaded; falling back to balloons");
+                return false;
+            }
+        };
+        if let Some(commands) = self.commands.clone() {
+            let handler =
+                windows::Foundation::TypedEventHandler::<ToastNotification, IInspectable>::new(
+                    move |_sender, _args| {
+                        let _ = commands.send(PlatformCommand::Raise);
+                        Ok(())
+                    },
+                );
+            if let Err(err) = toast.Activated(&handler) {
+                tracing::debug!(%err, "WinRT toast activation handler registration failed");
+            }
+        }
+        match notifier.Show(&toast) {
+            Ok(()) => {
+                // Keep the latest toast (and its activation handler) alive
+                // until the next toast replaces it.
+                self.last_toast = Some(toast);
+                tracing::debug!(
+                    summary = %notification.summary,
+                    "Windows WinRT toast notification sent"
+                );
+                true
+            }
+            Err(err) => {
+                tracing::debug!(%err, "WinRT toast Show failed; falling back to balloons");
+                false
+            }
+        }
+    }
+}
+
+fn build_toast(xml: &str) -> windows::core::Result<ToastNotification> {
+    let document = XmlDocument::new()?;
+    document.LoadXml(&HSTRING::from(xml))?;
+    ToastNotification::CreateToastNotification(&document)
+}
 
 /// Background Windows track-change notification worker. Never fails at
 /// startup.
@@ -123,8 +265,8 @@ impl DesktopNotifier {
         }
     }
 
-    /// Queue a notification (non-blocking; Win32 shell calls happen off the UI
-    /// thread).
+    /// Queue a notification (non-blocking; WinRT toast and Win32 shell calls
+    /// happen off the UI thread).
     pub fn notify(&self, notification: TrackNotification) {
         {
             let mut queue = self
@@ -224,6 +366,7 @@ fn has_pending(queue: &Mutex<VecDeque<TrackNotification>>) -> bool {
 struct NotifyWindowContext {
     queue: Arc<Mutex<VecDeque<TrackNotification>>>,
     commands: Option<Sender<PlatformCommand>>,
+    toast: ToastPresenter,
     hwnd: HWND,
     hicon: HICON,
     taskbar_created: u32,
@@ -241,6 +384,17 @@ fn run_notifier(
         std::process::id(),
         NEXT_CLASS_ID.fetch_add(1, Ordering::Relaxed)
     ));
+    // WinRT toast activation needs an initialized COM apartment on this
+    // worker thread; keep the guard alive until the message loop and window
+    // cleanup finish. If initialization fails, toast attempts are skipped and
+    // balloons remain the fallback.
+    let toast_apartment = match ToastApartment::acquire() {
+        Ok(apartment) => Some(apartment),
+        Err(err) => {
+            tracing::debug!(%err, "COM initialization failed; WinRT toasts disabled");
+            None
+        }
+    };
     // SAFETY: null module name requests the current executable's module.
     let module = unsafe { GetModuleHandleW(null()) };
     let app_icon = app_icon::AppIcon::load();
@@ -278,9 +432,11 @@ fn run_notifier(
     }
     let registered_class = atom != 0;
 
+    let toast_commands = commands.clone();
     let mut context = NotifyWindowContext {
         queue: queue.clone(),
         commands,
+        toast: ToastPresenter::new(toast_apartment.is_some(), toast_commands),
         hwnd: null_mut(),
         hicon,
         taskbar_created,
@@ -435,6 +591,9 @@ fn show_next_notification(context: &mut NotifyWindowContext) {
     let Some(notification) = pop_pending(&context.queue) else {
         return;
     };
+    if context.toast.try_show(&notification) {
+        return;
+    }
     if !context.icon_added {
         let added = add_balloon_icon(context);
         context.icon_added = added;

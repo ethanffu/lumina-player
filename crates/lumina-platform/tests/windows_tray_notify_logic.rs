@@ -271,7 +271,7 @@ fn track_notification_payload_matches_linux_semantics() {
 }
 
 #[test]
-fn localized_fallback_and_artwork_parity_are_preserved_without_balloon_artwork() {
+fn localized_fallback_and_artwork_are_preserved_for_toast_and_omitted_from_balloon() {
     let payload = notify_logic::format_track_notification_with_fallback(
         "Song",
         None,
@@ -281,7 +281,18 @@ fn localized_fallback_and_artwork_parity_are_preserved_without_balloon_artwork()
     );
     assert_eq!(payload.body, "正在播放");
     assert_eq!(payload.image_path.as_deref(), Some("/tmp/cover.png"));
-    const { assert!(!notify_logic::ARTWORK_PATH_SUPPORTED) };
+    assert_eq!(
+        notify_logic::TOAST_APP_ID,
+        "io.github.ethanffu.luminaplayer"
+    );
+    const { assert!(notify_logic::ARTWORK_PATH_SUPPORTED) };
+    const { assert!(!notify_logic::BALLOON_ARTWORK_PATH_SUPPORTED) };
+
+    // The primary WinRT toast XML embeds the normalized artwork URI.
+    let xml = notify_logic::toast_xml(&payload);
+    assert!(xml.contains("<text>正在播放</text>"));
+    assert!(xml.contains("<image placement=\"appLogoOverride\" src=\"file:///tmp/cover.png\"/>"));
+
     // Win32 balloon text never embeds the artwork path.
     let wide_body = notify_logic::balloon_body_wide(&payload);
     let body = String::from_utf16_lossy(&wide_body[..wide_body.len() - 1]);
@@ -296,6 +307,81 @@ fn localized_fallback_and_artwork_parity_are_preserved_without_balloon_artwork()
         Some("   "),
     );
     assert_eq!(blank_art.image_path, None);
+    let blank_xml = notify_logic::toast_xml(&blank_art);
+    assert!(!blank_xml.contains("<image "));
+}
+
+#[test]
+fn toast_xml_escapes_metadata_and_normalizes_supported_artwork_uris() {
+    let payload = notify_logic::format_track_notification_with_fallback(
+        "Rock & <Roll>",
+        Some("A \"B\" 'C'"),
+        None,
+        "Now playing",
+        Some("C:\\Music\\专辑 #1.png"),
+    );
+    let xml = notify_logic::toast_xml(&payload);
+    assert!(xml.contains("<text>Rock &amp; &lt;Roll&gt;</text>"));
+    assert!(xml.contains("<text>A &quot;B&quot; &apos;C&apos;</text>"));
+    assert!(xml.contains("src=\"file:///C:/Music/%E4%B8%93%E8%BE%91%20%231.png\""));
+    assert!(xml.starts_with("<?xml version=\"1.0\" encoding=\"utf-8\"?>"));
+    assert!(xml.ends_with("</binding></visual></toast>"));
+
+    assert_eq!(
+        notify_logic::toast_artwork_uri(Some(r"  \\server\share\cover art.jpg  ")).as_deref(),
+        Some("file://server/share/cover%20art.jpg")
+    );
+    assert_eq!(
+        notify_logic::toast_artwork_uri(Some("/home/user/cover art.png")).as_deref(),
+        Some("file:///home/user/cover%20art.png")
+    );
+    assert_eq!(
+        notify_logic::toast_artwork_uri(Some("  file:///C:/a%20b.png  ")).as_deref(),
+        Some("file:///C:/a%20b.png")
+    );
+    assert_eq!(
+        notify_logic::toast_artwork_uri(Some("https://example.com/cover.png")).as_deref(),
+        Some("https://example.com/cover.png")
+    );
+    assert_eq!(
+        notify_logic::toast_artwork_uri(Some("HTTP://example.com/cover.png")).as_deref(),
+        Some("HTTP://example.com/cover.png")
+    );
+
+    for invalid in [
+        Some("relative\\cover.jpg"),
+        Some("javascript:alert(1)"),
+        Some("file:///C:/a b.png"),
+        Some("file:///C:/a\n.png"),
+        Some("   "),
+        None,
+    ] {
+        assert_eq!(
+            notify_logic::toast_artwork_uri(invalid),
+            None,
+            "{invalid:?}"
+        );
+        let payload = notify_logic::format_track_notification_with_fallback(
+            "Song",
+            Some("Artist"),
+            None,
+            "Now playing",
+            invalid,
+        );
+        assert!(!notify_logic::toast_xml(&payload).contains("<image "));
+    }
+
+    let overlong = format!(
+        "file:///C:/{}.png",
+        "a".repeat(notify_logic::MAX_TOAST_ARTWORK_URI_LEN)
+    );
+    assert_eq!(notify_logic::toast_artwork_uri(Some(&overlong)), None);
+
+    // Illegal XML control characters are dropped before XML escaping.
+    let control = notify_logic::format_track_notification("Bad\u{0007}Title", None, None);
+    let xml = notify_logic::toast_xml(&control);
+    assert!(!xml.contains('\u{0007}'));
+    assert!(xml.contains("<text>BadTitle</text>"));
 }
 
 #[test]
@@ -575,8 +661,10 @@ fn p2_localized_tray_state_track_changes_and_balloon_limits() {
         .expect("balloon body truncation must keep valid UTF-16");
     assert!(body_text.starts_with("艺术家"));
     assert_eq!(payload.image_path.as_deref(), Some(r"C:\Music\cover.jpg"));
-    const { assert!(!notify_logic::ARTWORK_PATH_SUPPORTED) };
+    const { assert!(notify_logic::ARTWORK_PATH_SUPPORTED) };
+    const { assert!(!notify_logic::BALLOON_ARTWORK_PATH_SUPPORTED) };
     assert!(!body_text.contains("cover.jpg"));
+    assert!(notify_logic::toast_xml(&payload).contains("src=\"file:///C:/Music/cover.jpg\""));
 }
 
 #[test]

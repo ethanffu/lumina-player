@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# DRAFT / regenerate assets/windows/lumina-player.ico from the existing
+# Regenerate assets/windows/lumina-player.ico from the existing
 # assets/icons/lumina-player.svg using tools that are already available in the
 # Linux dev environment (rsvg-convert + ffmpeg). No downloads, no installs.
 #
 # The generated ICO contains multi-resolution 32-bit BGRA frames for
-# 16/24/32/48/64/128/256 px. The icon has not been visually verified on a
-# Windows desktop/taskbar/Explorer yet.
+# 16/24/32/48/64/128/256 px. Visual rendering on a Windows desktop/taskbar/
+# Explorer remains UNVERIFIED until checked on a real Windows 10/11 device.
 
 set -euo pipefail
 
