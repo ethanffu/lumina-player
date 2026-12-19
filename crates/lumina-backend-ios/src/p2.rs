@@ -8,9 +8,9 @@
 //! where a mobile model exists (conversion helpers live beside the DTOs).
 
 use lumina_core::{
-    GlobalSearchHit, GlobalSearchKind, HistoryEntry as CoreHistoryEntry, LibraryDb, LibraryFolder,
-    LibraryItem, LibrarySortBy, MediaKind, PlaylistItem, PlaylistRecord, ScannedMediaItem,
-    scan_library_folder,
+    CustomSmartPlaylist, GlobalSearchHit, GlobalSearchKind, HistoryEntry as CoreHistoryEntry,
+    LibraryDb, LibraryFolder, LibraryItem, LibrarySortBy, MediaKind, PlaylistItem, PlaylistRecord,
+    ScannedMediaItem, VideoMetadataProbeCursor, scan_library_folder,
 };
 use lumina_mobile_core::{
     FavoriteEntry as MobileFavoriteEntry, HistoryEntry as MobileHistoryEntry,
@@ -564,6 +564,54 @@ impl GlobalSearchResultDto {
     }
 }
 
+/// Keyset cursor returned by the iOS shell to continue the bounded
+/// missing-video-metadata backfill across batches without raising the page
+/// limit. Mirrors `lumina_core::VideoMetadataProbeCursor`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VideoMetadataProbeCursorDto {
+    /// `0` when duration is missing/non-positive, `1` otherwise.
+    pub duration_priority: u8,
+    pub scanned_at: i64,
+    pub id: i64,
+}
+
+impl From<VideoMetadataProbeCursorDto> for VideoMetadataProbeCursor {
+    fn from(cursor: VideoMetadataProbeCursorDto) -> Self {
+        Self {
+            duration_priority: cursor.duration_priority,
+            scanned_at: cursor.scanned_at,
+            id: cursor.id,
+        }
+    }
+}
+
+impl From<VideoMetadataProbeCursor> for VideoMetadataProbeCursorDto {
+    fn from(cursor: VideoMetadataProbeCursor) -> Self {
+        Self {
+            duration_priority: cursor.duration_priority,
+            scanned_at: cursor.scanned_at,
+            id: cursor.id,
+        }
+    }
+}
+
+/// One persisted custom smart playlist rule plus its current match count.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomSmartPlaylistViewDto {
+    #[serde(flatten)]
+    pub playlist: CustomSmartPlaylist,
+    pub item_count: usize,
+}
+
+impl CustomSmartPlaylistViewDto {
+    pub fn from_parts(playlist: CustomSmartPlaylist, item_count: usize) -> Self {
+        Self {
+            playlist,
+            item_count,
+        }
+    }
+}
+
 /// Outcome of a probed-video-metadata update.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -663,6 +711,19 @@ pub fn project_library_items(db: &LibraryDb, items: Vec<LibraryItem>) -> Vec<Lib
         ..LibraryQueryDto::default()
     };
     project_library_page(db, &query, items, 0, false).items
+}
+
+/// Project an unpaged smart-playlist/preview result into a `library_page`
+/// response so the iOS shell can reuse the same item DTO and filter metadata.
+pub fn project_library_items_page(db: &LibraryDb, items: Vec<LibraryItem>) -> LibraryPageDto {
+    let total = items.len();
+    let query = LibraryQueryDto {
+        limit: total.clamp(1, MAX_LIBRARY_PAGE),
+        ..LibraryQueryDto::default()
+    };
+    let mut page = project_library_page(db, &query, items, total, false);
+    page.total = total;
+    page
 }
 
 /// Project missing-video-metadata items for the background probe worker.

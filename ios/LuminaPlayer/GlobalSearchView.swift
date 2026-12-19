@@ -81,8 +81,8 @@ struct GlobalSearchView: View {
             List {
                 ForEach(groups, id: \.kind) { group in
                     Section {
-                        ForEach(group.hits) { hit in
-                            searchRow(hit)
+                        ForEach(group.indexedHits) { row in
+                            searchRow(row.hit)
                         }
                     } header: {
                         HStack(spacing: 6) {

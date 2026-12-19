@@ -250,6 +250,16 @@ public struct LibraryPage: Codable, Equatable, Sendable {
     }
 }
 
+/// Reconciles the selected library tag filter with the tags returned by the
+/// latest page so a filter whose tag vanished clears instead of hiding the tag
+/// menu and stranding an empty result set.
+public enum LibraryTagFilter {
+    public static func reconciled(current: String?, tags: [String]) -> String? {
+        guard let current else { return nil }
+        return tags.first { $0.caseInsensitiveCompare(current) == .orderedSame }
+    }
+}
+
 public enum LibrarySortOption: String, CaseIterable, Codable, Sendable {
     case titleAsc = "title_asc"
     case titleDesc = "title_desc"
@@ -330,6 +340,457 @@ public enum SmartPlaylistKind: String, CaseIterable, Codable, Identifiable, Send
         case .unwatchedVideos: return "SmartPlaylistUnwatchedVideos"
         case .inProgress: return "SmartPlaylistInProgress"
         }
+    }
+}
+
+/// Media-kind rule filter for a custom dynamic smart playlist.
+public enum SmartPlaylistMediaKind: String, CaseIterable, Codable, Sendable {
+    case any
+    case video
+    case audio
+
+    public var labelKey: String {
+        switch self {
+        case .any: return "SmartPlaylistMediaAny"
+        case .video: return "SmartPlaylistMediaVideo"
+        case .audio: return "SmartPlaylistMediaAudio"
+        }
+    }
+}
+
+/// Watched-state rule filter for a custom dynamic smart playlist.
+public enum SmartPlaylistWatched: String, CaseIterable, Codable, Sendable {
+    case any
+    case watched
+    case unwatched
+
+    public var labelKey: String {
+        switch self {
+        case .any: return "SmartPlaylistWatchedAny"
+        case .watched: return "SmartPlaylistWatchedWatched"
+        case .unwatched: return "SmartPlaylistWatchedUnwatched"
+        }
+    }
+}
+
+/// Resume/in-progress rule filter for a custom dynamic smart playlist.
+public enum SmartPlaylistResume: String, CaseIterable, Codable, Sendable {
+    case any
+    case inProgress = "in_progress"
+    case notInProgress = "not_in_progress"
+
+    public var labelKey: String {
+        switch self {
+        case .any: return "SmartPlaylistResumeAny"
+        case .inProgress: return "SmartPlaylistResumeInProgress"
+        case .notInProgress: return "SmartPlaylistResumeNotInProgress"
+        }
+    }
+}
+
+/// Allowlisted sort order for a custom dynamic smart playlist.
+public enum SmartPlaylistSort: String, CaseIterable, Codable, Sendable {
+    case recentlyAdded = "recently_added"
+    case mostPlayed = "most_played"
+    case title
+    case duration
+
+    public var labelKey: String {
+        switch self {
+        case .recentlyAdded: return "SmartPlaylistSortRecentlyAdded"
+        case .mostPlayed: return "SmartPlaylistSortMostPlayed"
+        case .title: return "SmartPlaylistSortTitle"
+        case .duration: return "SmartPlaylistSortDuration"
+        }
+    }
+}
+
+/// How multiple selected library folders scope a custom smart playlist.
+public enum SmartPlaylistFolderScope: String, CaseIterable, Codable, Sendable {
+    case any
+    case all
+
+    public var labelKey: String {
+        switch self {
+        case .any: return "SmartPlaylistFolderAny"
+        case .all: return "SmartPlaylistFolderAll"
+        }
+    }
+}
+
+/// Editable rule draft sent to the shared core smart-playlist actions.
+public struct CustomSmartPlaylistDraft: Codable, Equatable, Sendable {
+    public var name: String
+    public var mediaKind: SmartPlaylistMediaKind
+    public var query: String
+    public var tag: String
+    public var excludedTags: String
+    public var requireAllTags: Bool
+    public var watched: SmartPlaylistWatched
+    public var resume: SmartPlaylistResume
+    public var minPlayCount: Int?
+    public var minDurationSecs: Int?
+    public var maxDurationSecs: Int?
+    public var addedWithinDays: Int?
+    public var sort: SmartPlaylistSort
+    public var limit: Int
+    public var folderIds: [Int64]
+    public var folderScope: SmartPlaylistFolderScope
+
+    public init(
+        name: String = "",
+        mediaKind: SmartPlaylistMediaKind = .any,
+        query: String = "",
+        tag: String = "",
+        excludedTags: String = "",
+        requireAllTags: Bool = true,
+        watched: SmartPlaylistWatched = .any,
+        resume: SmartPlaylistResume = .any,
+        minPlayCount: Int? = nil,
+        minDurationSecs: Int? = nil,
+        maxDurationSecs: Int? = nil,
+        addedWithinDays: Int? = nil,
+        sort: SmartPlaylistSort = .recentlyAdded,
+        limit: Int = 50,
+        folderIds: [Int64] = [],
+        folderScope: SmartPlaylistFolderScope = .any
+    ) {
+        self.name = name
+        self.mediaKind = mediaKind
+        self.query = query
+        self.tag = tag
+        self.excludedTags = excludedTags
+        self.requireAllTags = requireAllTags
+        self.watched = watched
+        self.resume = resume
+        self.minPlayCount = minPlayCount
+        self.minDurationSecs = minDurationSecs
+        self.maxDurationSecs = maxDurationSecs
+        self.addedWithinDays = addedWithinDays
+        self.sort = sort
+        self.limit = limit
+        self.folderIds = folderIds
+        self.folderScope = folderScope
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = CustomSmartPlaylistDraft()
+        name = try container.decodeIfPresent(String.self, forKey: .name) ?? defaults.name
+        mediaKind = try container.decodeIfPresent(SmartPlaylistMediaKind.self, forKey: .mediaKind) ?? defaults.mediaKind
+        query = try container.decodeIfPresent(String.self, forKey: .query) ?? defaults.query
+        tag = try container.decodeIfPresent(String.self, forKey: .tag) ?? defaults.tag
+        excludedTags = try container.decodeIfPresent(String.self, forKey: .excludedTags) ?? defaults.excludedTags
+        requireAllTags = try container.decodeIfPresent(Bool.self, forKey: .requireAllTags) ?? defaults.requireAllTags
+        watched = try container.decodeIfPresent(SmartPlaylistWatched.self, forKey: .watched) ?? defaults.watched
+        resume = try container.decodeIfPresent(SmartPlaylistResume.self, forKey: .resume) ?? defaults.resume
+        minPlayCount = try container.decodeIfPresent(Int.self, forKey: .minPlayCount)
+        minDurationSecs = try container.decodeIfPresent(Int.self, forKey: .minDurationSecs)
+        maxDurationSecs = try container.decodeIfPresent(Int.self, forKey: .maxDurationSecs)
+        addedWithinDays = try container.decodeIfPresent(Int.self, forKey: .addedWithinDays)
+        sort = try container.decodeIfPresent(SmartPlaylistSort.self, forKey: .sort) ?? defaults.sort
+        limit = try container.decodeIfPresent(Int.self, forKey: .limit) ?? defaults.limit
+        folderIds = try container.decodeIfPresent([Int64].self, forKey: .folderIds) ?? defaults.folderIds
+        folderScope = try container.decodeIfPresent(SmartPlaylistFolderScope.self, forKey: .folderScope) ?? defaults.folderScope
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case name
+        case mediaKind = "media_kind"
+        case query
+        case tag
+        case excludedTags = "excluded_tags"
+        case requireAllTags = "require_all_tags"
+        case watched
+        case resume
+        case minPlayCount = "min_play_count"
+        case minDurationSecs = "min_duration_secs"
+        case maxDurationSecs = "max_duration_secs"
+        case addedWithinDays = "added_within_days"
+        case sort
+        case limit
+        case folderIds = "folder_ids"
+        case folderScope = "folder_scope"
+    }
+}
+
+/// Persisted custom dynamic smart-playlist rule plus its current match count.
+public struct CustomSmartPlaylist: Codable, Equatable, Identifiable, Sendable {
+    public let id: Int64
+    public let name: String
+    public let mediaKind: SmartPlaylistMediaKind
+    public let query: String
+    public let tag: String
+    public let excludedTags: String
+    public let requireAllTags: Bool
+    public let watched: SmartPlaylistWatched
+    public let resume: SmartPlaylistResume
+    public let minPlayCount: Int?
+    public let minDurationSecs: Int?
+    public let maxDurationSecs: Int?
+    public let addedWithinDays: Int?
+    public let sort: SmartPlaylistSort
+    public let limit: Int
+    public let folderIds: [Int64]
+    public let folderScope: SmartPlaylistFolderScope
+    public let createdAt: Int64
+    public let updatedAt: Int64
+    public let itemCount: Int?
+
+    public init(
+        id: Int64,
+        name: String,
+        mediaKind: SmartPlaylistMediaKind = .any,
+        query: String = "",
+        tag: String = "",
+        excludedTags: String = "",
+        requireAllTags: Bool = true,
+        watched: SmartPlaylistWatched = .any,
+        resume: SmartPlaylistResume = .any,
+        minPlayCount: Int? = nil,
+        minDurationSecs: Int? = nil,
+        maxDurationSecs: Int? = nil,
+        addedWithinDays: Int? = nil,
+        sort: SmartPlaylistSort = .recentlyAdded,
+        limit: Int = 50,
+        folderIds: [Int64] = [],
+        folderScope: SmartPlaylistFolderScope = .any,
+        createdAt: Int64 = 0,
+        updatedAt: Int64 = 0,
+        itemCount: Int? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.mediaKind = mediaKind
+        self.query = query
+        self.tag = tag
+        self.excludedTags = excludedTags
+        self.requireAllTags = requireAllTags
+        self.watched = watched
+        self.resume = resume
+        self.minPlayCount = minPlayCount
+        self.minDurationSecs = minDurationSecs
+        self.maxDurationSecs = maxDurationSecs
+        self.addedWithinDays = addedWithinDays
+        self.sort = sort
+        self.limit = limit
+        self.folderIds = folderIds
+        self.folderScope = folderScope
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.itemCount = itemCount
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = CustomSmartPlaylistDraft()
+        id = try container.decodeIfPresent(Int64.self, forKey: .id) ?? 0
+        name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+        mediaKind = try container.decodeIfPresent(SmartPlaylistMediaKind.self, forKey: .mediaKind) ?? defaults.mediaKind
+        query = try container.decodeIfPresent(String.self, forKey: .query) ?? defaults.query
+        tag = try container.decodeIfPresent(String.self, forKey: .tag) ?? defaults.tag
+        excludedTags = try container.decodeIfPresent(String.self, forKey: .excludedTags) ?? defaults.excludedTags
+        requireAllTags = try container.decodeIfPresent(Bool.self, forKey: .requireAllTags) ?? defaults.requireAllTags
+        watched = try container.decodeIfPresent(SmartPlaylistWatched.self, forKey: .watched) ?? defaults.watched
+        resume = try container.decodeIfPresent(SmartPlaylistResume.self, forKey: .resume) ?? defaults.resume
+        minPlayCount = try container.decodeIfPresent(Int.self, forKey: .minPlayCount)
+        minDurationSecs = try container.decodeIfPresent(Int.self, forKey: .minDurationSecs)
+        maxDurationSecs = try container.decodeIfPresent(Int.self, forKey: .maxDurationSecs)
+        addedWithinDays = try container.decodeIfPresent(Int.self, forKey: .addedWithinDays)
+        sort = try container.decodeIfPresent(SmartPlaylistSort.self, forKey: .sort) ?? defaults.sort
+        limit = try container.decodeIfPresent(Int.self, forKey: .limit) ?? defaults.limit
+        folderIds = try container.decodeIfPresent([Int64].self, forKey: .folderIds) ?? defaults.folderIds
+        folderScope = try container.decodeIfPresent(SmartPlaylistFolderScope.self, forKey: .folderScope) ?? defaults.folderScope
+        createdAt = try container.decodeIfPresent(Int64.self, forKey: .createdAt) ?? 0
+        updatedAt = try container.decodeIfPresent(Int64.self, forKey: .updatedAt) ?? 0
+        itemCount = try container.decodeIfPresent(Int.self, forKey: .itemCount)
+    }
+
+    public var draft: CustomSmartPlaylistDraft {
+        CustomSmartPlaylistDraft(
+            name: name,
+            mediaKind: mediaKind,
+            query: query,
+            tag: tag,
+            excludedTags: excludedTags,
+            requireAllTags: requireAllTags,
+            watched: watched,
+            resume: resume,
+            minPlayCount: minPlayCount,
+            minDurationSecs: minDurationSecs,
+            maxDurationSecs: maxDurationSecs,
+            addedWithinDays: addedWithinDays,
+            sort: sort,
+            limit: limit,
+            folderIds: folderIds,
+            folderScope: folderScope
+        )
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case mediaKind = "media_kind"
+        case query
+        case tag
+        case excludedTags = "excluded_tags"
+        case requireAllTags = "require_all_tags"
+        case watched
+        case resume
+        case minPlayCount = "min_play_count"
+        case minDurationSecs = "min_duration_secs"
+        case maxDurationSecs = "max_duration_secs"
+        case addedWithinDays = "added_within_days"
+        case sort
+        case limit
+        case folderIds = "folder_ids"
+        case folderScope = "folder_scope"
+        case createdAt = "created_at"
+        case updatedAt = "updated_at"
+        case itemCount = "item_count"
+    }
+}
+
+/// Validation errors mirroring the Linux custom smart-playlist editor and
+/// core normalization rules, each mapped to a localized Prism catalog key.
+public enum SmartPlaylistValidationError: Error, Equatable, Sendable {
+    case emptyName
+    case invalidLimit
+    case invalidMinPlayCount
+    case invalidMinDuration
+    case invalidMaxDuration
+    case invalidDurationRange
+    case invalidAddedWithin
+
+    public var messageKey: String {
+        switch self {
+        case .emptyName: return "SmartPlaylistNameEmpty"
+        case .invalidLimit: return "OsdSmartPlaylistInvalidLimit"
+        case .invalidMinPlayCount: return "SmartPlaylistInvalidMinPlayCount"
+        case .invalidMinDuration: return "SmartPlaylistInvalidMinDuration"
+        case .invalidMaxDuration: return "SmartPlaylistInvalidMaxDuration"
+        case .invalidDurationRange: return "SmartPlaylistInvalidDurationRange"
+        case .invalidAddedWithin: return "SmartPlaylistInvalidAddedWithin"
+        }
+    }
+}
+
+public enum MediaTagList {
+    /// Canonical comma-separated tag list matching `lumina_core::normalize_media_tag_list`.
+    public static func normalize(_ raw: String) -> String {
+        var seen: [String] = []
+        for part in raw.split(separator: ",", omittingEmptySubsequences: false) {
+            let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            if seen.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+                continue
+            }
+            seen.append(trimmed)
+        }
+        return seen.joined(separator: ", ")
+    }
+}
+
+/// Raw string field values captured by the SwiftUI smart-playlist editor.
+public struct CustomSmartPlaylistFormValues: Equatable, Sendable {
+    public var name: String
+    public var query: String
+    public var tag: String
+    public var excludedTags: String
+    public var requireAllTags: Bool
+    public var mediaKind: SmartPlaylistMediaKind
+    public var watched: SmartPlaylistWatched
+    public var resume: SmartPlaylistResume
+    public var sort: SmartPlaylistSort
+    public var minPlayCount: String
+    public var minDurationSecs: String
+    public var maxDurationSecs: String
+    public var addedWithinDays: String
+    public var limit: String
+    public var folderIds: [Int64]
+    public var folderScope: SmartPlaylistFolderScope
+
+    public init(draft: CustomSmartPlaylistDraft) {
+        name = draft.name
+        query = draft.query
+        tag = draft.tag
+        excludedTags = draft.excludedTags
+        requireAllTags = draft.requireAllTags
+        mediaKind = draft.mediaKind
+        watched = draft.watched
+        resume = draft.resume
+        sort = draft.sort
+        minPlayCount = draft.minPlayCount.map(String.init) ?? ""
+        minDurationSecs = draft.minDurationSecs.map(String.init) ?? ""
+        maxDurationSecs = draft.maxDurationSecs.map(String.init) ?? ""
+        addedWithinDays = draft.addedWithinDays.map(String.init) ?? ""
+        limit = String(draft.limit)
+        folderIds = draft.folderIds
+        folderScope = draft.folderScope
+    }
+
+    private static func optionalUInt(_ raw: String, error: SmartPlaylistValidationError) throws -> Int? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return nil }
+        guard let value = Int(trimmed), value >= 0,
+              value <= Int(UInt32.max) else { throw error }
+        return value
+    }
+
+    public func buildDraft() throws -> CustomSmartPlaylistDraft {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else { throw SmartPlaylistValidationError.emptyName }
+        let trimmedLimit = limit.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let limitValue = Int(trimmedLimit), (1...500).contains(limitValue) else {
+            throw SmartPlaylistValidationError.invalidLimit
+        }
+        let minPlay = try Self.optionalUInt(minPlayCount, error: .invalidMinPlayCount)
+        let minDuration = try Self.optionalUInt(minDurationSecs, error: .invalidMinDuration)
+        let maxDuration = try Self.optionalUInt(maxDurationSecs, error: .invalidMaxDuration)
+        if let minDuration, let maxDuration, minDuration > maxDuration {
+            throw SmartPlaylistValidationError.invalidDurationRange
+        }
+        let addedWithin = try Self.optionalUInt(addedWithinDays, error: .invalidAddedWithin)
+        if addedWithin == 0 {
+            throw SmartPlaylistValidationError.invalidAddedWithin
+        }
+        let normalizedFolders = Array(Set(folderIds.filter { $0 > 0 })).sorted()
+        return CustomSmartPlaylistDraft(
+            name: trimmedName,
+            mediaKind: mediaKind,
+            query: query.trimmingCharacters(in: .whitespacesAndNewlines),
+            tag: MediaTagList.normalize(tag),
+            excludedTags: MediaTagList.normalize(excludedTags),
+            requireAllTags: requireAllTags,
+            watched: watched,
+            resume: resume,
+            minPlayCount: minPlay,
+            minDurationSecs: minDuration,
+            maxDurationSecs: maxDuration,
+            addedWithinDays: addedWithin,
+            sort: sort,
+            limit: limitValue,
+            folderIds: normalizedFolders,
+            folderScope: folderScope
+        )
+    }
+}
+
+public enum SmartPlaylistNaming {
+    /// Pick an unused localized duplicate name matching Linux semantics.
+    public static func duplicateName(locale: AppLocale, existing: [String], base: String) -> String {
+        let trimmed = base.trimmingCharacters(in: .whitespacesAndNewlines)
+        let first = L10n.format("SmartPlaylistCopyName", locale: locale, [trimmed])
+        if !existing.contains(first) { return first }
+        for suffix in 2...(existing.count + 2) {
+            let candidate = L10n.format(
+                "SmartPlaylistCopyNameNumbered",
+                locale: locale,
+                [trimmed, String(suffix)]
+            )
+            if !existing.contains(candidate) { return candidate }
+        }
+        return first
     }
 }
 
@@ -656,6 +1117,9 @@ public struct GlobalSearchHit: Codable, Equatable, Identifiable, Sendable {
         GlobalSearchCategory(rawValue: kind) ?? .library
     }
 
+    /// Stable-ish wire identity; duplicate queue tracks can share this value.
+    /// SwiftUI lists must use `GlobalSearchGroup.indexedHits` (or index-based
+    /// ids) instead of iterating `id` directly.
     public var id: String {
         "\(kind)|\(playlistId.map(String.init) ?? "")|\(uri)|\(title)"
     }
@@ -713,6 +1177,20 @@ public struct GlobalSearchHit: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+/// One collision-safe row identity for a global-search hit, derived from its
+/// position within the group rather than potentially-duplicate track fields.
+public struct GlobalSearchHitRow: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let index: Int
+    public let hit: GlobalSearchHit
+
+    public init(groupKind: String, index: Int, hit: GlobalSearchHit) {
+        self.id = "\(groupKind)#\(index)"
+        self.index = index
+        self.hit = hit
+    }
+}
+
 /// One category group of global-search hits.
 public struct GlobalSearchGroup: Codable, Equatable, Sendable {
     public let kind: String
@@ -731,6 +1209,14 @@ public struct GlobalSearchGroup: Codable, Equatable, Sendable {
 
     public var category: GlobalSearchCategory {
         GlobalSearchCategory(rawValue: kind) ?? .library
+    }
+
+    /// Index-based rows with unique ids even when duplicate queue tracks share
+    /// the same title/URI/kind fields.
+    public var indexedHits: [GlobalSearchHitRow] {
+        hits.enumerated().map { index, hit in
+            GlobalSearchHitRow(groupKind: kind, index: index, hit: hit)
+        }
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -802,6 +1288,51 @@ public enum DurationFormatter {
     }
 }
 
+
+/// Bounded library background worker limits shared by AppModel and tests.
+public enum MediaLibraryLimits {
+    /// Maximum local videos fetched per metadata-probe page (matches the Rust
+    /// bridge `DEFAULT_PROBE_LIMIT`).
+    public static let probeBatchLimit = 20
+    /// Maximum concurrent AVFoundation probe loads within one batch.
+    public static let probeConcurrencyLimit = 4
+}
+
+/// Keyset cursor for the bounded missing-video-metadata backfill query,
+/// matching `lumina_core::VideoMetadataProbeCursor` / Rust bridge JSON.
+public struct VideoMetadataProbeCursor: Codable, Equatable, Sendable {
+    public let durationPriority: Int
+    public let scannedAt: Int64
+    public let id: Int64
+
+    public init(durationPriority: Int, scannedAt: Int64, id: Int64) {
+        self.durationPriority = durationPriority
+        self.scannedAt = scannedAt
+        self.id = id
+    }
+
+    public init(item: LibraryMediaItem) {
+        let hasDuration = (item.durationSecs ?? 0) > 0
+        self.durationPriority = hasDuration ? 1 : 0
+        self.scannedAt = item.scannedAt
+        self.id = item.id
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case durationPriority = "duration_priority"
+        case scannedAt = "scanned_at"
+        case id
+    }
+}
+
+public enum MediaProbePlan {
+    /// Return the next keyset cursor only when a full batch was returned, so
+    /// the worker stops on a short/empty page instead of looping forever.
+    public static func nextCursor(after items: [LibraryMediaItem], limit: Int) -> VideoMetadataProbeCursor? {
+        guard limit > 0, items.count >= limit, let last = items.last else { return nil }
+        return VideoMetadataProbeCursor(item: last)
+    }
+}
 
 /// Sanitized AVFoundation probe values used by the bounded background metadata
 /// probe. Non-finite/non-positive durations and dimensions become `nil` so

@@ -1019,6 +1019,7 @@ public struct BridgeEventsResponse: Codable, Equatable, Sendable {
     public let search: GlobalSearchResult?
     public let metadataOutcome: String?
     public let exportedItems: Int?
+    public let customSmartPlaylists: [CustomSmartPlaylist]?
 
     public init(
         events: [BridgeEvent] = [],
@@ -1031,7 +1032,8 @@ public struct BridgeEventsResponse: Codable, Equatable, Sendable {
         favorites: [FavoriteEntry]? = nil,
         search: GlobalSearchResult? = nil,
         metadataOutcome: String? = nil,
-        exportedItems: Int? = nil
+        exportedItems: Int? = nil,
+        customSmartPlaylists: [CustomSmartPlaylist]? = nil
     ) {
         self.events = events
         self.subtitleDiscovery = subtitleDiscovery
@@ -1044,6 +1046,7 @@ public struct BridgeEventsResponse: Codable, Equatable, Sendable {
         self.search = search
         self.metadataOutcome = metadataOutcome
         self.exportedItems = exportedItems
+        self.customSmartPlaylists = customSmartPlaylists
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -1058,6 +1061,7 @@ public struct BridgeEventsResponse: Codable, Equatable, Sendable {
         case search
         case metadataOutcome = "metadata_outcome"
         case exportedItems = "exported_items"
+        case customSmartPlaylists = "custom_smart_playlists"
     }
 }
 
@@ -1095,8 +1099,9 @@ public enum BridgeAction: Equatable, Sendable {
     case removeLibraryFolder(id: Int64)
     case listLibraryFolders
     case scanLibrary(folderId: Int64?, refreshMetadata: Bool)
+    case cancelLibraryScan
     case queryLibrary(kind: String?, query: String, sortBy: String, watched: String, tag: String?, offset: Int, limit: Int)
-    case missingVideoMetadata(limit: Int)
+    case missingVideoMetadata(limit: Int, after: VideoMetadataProbeCursor?)
     case updateProbedVideoMetadata(uri: String, expectedModifiedAt: Int64?, durationSecs: Double?, videoWidth: Int?, videoHeight: Int?)
     case globalSearch(query: String)
     case listHistory(limit: Int)
@@ -1118,6 +1123,14 @@ public enum BridgeAction: Equatable, Sendable {
     case querySmartPlaylist(kind: String)
     case playSmartPlaylist(kind: String)
     case enqueueSmartPlaylist(kind: String)
+    case listCustomSmartPlaylists
+    case queryCustomSmartPlaylist(id: Int64)
+    case previewCustomSmartPlaylist(draft: CustomSmartPlaylistDraft)
+    case createCustomSmartPlaylist(draft: CustomSmartPlaylistDraft)
+    case updateCustomSmartPlaylist(id: Int64, draft: CustomSmartPlaylistDraft)
+    case deleteCustomSmartPlaylist(id: Int64)
+    case playCustomSmartPlaylist(id: Int64)
+    case enqueueCustomSmartPlaylist(id: Int64)
     case sortQueue(sortBy: String)
     case reverseQueue
     case deduplicateQueue
@@ -1160,6 +1173,8 @@ public enum BridgeAction: Equatable, Sendable {
         case tag
         case offset
         case limit
+        case after
+        case draft
         case uri
         case expectedModifiedAt = "expected_modified_at"
         case durationSecs = "duration_secs"
@@ -1259,6 +1274,8 @@ extension BridgeAction: Codable {
                 folderId: try container.decodeIfPresent(Int64.self, forKey: .folderId),
                 refreshMetadata: try container.decodeIfPresent(Bool.self, forKey: .refreshMetadata) ?? false
             )
+        case "cancel_library_scan":
+            self = .cancelLibraryScan
         case "query_library":
             self = .queryLibrary(
                 kind: try container.decodeIfPresent(String.self, forKey: .kind),
@@ -1270,7 +1287,10 @@ extension BridgeAction: Codable {
                 limit: try container.decodeIfPresent(Int.self, forKey: .limit) ?? 100
             )
         case "missing_video_metadata":
-            self = .missingVideoMetadata(limit: try container.decodeIfPresent(Int.self, forKey: .limit) ?? 20)
+            self = .missingVideoMetadata(
+                limit: try container.decodeIfPresent(Int.self, forKey: .limit) ?? 20,
+                after: try container.decodeIfPresent(VideoMetadataProbeCursor.self, forKey: .after)
+            )
         case "update_probed_video_metadata":
             self = .updateProbedVideoMetadata(
                 uri: try container.decode(String.self, forKey: .uri),
@@ -1337,6 +1357,25 @@ extension BridgeAction: Codable {
             self = .playSmartPlaylist(kind: try container.decode(String.self, forKey: .kind))
         case "enqueue_smart_playlist":
             self = .enqueueSmartPlaylist(kind: try container.decode(String.self, forKey: .kind))
+        case "list_custom_smart_playlists":
+            self = .listCustomSmartPlaylists
+        case "query_custom_smart_playlist":
+            self = .queryCustomSmartPlaylist(id: try container.decode(Int64.self, forKey: .id))
+        case "preview_custom_smart_playlist":
+            self = .previewCustomSmartPlaylist(draft: try container.decode(CustomSmartPlaylistDraft.self, forKey: .draft))
+        case "create_custom_smart_playlist":
+            self = .createCustomSmartPlaylist(draft: try container.decode(CustomSmartPlaylistDraft.self, forKey: .draft))
+        case "update_custom_smart_playlist":
+            self = .updateCustomSmartPlaylist(
+                id: try container.decode(Int64.self, forKey: .id),
+                draft: try container.decode(CustomSmartPlaylistDraft.self, forKey: .draft)
+            )
+        case "delete_custom_smart_playlist":
+            self = .deleteCustomSmartPlaylist(id: try container.decode(Int64.self, forKey: .id))
+        case "play_custom_smart_playlist":
+            self = .playCustomSmartPlaylist(id: try container.decode(Int64.self, forKey: .id))
+        case "enqueue_custom_smart_playlist":
+            self = .enqueueCustomSmartPlaylist(id: try container.decode(Int64.self, forKey: .id))
         case "sort_queue":
             self = .sortQueue(sortBy: try container.decode(String.self, forKey: .sortBy))
         case "reverse_queue":
@@ -1460,6 +1499,8 @@ extension BridgeAction: Codable {
             try container.encode("scan_library", forKey: .action)
             try container.encodeIfPresent(folderId, forKey: .folderId)
             try container.encode(refreshMetadata, forKey: .refreshMetadata)
+        case .cancelLibraryScan:
+            try container.encode("cancel_library_scan", forKey: .action)
         case .queryLibrary(let kind, let query, let sortBy, let watched, let tag, let offset, let limit):
             try container.encode("query_library", forKey: .action)
             try container.encodeIfPresent(kind, forKey: .kind)
@@ -1469,9 +1510,10 @@ extension BridgeAction: Codable {
             try container.encodeIfPresent(tag, forKey: .tag)
             try container.encode(offset, forKey: .offset)
             try container.encode(limit, forKey: .limit)
-        case .missingVideoMetadata(let limit):
+        case .missingVideoMetadata(let limit, let after):
             try container.encode("missing_video_metadata", forKey: .action)
             try container.encode(limit, forKey: .limit)
+            try container.encodeIfPresent(after, forKey: .after)
         case .updateProbedVideoMetadata(let uri, let expectedModifiedAt, let durationSecs, let videoWidth, let videoHeight):
             try container.encode("update_probed_video_metadata", forKey: .action)
             try container.encode(uri, forKey: .uri)
@@ -1543,6 +1585,30 @@ extension BridgeAction: Codable {
         case .enqueueSmartPlaylist(let kind):
             try container.encode("enqueue_smart_playlist", forKey: .action)
             try container.encode(kind, forKey: .kind)
+        case .listCustomSmartPlaylists:
+            try container.encode("list_custom_smart_playlists", forKey: .action)
+        case .queryCustomSmartPlaylist(let id):
+            try container.encode("query_custom_smart_playlist", forKey: .action)
+            try container.encode(id, forKey: .id)
+        case .previewCustomSmartPlaylist(let draft):
+            try container.encode("preview_custom_smart_playlist", forKey: .action)
+            try container.encode(draft, forKey: .draft)
+        case .createCustomSmartPlaylist(let draft):
+            try container.encode("create_custom_smart_playlist", forKey: .action)
+            try container.encode(draft, forKey: .draft)
+        case .updateCustomSmartPlaylist(let id, let draft):
+            try container.encode("update_custom_smart_playlist", forKey: .action)
+            try container.encode(id, forKey: .id)
+            try container.encode(draft, forKey: .draft)
+        case .deleteCustomSmartPlaylist(let id):
+            try container.encode("delete_custom_smart_playlist", forKey: .action)
+            try container.encode(id, forKey: .id)
+        case .playCustomSmartPlaylist(let id):
+            try container.encode("play_custom_smart_playlist", forKey: .action)
+            try container.encode(id, forKey: .id)
+        case .enqueueCustomSmartPlaylist(let id):
+            try container.encode("enqueue_custom_smart_playlist", forKey: .action)
+            try container.encode(id, forKey: .id)
         case .sortQueue(let sortBy):
             try container.encode("sort_queue", forKey: .action)
             try container.encode(sortBy, forKey: .sortBy)

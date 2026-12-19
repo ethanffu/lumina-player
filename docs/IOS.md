@@ -2,9 +2,9 @@
 
 Status: **P2 W-A2** restored and rebased onto `origin/main` `8d85e37`
 (including Prism #151 shared `LibrarySortAscending`/`LibrarySortDescending`/
-`PlaylistsTitle` i18n keys) for PR #150, implemented on top of P2 W-A1
-(PR #133) and the P1 basic playback loop (W2, PR #101) and P0 skeleton: media
-library folder scope/scan,
+`PlaylistsTitle` i18n keys) for PR #154 (current follow-up run), implemented
+on top of P2 W-A1 (PR #133) and the P1 basic playback loop (W2, PR #101) and
+P0 skeleton: media library folder scope/scan,
 adaptive grid/list, filters/sort/search and resume; history, saved playlists,
 favorites, built-in smart playlists and global search backed by the shared
 `lumina-core` SQLite controller/storage; plus W-A1 external sidecar subtitle
@@ -26,7 +26,7 @@ parsing, pbxproj structural checks and `git diff --check`. The shared macOS
 `ios-simulator` CI job compiles and links the Xcode app target with the Rust
 static library and runs the `LuminaCoreKit` SwiftPM XCTest suite (passed on
 PR #133; expanded with P2 content DTO/gating/resume/localization tests in this
-item; see PR #150 checks for the current run). **UNVERIFIED**:
+item and the current follow-up; see PR #154/current run checks). **UNVERIFIED**:
 simulator/device runtime behavior (AVFoundation playback/track selection/AB
 loop/fullscreen/PiP, external subtitle overlay rendering on device, hardware
 keyboard shortcuts, theme/locale rendering and persistence, media library grid
@@ -78,9 +78,10 @@ specifics.
   `crates/lumina-ui/assets/theme_tokens.tsv` (`lumina-ui.theme-tokens.v1`),
   the localized catalog derived from
   `crates/lumina-ui/assets/i18n_catalog.tsv`
-  (`lumina-ui.i18n-catalog.v1`, 402 keys: 314 exact Prism copies plus 88
+  (`lumina-ui.i18n-catalog.v1`, 467 keys: 372 exact Prism copies plus 95
   additive iOS-only keys genuinely absent from Prism with English fallback;
-  includes P2 content screens,
+  includes the full custom smart-playlist editor rule/preview/conflict copy,
+  P2 content screens,
   history/playlist/favorite/search/smart-playlist chrome, the Prism `Osd*`
   keys for localized bridge events, and the shared Prism #149 content keys
   such as `Delete`/`Remove`/`AddCurrent`), and the shared
@@ -94,14 +95,19 @@ specifics.
   `set_subtitle_style`, `set_appearance`) remain intact; W-A2 adds
   `P2ContentDTOs.swift` with `LibraryFolder`/`LibraryMediaItem`/`LibraryPage`,
   `HistoryEntry`, `SavedPlaylist`/`SavedPlaylistItem`, `FavoriteEntry`,
-  `GlobalSearchResult`/`GlobalSearchCategory` helpers, `ResumeRules`
-  (5 s start / 10 s end rule mirror), `DurationFormatter`, additive
+  `CustomSmartPlaylist`/`CustomSmartPlaylistDraft` + rule enums/validation/
+  duplicate naming, `GlobalSearchResult`/`GlobalSearchCategory` helpers plus
+  collision-safe `GlobalSearchGroup.indexedHits`, `ResumeRules`
+  (5 s start / 10 s end rule mirror), `DurationFormatter`,
+  `VideoMetadataProbeCursor`/`MediaLibraryLimits`/`MediaProbePlan`,
+  `LibraryTagFilter` reconciliation and `MediaTagList` normalization, additive
   `BridgeSnapshot` fields (`library_folders`, `recent_in_progress`,
   `is_favorite`), additive `BridgeEventsResponse` payload fields
   (`library_page`, `library_folders`, `history`, `saved_playlists`,
   `saved_playlist_items`, `favorites`, `search`, `metadata_outcome`,
-  `exported_items`) and `BridgeEvent` `i18n_key`/`i18n_args` plus all P2
-  content `BridgeAction` codecs. XCTest fixtures cover JSON/gating/legacy
+  `exported_items`, `custom_smart_playlists`) and `BridgeEvent`
+  `i18n_key`/`i18n_args` plus all P2 content/custom-smart-playlist
+  `BridgeAction` codecs. XCTest fixtures cover JSON/gating/legacy
   fallback, divergent capability preference, subtitle/style snapshots,
   theme/locale lookup + English fallback, shortcut mapping, and the new P2
   content DTO/action/resume/capability/localization coverage; the shared
@@ -113,8 +119,12 @@ specifics.
   app-sandbox directories (`Application Support/LuminaPlayer/Config`,
   `Application Support/LuminaPlayer/Data`, `Caches/LuminaPlayer`,
   `tmp/LuminaPlayer`), decodes JSON envelopes, frees every returned string via
-  `lumina_ios_free_string`, and reports bridge errors. All calls happen on the
-  main thread; Rust serializes entry points with one process-wide mutex.
+  `lumina_ios_free_string`, and reports bridge errors. Normal player calls
+  happen on the main thread and Rust serializes entry points with one
+  process-wide mutex; library scans and AVFoundation metadata probes run in
+  background Swift tasks, and the C ABI releases its state mutex while a
+  `scan_library` filesystem traversal is in progress so snapshot/poll calls
+  remain responsive.
 - `AppModel.swift` (`@Observable`) owns the bridge client, capability matrix,
   snapshot, persisted settings (`UserDefaults`: default volume/speed, autoplay,
   queue mode, theme mode, accent palette, in-app locale, subtitle style,
@@ -127,13 +137,18 @@ specifics.
   (bridge `set_subtitle_style`/config.toml), shortcut routing, sheet flags for
   Esc dismissal, and candidate/cue state refresh from the additive snapshot.
   W-A2 adds library state/actions (folder selection with security-scoped
-  bookmarks persisted and restored on bootstrap, add/remove folder, scan/rescan
-  with status, filtered/sorted/paged queries, smart playlists, bounded
-  AVFoundation background metadata probe with stale-row rejection), history
-  list/delete/clear, saved playlist CRUD/save-queue/add-current/play/enqueue and
-  M3U import/export (core formats into an app-sandbox temp path, SwiftUI
+  bookmarks persisted and restored on bootstrap, add/remove folder,
+  background scan/rescan with per-folder progress, cooperative cancel,
+  localized error state and stale-tag reconciliation, filtered/sorted/paged
+  queries, built-in and custom dynamic smart playlists, bounded AVFoundation
+  background metadata backfill with keyset paging/bounded concurrency and
+  stale-row rejection), history
+  list/delete/clear, saved playlist CRUD/save-queue/add-current/play/enqueue,
+  custom smart playlist CRUD/duplicate/preview/play/enqueue and M3U
+  import/export (core formats into an app-sandbox temp path, SwiftUI
   `.fileExporter` owns destination coordination), favorites toggle/remove/play
-  all, global search with category ordering, queue sort/reverse/deduplicate,
+  all, global search with category ordering and index-based search row ids,
+  queue sort/reverse/deduplicate,
   and localized OSD handling via `i18n_key`/`i18n_args`. Remaining
   user-visible errors/notices/statuses are localized through
   `model.t`/`model.tf`; unknown keys degrade to key ids and legacy events
@@ -165,26 +180,34 @@ specifics.
 - SwiftUI P2 W-A2 content screens:
   - `MediaLibraryView.swift`: folder selection via `.fileImporter` folder scope
     (`.folder`, security-scoped URL validated and bookmarked), folder count
-    chips with confirmed removal, search/filter (media kind, watched, tags) and
-    all five sort orders, adaptive `LazyVGrid` (regular iPad) / compact grid
-    and list modes with placeholder artwork tiles (no seek-thumbnail/artwork
-    extraction claim), resume progress bars, favorite hearts, paginated "Load
-    more" and tap-to-play/resume; capability-gated when `library_scan`/
-    `library_resume` are absent.
+    chips with `ItemCountOne`/`ItemCountMany` and confirmed removal,
+    background scan progress bar/cancel/error banner, search/filter (media
+    kind, watched, tags; the tag menu stays visible and the app clears a stale
+    tag filter) and all five sort orders, adaptive `LazyVGrid` (regular iPad) /
+    compact grid and list modes with placeholder artwork tiles (no
+    seek-thumbnail/artwork extraction claim), resume progress bars, favorite
+    hearts, paginated "Load more" and tap-to-play/resume; capability-gated
+    when `library_scan`/`library_resume` are absent.
   - `HistoryView.swift`: newest-first history list with progress/play count,
     search, resume/play, enqueue, delete and clear confirmation dialogs.
   - `PlaylistsView.swift`: built-in smart playlists (recently added, most
-    played, unwatched videos, in progress) with expand/preview/play/enqueue,
-    saved playlist create/rename/delete confirmation/save-queue with overwrite
-    confirmation/append current/remove item/play track/enqueue, and M3U import
-    (security-scoped file-importer URL passed to Rust) plus M3U export
-    (core-formatted sandbox temp file wrapped in `M3UDocument` for
+    played, unwatched videos, in progress) with expand/preview/play/enqueue;
+    custom dynamic smart-playlist creation/edit/duplicate/delete with all
+    Linux rule fields (media kind, search query, required/excluded tags and
+    require-all/match-any mode, folder scope modes with missing-folder hint,
+    watched/resume states, minimum play count, duration range, recently-added
+    window, sort and limit), match preview, localized validation/empty/conflict
+    states; saved playlist create/rename/delete confirmation/save-queue with
+    overwrite confirmation/append current/remove item/play track/enqueue, and
+    M3U import (security-scoped file-importer URL passed to Rust) plus M3U
+    export (core-formatted sandbox temp file wrapped in `M3UDocument` for
     `.fileExporter`).
   - `FavoritesView.swift`: favorite hearts list, search, play, enqueue,
     remove, Play All, empty/no-match states.
   - `GlobalSearchView.swift`: global search field with localized category
     sections (queue, library, favorites, history, saved playlists), result
-    counts, tap to play/open playlist and enqueue actions.
+    counts, collision-safe index-based row ids for duplicate queue tracks,
+    tap to play/open playlist and enqueue actions.
   - `P2Components.swift`: shared error banner, placeholder artwork,
     favorite heart button and `M3UDocument`. Existing `LibraryView.swift` is
     now the Queue screen (navigation title "Queue"; file/URL import sheet and
@@ -307,11 +330,14 @@ specifics.
 - `src/p2.rs` projects the P2 content contract: library folder/item/page
   DTOs, history entry DTOs with resume-rule annotations, saved playlist/item
   DTOs, favorite entries, grouped global-search results, metadata update
-  outcome and built-in smart-playlist kinds, plus conversion helpers for the
-  shared `lumina-mobile-core::models` types and recursive core folder scan /
-  sync. `src/bridge.rs` adds P2 actions `add_library_folder`,
+  outcome, video-metadata probe cursor DTO, built-in smart-playlist kinds and
+  custom smart-playlist view DTOs (`CustomSmartPlaylistViewDto` flattens the
+  core rule plus `item_count`), plus conversion helpers for the shared
+  `lumina-mobile-core::models` types and recursive core folder scan / sync.
+  `src/bridge.rs` adds P2 actions `add_library_folder`,
   `remove_library_folder`, `list_library_folders`, `scan_library`,
-  `query_library`, `missing_video_metadata`, `update_probed_video_metadata`,
+  `cancel_library_scan`, `query_library`, `missing_video_metadata` (bounded
+  page with optional keyset cursor), `update_probed_video_metadata`,
   `global_search`, `list_history`, `recent_in_progress`, `delete_history`,
   `clear_history`, `list_saved_playlists`, `saved_playlist_items`,
   `create_saved_playlist`, `rename_saved_playlist`, `delete_saved_playlist`,
@@ -319,12 +345,20 @@ specifics.
   `play_saved_playlist_track`, `enqueue_saved_playlist`,
   `save_queue_as_playlist`, `import_m3u`, `export_queue_m3u` (queue or saved
   playlist), `query_smart_playlist`, `play_smart_playlist`,
-  `enqueue_smart_playlist`, `sort_queue`, `reverse_queue`,
+  `enqueue_smart_playlist`, `list_custom_smart_playlists`,
+  `query_custom_smart_playlist`, `preview_custom_smart_playlist`,
+  `create_custom_smart_playlist`, `update_custom_smart_playlist`,
+  `delete_custom_smart_playlist`, `play_custom_smart_playlist`,
+  `enqueue_custom_smart_playlist`, `sort_queue`, `reverse_queue`,
   `deduplicate_queue`, `toggle_current_favorite`, `toggle_favorite`,
   `remove_favorite`, `list_favorites`, `play_all_favorites`, with additive
-  response payloads and snapshot fields described above. P2 OSD messages map
-  to Prism `Osd*` i18n keys/args (with `@`-prefixed catalog key arguments for
-  queue sort labels); legacy JSON omissions still decode.
+  response payloads (`custom_smart_playlists` included on list/CRUD) and
+  snapshot fields described above. Custom smart-playlist drafts reuse the
+  merged core `CustomSmartPlaylistDraft` contract (all v10–v12 rule columns,
+  folder scope/folder ids, validation, duplicate-name conflict OSDs and
+  persistence) and previews validate before querying without persisting. P2
+  OSD messages map to Prism `Osd*` i18n keys/args (with `@`-prefixed catalog
+  key arguments for queue sort labels); legacy JSON omissions still decode.
 - `src/bridge.rs` keeps W-A1 actions `discover_external_subtitles`,
   `select_external_subtitle` (path nullable to disable), `set_subtitle_style`
   and `set_appearance`, plus additive response `subtitle_discovery`, snapshot
@@ -414,9 +448,13 @@ generic capabilities.
   relative/empty path rejection, conflicting re-init, in-memory DB fallback,
   malformed inputs, capability JSON, track-selection flow, queue actions,
   subtitle discovery/overlay/style and appearance persistence across re-init,
-  and P2 library folder/scan/favorite/history/playlist persistence through the
+  P2 library folder/scan/favorite/history/playlist persistence through the
   injected `library.db` across shutdown/re-init (`p2_content_persists_across_
-  c_abi_shutdown_and_reinit`).
+  c_abi_shutdown_and_reinit`), custom smart-playlist rule persistence across
+  re-init, and cooperative `cancel_library_scan` behavior. The C ABI scan path
+  performs filesystem traversal outside the state mutex and applies results
+  under the lock, so normal snapshot/poll calls are not blocked by a large
+  background scan.
 
 ### Packaging and shared CI (`packaging/ios/**`, `ios/scripts/**`)
 
@@ -470,11 +508,12 @@ exist, new Swift files in Sources, shell phase present); `git diff --check`.
 CI (`iOS simulator build check` on `macos-15`): validates Rust fmt/clippy/tests,
 compiles/links the SwiftUI app + Rust static library for the iOS Simulator and
 runs the `LuminaCoreKit` SwiftPM XCTest suite (passed on PR #133; expanded in
-this item; see PR #150 checks for the current run). Device
+this item and the current follow-up; see PR #154/current run checks). Device
 cross-compile, xcframework assembly, simulator/device runtime, AVFoundation
 playback/tracks/fullscreen/subtitle overlay, hardware keyboard shortcuts,
-theme/locale rendering and persistence, signing/TestFlight/App Store remain
-**UNVERIFIED**; see the latest PR checks for status.
+theme/locale rendering and persistence, scanning/probe UI runtime and
+signing/TestFlight/App Store remain **UNVERIFIED**; see the latest PR checks
+for status.
 
 ## P2 subtitle overlay design and AVFoundation limits
 
@@ -544,14 +583,16 @@ theme/locale rendering and persistence, signing/TestFlight/App Store remain
 - **Locale**: in-app `AppLocale::{en,zh_cn}` independent of the system
   language; `L10n` lookup table is generated from
   `crates/lumina-ui/assets/i18n_catalog.tsv` (`lumina-ui.i18n-catalog.v1`;
-  402 keys in the iOS catalog = 314 exact Prism copies including P2 content
-  screens/history/playlist/favorite/search/smart-playlist chrome, mapped
-  `Osd*` keys and the reconciled Prism #149 shared content keys
+  467 keys in the iOS catalog = 372 exact Prism copies including P2 content
+  screens/history/playlist/favorite/search chrome, the full custom
+  smart-playlist rule/preview/validation/copy-name key set, mapped `Osd*`
+  keys and the reconciled Prism #149 shared content keys
   (`Delete`/`Remove`/`AddCurrent`/`ImportMedia`/`ImportComplete`/
   `ImportFailed`/`ScanFailed`/`NoCurrentMedia`/`UnsupportedM3u`/
-  `PlaylistImportFailed`), plus 88 additive iOS-only keys for
+  `PlaylistImportFailed`), plus 95 additive iOS-only keys for
   settings/bridge/library/URL chrome, subtitle folder access, ±10 s seek
-  labels and library folder/dialog copy), and
+  labels, library folder/dialog copy, scan progress/cancel and smart-playlist
+  delete/duplicate/save-failure copy), and
   `Localizable.xcstrings` is generated from the same entries. All
   user-visible copy in `LibraryView`/`URLInputSheet`, the W-A2 content
   screens, `AppModel` errors, notices and bridge status, Player/Settings/
@@ -615,12 +656,19 @@ theme/locale rendering and persistence, signing/TestFlight/App Store remain
   symlink cycles are guarded.
 - **Scanning/probing limits**: `scan_library` runs the core recursive scan and
   SQLite folder sync through the bridge (folder item counts refreshed in the
-  response/snapshot). The Swift shell currently calls scans synchronously on
-  the main thread; moving very large libraries to a background queue/task is a
-  follow-up. After a scan, a bounded background probe (`AVURLAsset` async
-  duration + first video track natural size, 5 local videos per pass) fills
-  missing video metadata with stale-row rejection via `expected_modified_at`.
-  Artwork/thumbnails stay placeholder tiles (no `seek_thumbnails` claim).
+  response/snapshot). Swift runs scans in a detached background task per
+  folder with `IOSLibraryScanProgress` progress, a visible Cancel action
+  (sends `cancel_library_scan` and drops stale results via a generation token),
+  localized `FolderScanFailed` error state, and no synchronous
+  main-thread scan call; the C ABI releases its state mutex during filesystem
+  traversal so playback/snapshot polling stays responsive. After a scan, a
+  bounded background metadata backfill (`AVURLAsset` async duration + first
+  video track natural size, `MediaLibraryLimits.probeBatchLimit = 20` rows per
+  keyset page, `probeConcurrencyLimit = 4`) pages through all missing local
+  videos with `VideoMetadataProbeCursor`/`MediaProbePlan`, cancellation and
+  stale-row rejection via `expected_modified_at`, so a large library is no
+  longer capped to a fixed 5-item pass. Artwork/thumbnails stay placeholder
+  tiles (no `seek_thumbnails` claim).
 - **SQLite persistence**: folders, indexed items, tags, watched state, history
   and resume points, saved playlists, favorites, saved queue and playback
   history all live in the injected `data_dir/library.db` opened by the bridge.
@@ -646,11 +694,19 @@ theme/locale rendering and persistence, signing/TestFlight/App Store remain
   Files-provider coordination and real file-importer/exporter flows remain
   **UNVERIFIED**. Built-in smart playlists (Recently Added, Most Played,
   Unwatched Videos, In Progress) are exposed for list/play/enqueue; custom
-  smart-playlist rule editing is deliberately not exposed on iOS yet (core
-  actions remain unused and no extra parity flag is claimed). Favorites support
+  dynamic smart-playlist creation/edit/duplicate/delete is exposed in
+  `PlaylistsView` with every Linux rule field (media kind, search query,
+  required/excluded tags with require-all/match-any, folder scope any/all and
+  missing-folder hint, watched/resume states, minimum play count, duration
+  range, recently-added days, sort, limit 1–500), live match preview,
+  localized validation/empty/conflict states, and core SQLite persistence via
+  `create/update/delete/query/preview/play/enqueue_custom_smart_playlist`
+  actions. Sharing the already-true `playlists` parity feature is honest and no
+  additional capability flag is claimed. Favorites support
   toggle/remove/list/play-all and heart buttons in lists and the Player toolbar.
   Global search merges queue/library/favorites/history/saved playlists into
-  localized category sections with play/enqueue actions.
+  localized category sections with play/enqueue actions and collision-safe
+  index-based row ids.
 - **Capability/parity honesty**: the canonical 35-flag list is true only for
   `subtitle_discovery`, `subtitle_basic_styling`, `library_scan`,
   `library_resume`, `history`, `playlists`, `favorites`, `search`,
@@ -660,8 +716,8 @@ theme/locale rendering and persistence, signing/TestFlight/App Store remain
   `capability_honesty` rejects any advertised content capability without a
   Swift codec + AppModel + screen handler.
 - **Localization**: all new/touched copy uses Prism key ids where available and
-  additive iOS-only keys only where genuinely absent (402 keys total = 314
-  Prism exact copies + 88 additive, no duplicates; the Rust drift guard pins
+  additive iOS-only keys only where genuinely absent (467 keys total = 372
+  Prism exact copies + 95 additive, no duplicates; the Rust drift guard pins
   those exact counts and verifies every Prism overlap is an exact copy and no
   additive key overlaps Prism). Reconciliations with Prism #149: canonical
   `Delete`, `Remove` and `AddCurrent` replace former additive
@@ -680,26 +736,32 @@ theme/locale rendering and persistence, signing/TestFlight/App Store remain
 Implemented and host-tested in Rust (Linux host): subtitle discovery/parsing/
 ASS tag stripping/cue selection/style mapping, additive capability projection
 and mobile-core decode, config.toml persistence, warning OSD paths, P2
-library folder/scan/filter/sort/pagination/probe-update/search, history
-ordering/resume rules/delete/clear, saved playlist CRUD/queue save/M3U
-round-trip, favorites and built-in smart playlists, queue operations, C ABI
-round-trip and SQLite persistence across shutdown/re-init. Swift
-sources/tests/fixtures are present and structurally checked
+library folder/scan/filter/sort/pagination/probe-update/search with keyset
+cursor paging and cooperative cancel, history ordering/resume rules/delete/
+clear, saved playlist CRUD/queue save/M3U round-trip, favorites and built-in
+plus custom smart-playlist CRUD/preview/validation/persistence, queue
+operations, C ABI round-trip and SQLite persistence across shutdown/re-init.
+Swift sources/tests/fixtures are present and structurally checked
 (JSON/xcstrings/pbxproj); CI macOS simulator build compiles/links the app and
 runs the `LuminaCoreKit` SwiftPM XCTest suite (expanded with P2 content DTO/
-action/gating/resume/localization tests; logic only, not widget rendering).
+action/gating/resume/localization/custom-smart-playlist/probe-plan/tag-reconcile
+tests; logic only, not widget rendering).
 
 **UNVERIFIED on simulator/device** (no Apple toolchain on the work host):
 - Media library grid/list rendering on iPhone/iPad, placeholder artwork,
-  pull-to-load-more, filter/tag/sort controls and empty/scanning states.
+  pull-to-load-more, filter/tag/sort controls, stale-tag menu recovery,
+  background scan progress/cancel/error surfaces and empty/scanning states.
 - Document-picker folder security-scope retention/release, persisted bookmark
   restore across real launches, folder removal, and denied-access warning flow.
 - SQLite `library.db` persistence across real app launches, background
-  AVFoundation metadata probing (duration/dimensions + stale-row rejection) and
-  interaction with scoped folder paths.
-- History/Playlists/Favorites/Search screen rendering, create/rename/delete and
-  overwrite/clear confirmation dialogs, favorite hearts, and M3U import/export
-  file-importer/exporter coordination with the Files app/file providers.
+  AVFoundation metadata backfill (duration/dimensions + keyset paging +
+  stale-row rejection) and interaction with scoped folder paths.
+- History/Playlists/Favorites/Search screen rendering, custom smart-playlist
+  editor create/edit/duplicate/delete and match preview across all rule fields,
+  localized validation/conflict/empty states, saved playlist
+  create/rename/delete and overwrite/clear confirmation dialogs, favorite
+  hearts, and M3U import/export file-importer/exporter coordination with the
+  Files app/file providers.
 - Localized OSD `i18n_key`/`i18n_args` rendering (including queue sort labels)
   in English and 简体中文 across the new screens.
 - External subtitle overlay rendering over `AVPlayerLayer` and full-screen
@@ -753,6 +815,13 @@ action/gating/resume/localization tests; logic only, not widget rendering).
   playlists, queue sort/reverse/deduplicate, honest 11-flag parity projection
   (`p2Capabilities.media_library` and `history_playlists_favorites_search`
   true), localized screens/catalog drift tests and Swift/Rust tests; device
+  runtime remains **UNVERIFIED**.
+- **P2 W-A2 follow-up (this PR):** PR #154 Tier 2 low-severity fixes
+  (docs PR reference, one-item folder count, collision-safe global-search row
+  ids, stale tag-filter menu recovery), custom dynamic smart-playlist rule
+  editor/preview/duplicate/delete with bridge/core persistence, and
+  background/cooperative-cancel/bounded-cursor scan+metadata probe robustness;
+  localized catalog drift counts and static/Swift/Rust guards updated; device
   runtime remains **UNVERIFIED**.
 - **C4/W-A-W-B (next phases):** chapters metadata/seek, screenshot via
   `AVPlayerItemVideoOutput`/Core Image, transforms/adjustments, PiP/background

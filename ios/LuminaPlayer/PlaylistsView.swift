@@ -9,9 +9,18 @@ private enum PlaylistDialog {
     case saveQueue
 }
 
+private struct SmartPlaylistEditorContext: Identifiable {
+    let id = UUID()
+    let editingId: Int64?
+    let initialDraft: CustomSmartPlaylistDraft
+}
+
 struct PlaylistsView: View {
     @Environment(AppModel.self) private var model
     @State private var expandedSmart: SmartPlaylistKind?
+    @State private var expandedCustomSmart: Int64?
+    @State private var smartPlaylistEditor: SmartPlaylistEditorContext?
+    @State private var smartPlaylistPendingDelete: CustomSmartPlaylist?
     @State private var activeDialog: PlaylistDialog?
     @State private var dialogName = ""
     @State private var playlistPendingDelete: SavedPlaylist?
@@ -49,6 +58,14 @@ struct PlaylistsView: View {
                         activeDialog = .create
                     } label: {
                         Label(model.t("SavedNewPlaylist"), systemImage: "plus")
+                    }
+                    Button {
+                        smartPlaylistEditor = SmartPlaylistEditorContext(
+                            editingId: nil,
+                            initialDraft: CustomSmartPlaylistDraft()
+                        )
+                    } label: {
+                        Label(model.t("SmartPlaylistNew"), systemImage: "sparkles")
                     }
                     Button {
                         dialogName = ""
@@ -161,8 +178,36 @@ struct PlaylistsView: View {
         } message: { playlist in
             Text(model.tf("IOSDeletePlaylistMessage", playlist.name))
         }
+        .confirmationDialog(
+            model.t("IOSDeleteSmartPlaylistTitle"),
+            isPresented: Binding(
+                get: { smartPlaylistPendingDelete != nil },
+                set: { if !$0 { smartPlaylistPendingDelete = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: smartPlaylistPendingDelete
+        ) { playlist in
+            Button(model.t("Delete"), role: .destructive) {
+                _ = model.deleteCustomSmartPlaylist(playlist)
+                if expandedCustomSmart == playlist.id { expandedCustomSmart = nil }
+                smartPlaylistPendingDelete = nil
+            }
+            Button(model.t("Cancel"), role: .cancel) {
+                smartPlaylistPendingDelete = nil
+            }
+        } message: { playlist in
+            Text(model.tf("IOSDeleteSmartPlaylistMessage", playlist.name))
+        }
+        .sheet(item: $smartPlaylistEditor) { context in
+            SmartPlaylistEditorView(
+                editingId: context.editingId,
+                initialDraft: context.initialDraft
+            )
+        }
         .onAppear {
+            model.refreshLibraryFolders()
             model.refreshSavedPlaylists()
+            model.refreshCustomSmartPlaylists()
         }
     }
 
@@ -222,6 +267,7 @@ struct PlaylistsView: View {
     private var playlistContent: some View {
         List {
             smartPlaylistsSection
+            customSmartPlaylistsSection
             savedPlaylistsSection
         }
         .listStyle(.insetGrouped)
@@ -275,6 +321,130 @@ struct PlaylistsView: View {
                     }
                     if expandedSmart == kind {
                         let items = model.smartPlaylistItems[kind] ?? []
+                        if items.isEmpty {
+                            Text(model.t("SmartPlaylistEmpty"))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            ForEach(items) { item in
+                                HStack(spacing: 8) {
+                                    Button {
+                                        model.playLibraryItem(item)
+                                    } label: {
+                                        Text(item.title)
+                                            .font(.footnote)
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                    }
+                                    .buttonStyle(.plain)
+                                    Spacer()
+                                    P2DurationText(seconds: item.durationSecs)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } header: {
+            Text(model.t("SmartPlaylists"))
+        }
+    }
+
+    private var customSmartPlaylistsSection: some View {
+        Section {
+            Button {
+                smartPlaylistEditor = SmartPlaylistEditorContext(
+                    editingId: nil,
+                    initialDraft: CustomSmartPlaylistDraft()
+                )
+            } label: {
+                Label(model.t("SmartPlaylistNew"), systemImage: "plus.circle")
+            }
+            .pointerFeedback()
+            ForEach(model.customSmartPlaylists) { playlist in
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        Button {
+                            if expandedCustomSmart == playlist.id {
+                                expandedCustomSmart = nil
+                            } else {
+                                expandedCustomSmart = playlist.id
+                                model.loadCustomSmartPlaylist(playlist.id)
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: expandedCustomSmart == playlist.id ? "chevron.down" : "chevron.right")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Text(playlist.name)
+                                    .foregroundStyle(.primary)
+                                Spacer()
+                                Text(
+                                    model.tf(
+                                        (playlist.itemCount ?? 0) == 1 ? "ItemCountOne" : "ItemCountMany",
+                                        "\(playlist.itemCount ?? 0)"
+                                    )
+                                )
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        Button {
+                            model.playCustomSmartPlaylist(playlist.id)
+                        } label: {
+                            Image(systemName: "play.fill")
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel(Text(model.t("PlayAll")))
+                        .pointerFeedback()
+                        Button {
+                            model.enqueueCustomSmartPlaylist(playlist.id)
+                        } label: {
+                            Image(systemName: "text.badge.plus")
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel(Text(model.t("Enqueue")))
+                        .pointerFeedback()
+                        Menu {
+                            Button {
+                                smartPlaylistEditor = SmartPlaylistEditorContext(
+                                    editingId: playlist.id,
+                                    initialDraft: playlist.draft
+                                )
+                            } label: {
+                                Label(model.t("SmartPlaylistEditTitle"), systemImage: "pencil")
+                            }
+                            Button {
+                                let existingNames = model.customSmartPlaylists.map(\.name)
+                                var draft = playlist.draft
+                                draft.name = SmartPlaylistNaming.duplicateName(
+                                    locale: model.appLocale,
+                                    existing: existingNames,
+                                    base: playlist.name
+                                )
+                                smartPlaylistEditor = SmartPlaylistEditorContext(
+                                    editingId: nil,
+                                    initialDraft: draft
+                                )
+                            } label: {
+                                Label(model.t("IOSDuplicate"), systemImage: "plus.square.on.square")
+                            }
+                            Divider()
+                            Button(role: .destructive) {
+                                smartPlaylistPendingDelete = playlist
+                            } label: {
+                                Label(model.t("Delete"), systemImage: "trash")
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                                .foregroundStyle(.secondary)
+                        }
+                        .pointerFeedback()
+                    }
+                    if expandedCustomSmart == playlist.id {
+                        let items = model.customSmartPlaylistItems[playlist.id] ?? []
                         if items.isEmpty {
                             Text(model.t("SmartPlaylistEmpty"))
                                 .font(.caption)
@@ -444,6 +614,273 @@ struct PlaylistsView: View {
             return Text(uri)
         case .fileDescriptor(let fd, _):
             return Text(model.tf("IOSFileDescriptor", "\(fd)"))
+        }
+    }
+}
+
+private struct SmartPlaylistEditorView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    let editingId: Int64?
+    @State private var form: CustomSmartPlaylistFormValues
+    @State private var previewItems: [LibraryMediaItem]?
+    @State private var validationMessage: String?
+
+    init(editingId: Int64?, initialDraft: CustomSmartPlaylistDraft) {
+        self.editingId = editingId
+        _form = State(initialValue: CustomSmartPlaylistFormValues(draft: initialDraft))
+    }
+
+    private var isEditing: Bool { editingId != nil }
+
+    private var missingFolderSelection: Bool {
+        form.folderIds.contains { id in
+            !model.libraryFolders.contains { $0.id == id }
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text(model.t(isEditing ? "SmartPlaylistEditHint" : "SmartPlaylistCreateHint"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    fieldCaption("SmartPlaylistNamePlaceholder")
+                    TextField(model.t("SmartPlaylistNamePlaceholder"), text: $form.name)
+                }
+                Section {
+                    fieldCaption("SmartPlaylistQueryLabel")
+                    TextField(model.t("SmartPlaylistQueryPlaceholder"), text: $form.query)
+                    fieldCaption("SmartPlaylistTagLabel")
+                    TextField(model.t("SmartPlaylistTagPlaceholder"), text: $form.tag)
+                    fieldCaption("SmartPlaylistExcludedTagsLabel")
+                    TextField(model.t("SmartPlaylistExcludedTagsPlaceholder"), text: $form.excludedTags)
+                    Picker(selection: $form.requireAllTags) {
+                        Text(model.t("SmartPlaylistTagMatchAll")).tag(true)
+                        Text(model.t("SmartPlaylistTagMatchAny")).tag(false)
+                    } label: {
+                        Text(model.t("SmartPlaylistTagMatchLabel"))
+                    }
+                    .pickerStyle(.segmented)
+                }
+                Section {
+                    fieldCaption("SmartPlaylistFolderScopeLabel")
+                    Text(model.t("SmartPlaylistFolderScopeHint"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    if model.libraryFolders.isEmpty {
+                        Text(model.t("LibraryNoFolders"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(model.libraryFolders) { folder in
+                            Button {
+                                toggleFolder(folder.id)
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: form.folderIds.contains(folder.id) ? "checkmark.circle.fill" : "circle")
+                                        .foregroundStyle(model.accentColor)
+                                    Text(folder.displayName)
+                                        .foregroundStyle(.primary)
+                                    Spacer()
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .pointerFeedback()
+                        }
+                    }
+                    if missingFolderSelection {
+                        Text(model.t("SmartPlaylistFolderMissingHint"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    if !form.folderIds.isEmpty {
+                        Picker(selection: $form.folderScope) {
+                            ForEach(SmartPlaylistFolderScope.allCases, id: \.self) { scope in
+                                Text(model.t(scope.labelKey)).tag(scope)
+                            }
+                        } label: {
+                            Text(model.t("SmartPlaylistFolderScopeLabel"))
+                        }
+                        .pickerStyle(.segmented)
+                        Button(model.t("SmartPlaylistFoldersClear")) {
+                            form.folderIds = []
+                            previewItems = nil
+                        }
+                        .pointerFeedback()
+                    }
+                }
+                Section {
+                    Picker(selection: $form.mediaKind) {
+                        ForEach(SmartPlaylistMediaKind.allCases, id: \.self) { kind in
+                            Text(model.t(kind.labelKey)).tag(kind)
+                        }
+                    } label: {
+                        Text(model.t("SmartPlaylistMediaKindLabel"))
+                    }
+                    Picker(selection: $form.watched) {
+                        ForEach(SmartPlaylistWatched.allCases, id: \.self) { watched in
+                            Text(model.t(watched.labelKey)).tag(watched)
+                        }
+                    } label: {
+                        Text(model.t("SmartPlaylistWatchedLabel"))
+                    }
+                    Picker(selection: $form.resume) {
+                        ForEach(SmartPlaylistResume.allCases, id: \.self) { resume in
+                            Text(model.t(resume.labelKey)).tag(resume)
+                        }
+                    } label: {
+                        Text(model.t("SmartPlaylistResumeLabel"))
+                    }
+                    Picker(selection: $form.sort) {
+                        ForEach(SmartPlaylistSort.allCases, id: \.self) { sort in
+                            Text(model.t(sort.labelKey)).tag(sort)
+                        }
+                    } label: {
+                        Text(model.t("SmartPlaylistSortLabel"))
+                    }
+                }
+                Section {
+                    numericField("SmartPlaylistLimitLabel", placeholder: "SmartPlaylistLimitLabel", text: $form.limit)
+                    numericField("SmartPlaylistMinPlayCountLabel", placeholder: "SmartPlaylistMinPlayCountPlaceholder", text: $form.minPlayCount)
+                    numericField("SmartPlaylistMinDurationLabel", placeholder: "SmartPlaylistDurationPlaceholder", text: $form.minDurationSecs)
+                    numericField("SmartPlaylistMaxDurationLabel", placeholder: "SmartPlaylistDurationPlaceholder", text: $form.maxDurationSecs)
+                    numericField("SmartPlaylistAddedWithinLabel", placeholder: "SmartPlaylistAddedWithinPlaceholder", text: $form.addedWithinDays)
+                }
+                if let validationMessage {
+                    Section {
+                        Text(validationMessage)
+                            .foregroundStyle(.red)
+                    }
+                }
+                Section {
+                    Button(model.t("SmartPlaylistPreview")) {
+                        runPreview()
+                    }
+                    .pointerFeedback()
+                    if let previewItems {
+                        if previewItems.isEmpty {
+                            Text(model.t("SmartPlaylistEmpty"))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            previewSummary(previewItems)
+                            ForEach(previewItems) { item in
+                                HStack(spacing: 8) {
+                                    Text(item.title)
+                                        .font(.footnote)
+                                        .lineLimit(1)
+                                    Spacer()
+                                    P2DurationText(seconds: item.durationSecs)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle(model.t(isEditing ? "SmartPlaylistEditTitle" : "SmartPlaylistNew"))
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(model.t("Cancel")) {
+                        dismiss()
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(model.t(isEditing ? "Save" : "Create")) {
+                        save()
+                    }
+                }
+            }
+            .onChange(of: form) { _, _ in
+                validationMessage = nil
+                previewItems = nil
+            }
+        }
+    }
+
+    private func fieldCaption(_ key: String) -> some View {
+        Text(model.t(key))
+            .font(.caption)
+            .foregroundStyle(.secondary)
+    }
+
+    private func numericField(_ labelKey: String, placeholder: String, text: Binding<String>) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            fieldCaption(labelKey)
+            TextField(model.t(placeholder), text: text)
+                .keyboardType(.numberPad)
+        }
+    }
+
+    @ViewBuilder
+    private func previewSummary(_ items: [LibraryMediaItem]) -> some View {
+        let countText = model.tf("SmartPlaylistPreviewCount", "\(items.count)")
+        let sample = items.prefix(5).map(\.title).joined(separator: " · ")
+        Text(model.tf("SmartPlaylistPreviewList", countText, sample))
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        if items.count > 5 {
+            Text(model.tf("SmartPlaylistPreviewMore", "\(items.count - 5)"))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func toggleFolder(_ id: Int64) {
+        if let index = form.folderIds.firstIndex(of: id) {
+            form.folderIds.remove(at: index)
+        } else {
+            form.folderIds.append(id)
+            form.folderIds.sort()
+        }
+        previewItems = nil
+    }
+
+    private func buildDraft() -> CustomSmartPlaylistDraft? {
+        do {
+            let draft = try form.buildDraft()
+            validationMessage = nil
+            return draft
+        } catch let error as SmartPlaylistValidationError {
+            validationMessage = model.t(error.messageKey)
+            return nil
+        } catch {
+            validationMessage = model.t("IOSSmartPlaylistSaveFailed")
+            return nil
+        }
+    }
+
+    private func runPreview() {
+        guard let draft = buildDraft() else { return }
+        guard let items = model.previewCustomSmartPlaylist(draft) else {
+            validationMessage = model.errorMessage ?? model.t("IOSSmartPlaylistPreviewFailed")
+            return
+        }
+        validationMessage = nil
+        previewItems = items
+    }
+
+    private func save() {
+        guard let draft = buildDraft() else { return }
+        let existingNames = model.customSmartPlaylists
+            .filter { $0.id != editingId }
+            .map(\.name)
+        if existingNames.contains(draft.name) {
+            validationMessage = model.tf("OsdSmartPlaylistAlreadyExists", draft.name)
+            return
+        }
+        let succeeded: Bool
+        if let editingId {
+            succeeded = model.updateCustomSmartPlaylist(editingId, draft: draft)
+        } else {
+            succeeded = model.createCustomSmartPlaylist(draft)
+        }
+        if succeeded {
+            dismiss()
+        } else {
+            validationMessage = model.errorMessage ?? model.t("IOSSmartPlaylistSaveFailed")
         }
     }
 }

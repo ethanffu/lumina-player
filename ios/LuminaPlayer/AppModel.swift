@@ -105,6 +105,10 @@ final class AppModel {
     var mediaLibraryLoading = false
     var mediaLibraryScanning = false
     var libraryScanMessage: String?
+    var libraryScanError: String?
+    var libraryScanProgress = 0.0
+    var libraryScanCompletedFolders = 0
+    var libraryScanTotalFolders = 0
     var libraryQuery = ""
     var librarySort: LibrarySortOption = .titleAsc
     var libraryWatchedFilter: LibraryWatchedFilter = .all
@@ -120,6 +124,8 @@ final class AppModel {
     var selectedPlaylistID: Int64?
     var selectedPlaylistItems: [SavedPlaylistItem] = []
     var smartPlaylistItems: [SmartPlaylistKind: [LibraryMediaItem]] = [:]
+    var customSmartPlaylists: [CustomSmartPlaylist] = []
+    var customSmartPlaylistItems: [Int64: [LibraryMediaItem]] = [:]
     var searchQuery = ""
     var searchResult: GlobalSearchResult?
     var recentInProgress: [HistoryEntry] = []
@@ -131,6 +137,10 @@ final class AppModel {
     private let bridgeInitError: String?
     private var timer: Timer?
     private var isBridgeReady = false
+    private var libraryScanTask: Task<Void, Never>?
+    private var libraryScanGeneration = 0
+    private var metadataProbeTask: Task<Void, Never>?
+    private var metadataProbeGeneration = 0
     private var lastSubtitleMediaKey: String?
     private var scopedURLs: [String: URL] = [:]
     private var startedScopedURLs: [String: URL] = [:]
@@ -191,6 +201,8 @@ final class AppModel {
 
     deinit {
         timer?.invalidate()
+        libraryScanTask?.cancel()
+        metadataProbeTask?.cancel()
         host.onHostEvent = nil
         host.cleanup()
         stopAllScopedAccess()
@@ -248,6 +260,7 @@ final class AppModel {
             refreshLibrary()
             refreshHistory()
             refreshSavedPlaylists()
+            refreshCustomSmartPlaylists()
             refreshFavorites()
         } catch {
             isBridgeReady = false
@@ -433,9 +446,13 @@ final class AppModel {
         if refreshLibraryData {
             refreshLibraryFolders()
             refreshLibrary()
+            refreshCustomSmartPlaylists()
         }
         if refreshHistoryData { refreshHistory() }
-        if refreshPlaylistData { refreshSavedPlaylists() }
+        if refreshPlaylistData {
+            refreshSavedPlaylists()
+            refreshCustomSmartPlaylists()
+        }
         if refreshFavoriteData { refreshFavorites() }
     }
 
@@ -935,16 +952,25 @@ final class AppModel {
         guard isBridgeReady, supportsMediaLibrary else { return }
         mediaLibraryLoading = true
         defer { mediaLibraryLoading = false }
+        let requestedTag = libraryTagFilter
         let action = BridgeAction.queryLibrary(
             kind: libraryMediaFilter.wireValue,
             query: libraryQuery,
             sortBy: librarySort.rawValue,
             watched: libraryWatchedFilter.rawValue,
-            tag: libraryTagFilter,
+            tag: requestedTag,
             offset: 0,
             limit: 100
         )
         if let response = send(action, silent: true), let page = response.libraryPage {
+            if requestedTag != nil, LibraryTagFilter.reconciled(current: requestedTag, tags: page.tags) == nil {
+                libraryTagFilter = nil
+                refreshLibrary()
+                return
+            }
+            if let reconciled = LibraryTagFilter.reconciled(current: requestedTag, tags: page.tags) {
+                libraryTagFilter = reconciled
+            }
             mediaLibraryItems = page.items
             mediaLibraryTotal = page.total
             mediaLibraryTags = page.tags
@@ -953,16 +979,22 @@ final class AppModel {
 
     func loadMoreLibrary() {
         guard isBridgeReady, supportsMediaLibrary, mediaLibraryItems.count < mediaLibraryTotal else { return }
+        let requestedTag = libraryTagFilter
         let action = BridgeAction.queryLibrary(
             kind: libraryMediaFilter.wireValue,
             query: libraryQuery,
             sortBy: librarySort.rawValue,
             watched: libraryWatchedFilter.rawValue,
-            tag: libraryTagFilter,
+            tag: requestedTag,
             offset: mediaLibraryItems.count,
             limit: 100
         )
         if let response = send(action, silent: true), let page = response.libraryPage {
+            if requestedTag != nil, LibraryTagFilter.reconciled(current: requestedTag, tags: page.tags) == nil {
+                libraryTagFilter = nil
+                refreshLibrary()
+                return
+            }
             let existing = Set(mediaLibraryItems.map(\.id))
             mediaLibraryItems.append(contentsOf: page.items.filter { !existing.contains($0.id) })
             mediaLibraryTotal = page.total
@@ -1015,22 +1047,102 @@ final class AppModel {
         refreshLibrary()
     }
 
+    /// Run library scans in a background task with per-folder progress,
+    /// cancellation and localized error state; the C ABI also scans outside
+    /// its bridge mutex so main-thread snapshot/poll calls stay responsive.
     func scanLibrary(folderId: Int64? = nil, refreshMetadata: Bool = false) {
         guard supportsLibraryScan else {
             errorMessage = t("IOSLibraryUnsupported")
             return
         }
-        mediaLibraryScanning = true
-        libraryScanMessage = t("Scanning")
-        let response = send(.scanLibrary(folderId: folderId, refreshMetadata: refreshMetadata), silent: true)
-        handleBridgeEvents(response?.events ?? [])
-        if let folders = response?.libraryFolders {
-            libraryFolders = folders
+        libraryScanTask?.cancel()
+        metadataProbeTask?.cancel()
+        metadataProbeGeneration += 1
+        libraryScanGeneration += 1
+        let generation = libraryScanGeneration
+        let targets = libraryFolders.filter { folderId == nil || $0.id == folderId }
+        guard !targets.isEmpty else {
+            // Preserve the localized bridge OSD for the no-folder error path.
+            libraryScanError = nil
+            mediaLibraryScanning = true
+            libraryScanMessage = t("Scanning")
+            let response = send(.scanLibrary(folderId: folderId, refreshMetadata: refreshMetadata), silent: true)
+            handleBridgeEvents(response?.events ?? [])
+            if let folders = response?.libraryFolders {
+                libraryFolders = folders
+            }
+            mediaLibraryScanning = false
+            libraryScanMessage = nil
+            refreshLibrary()
+            return
         }
+        mediaLibraryScanning = true
+        libraryScanError = nil
+        libraryScanProgress = 0
+        libraryScanCompletedFolders = 0
+        libraryScanTotalFolders = targets.count
+        libraryScanMessage = tf("IOSLibraryScanProgress", "0", "\(targets.count)")
+        let bridge = self.bridge
+        libraryScanTask = Task.detached(priority: .userInitiated) { [weak self] in
+            for folder in targets {
+                if Task.isCancelled { return }
+                let result = await Self.dispatchInBackground(
+                    bridge,
+                    action: .scanLibrary(folderId: folder.id, refreshMetadata: refreshMetadata)
+                )
+                if Task.isCancelled { return }
+                await MainActor.run {
+                    guard let self, self.libraryScanGeneration == generation else { return }
+                    switch result {
+                    case .success(let response):
+                        self.handleBridgeEvents(response.events)
+                        if let folders = response.libraryFolders {
+                            self.libraryFolders = folders
+                        }
+                        if self.eventsContainFailure(response.events) {
+                            self.libraryScanError = self.errorMessage ?? self.t("ScanFailed")
+                        }
+                    case .failure(let failure):
+                        self.libraryScanError = self.tf("FolderScanFailed", failure.message)
+                    }
+                    self.libraryScanCompletedFolders += 1
+                    self.libraryScanProgress = Double(self.libraryScanCompletedFolders)
+                        / Double(max(self.libraryScanTotalFolders, 1))
+                    self.libraryScanMessage = self.tf(
+                        "IOSLibraryScanProgress",
+                        "\(self.libraryScanCompletedFolders)",
+                        "\(self.libraryScanTotalFolders)"
+                    )
+                }
+            }
+            await MainActor.run {
+                guard let self, self.libraryScanGeneration == generation, !Task.isCancelled else { return }
+                self.mediaLibraryScanning = false
+                self.libraryScanMessage = nil
+                self.libraryScanTask = nil
+                self.refreshLibraryFolders()
+                self.refreshLibrary()
+                self.refreshCustomSmartPlaylists()
+                self.probeMissingVideoMetadata()
+            }
+        }
+    }
+
+    func cancelLibraryScan() {
+        guard mediaLibraryScanning else { return }
+        libraryScanGeneration += 1
+        libraryScanTask?.cancel()
+        libraryScanTask = nil
+        _ = send(.cancelLibraryScan, silent: true)
         mediaLibraryScanning = false
-        libraryScanMessage = nil
-        refreshLibrary()
-        probeMissingVideoMetadata()
+        libraryScanProgress = 0
+        libraryScanCompletedFolders = 0
+        libraryScanTotalFolders = 0
+        libraryScanMessage = t("IOSScanCancelled")
+    }
+
+    func dismissLibraryScanError() {
+        libraryScanError = nil
     }
 
     func playLibraryItem(_ item: LibraryMediaItem) {
@@ -1069,43 +1181,239 @@ final class AppModel {
         handleBridgeEvents(response?.events ?? [])
     }
 
-    /// Bounded background metadata probe using AVFoundation for local video
-    /// items that still lack duration/dimensions. Stale results are rejected by
-    /// the core `expected_modified_at` check.
-    func probeMissingVideoMetadata(limit: Int = 5) {
+    // MARK: - P2 custom smart playlists
+
+    func refreshCustomSmartPlaylists() {
+        guard isBridgeReady, supportsPlaylists else { return }
+        if let response = send(.listCustomSmartPlaylists, silent: true),
+           let rules = response.customSmartPlaylists {
+            customSmartPlaylists = rules
+            let validIds = Set(rules.map(\.id))
+            customSmartPlaylistItems = customSmartPlaylistItems.filter { validIds.contains($0.key) }
+        }
+    }
+
+    func loadCustomSmartPlaylist(_ id: Int64) {
+        guard supportsPlaylists else { return }
+        if let response = send(.queryCustomSmartPlaylist(id: id), silent: true),
+           let page = response.libraryPage {
+            customSmartPlaylistItems[id] = page.items
+        }
+    }
+
+    func previewCustomSmartPlaylist(_ draft: CustomSmartPlaylistDraft) -> [LibraryMediaItem]? {
+        guard supportsPlaylists else { return nil }
+        guard let response = send(.previewCustomSmartPlaylist(draft: draft), silent: true) else {
+            return nil
+        }
+        let failed = eventsContainFailure(response.events)
+        handleBridgeEvents(response.events)
+        if failed { return nil }
+        return response.libraryPage?.items ?? []
+    }
+
+    func createCustomSmartPlaylist(_ draft: CustomSmartPlaylistDraft) -> Bool {
+        guard supportsPlaylists else {
+            errorMessage = t("IOSPlaylistsUnsupported")
+            return false
+        }
+        let response = send(.createCustomSmartPlaylist(draft: draft), silent: true)
+        let events = response?.events ?? []
+        handleBridgeEvents(events)
+        if let rules = response?.customSmartPlaylists { customSmartPlaylists = rules }
+        if eventsContainFailure(events) {
+            if errorMessage == nil { errorMessage = t("IOSSmartPlaylistSaveFailed") }
+            return false
+        }
+        refreshCustomSmartPlaylists()
+        return true
+    }
+
+    func updateCustomSmartPlaylist(_ id: Int64, draft: CustomSmartPlaylistDraft) -> Bool {
+        guard supportsPlaylists else {
+            errorMessage = t("IOSPlaylistsUnsupported")
+            return false
+        }
+        let response = send(.updateCustomSmartPlaylist(id: id, draft: draft), silent: true)
+        let events = response?.events ?? []
+        handleBridgeEvents(events)
+        if let rules = response?.customSmartPlaylists { customSmartPlaylists = rules }
+        if eventsContainFailure(events) {
+            if errorMessage == nil { errorMessage = t("IOSSmartPlaylistSaveFailed") }
+            return false
+        }
+        if customSmartPlaylistItems[id] != nil {
+            loadCustomSmartPlaylist(id)
+        }
+        return true
+    }
+
+    func deleteCustomSmartPlaylist(_ playlist: CustomSmartPlaylist) -> Bool {
+        guard supportsPlaylists else {
+            errorMessage = t("IOSPlaylistsUnsupported")
+            return false
+        }
+        let response = send(.deleteCustomSmartPlaylist(id: playlist.id), silent: true)
+        let events = response?.events ?? []
+        handleBridgeEvents(events)
+        if let rules = response?.customSmartPlaylists { customSmartPlaylists = rules }
+        customSmartPlaylistItems.removeValue(forKey: playlist.id)
+        if eventsContainFailure(events) {
+            if errorMessage == nil { errorMessage = t("IOSSmartPlaylistSaveFailed") }
+            return false
+        }
+        refreshCustomSmartPlaylists()
+        return true
+    }
+
+    func playCustomSmartPlaylist(_ id: Int64) {
+        let response = send(.playCustomSmartPlaylist(id: id), silent: true)
+        handleBridgeEvents(response?.events ?? [])
+        selectedSection = .player
+        refreshSnapshot()
+    }
+
+    func enqueueCustomSmartPlaylist(_ id: Int64) {
+        let response = send(.enqueueCustomSmartPlaylist(id: id), silent: true)
+        handleBridgeEvents(response?.events ?? [])
+    }
+
+    private func eventsContainFailure(_ events: [BridgeEvent]) -> Bool {
+        events.contains { event in
+            event.event == "osd" && (event.kind == "error" || event.kind == "warning")
+        }
+    }
+
+    // MARK: - P2 background metadata probe
+
+    private struct ProbedMetadataUpdate: Sendable {
+        let uri: String
+        let expectedModifiedAt: Int64?
+        let probe: VideoProbeResult
+    }
+
+    private struct BackgroundDispatchFailure: Error, Sendable {
+        let message: String
+    }
+
+    private static func dispatchInBackground(
+        _ bridge: any BridgeClient,
+        action: BridgeAction
+    ) async -> Result<BridgeEventsResponse, BackgroundDispatchFailure> {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Result<BridgeEventsResponse, BackgroundDispatchFailure>, Never>) in
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    continuation.resume(returning: .success(try bridge.dispatch(action)))
+                } catch {
+                    let message = (error as? LocalizedError)?.errorDescription ?? "\(error)"
+                    continuation.resume(returning: .failure(BackgroundDispatchFailure(message: message)))
+                }
+            }
+        }
+    }
+
+    private static func probeOneItem(_ item: LibraryMediaItem) async -> ProbedMetadataUpdate? {
+        let uri = item.uri
+        guard !uri.contains("://") else { return nil }
+        let url = URL(fileURLWithPath: uri)
+        let asset = AVURLAsset(url: url)
+        let duration = try? await asset.load(.duration)
+        let videoTracks = try? await asset.loadTracks(withMediaType: .video)
+        let naturalSize = try? await videoTracks?.first?.load(.naturalSize)
+        let probe = MetadataProbeSanitizer.result(
+            durationSecs: duration.map { $0.seconds },
+            width: naturalSize.map { Double($0.width) },
+            height: naturalSize.map { Double($0.height) }
+        )
+        guard !probe.isEmpty else { return nil }
+        return ProbedMetadataUpdate(
+            uri: uri,
+            expectedModifiedAt: item.modifiedAt,
+            probe: probe
+        )
+    }
+
+    private static func probeMetadataBatch(_ items: [LibraryMediaItem]) async -> [ProbedMetadataUpdate] {
+        let maxConcurrent = max(1, MediaLibraryLimits.probeConcurrencyLimit)
+        return await withTaskGroup(of: ProbedMetadataUpdate?.self) { group in
+            var results: [ProbedMetadataUpdate] = []
+            var nextIndex = 0
+            while nextIndex < items.count && nextIndex < maxConcurrent {
+                let item = items[nextIndex]
+                nextIndex += 1
+                group.addTask { await probeOneItem(item) }
+            }
+            while let result = await group.next() {
+                if let result { results.append(result) }
+                if nextIndex < items.count {
+                    let item = items[nextIndex]
+                    nextIndex += 1
+                    group.addTask { await probeOneItem(item) }
+                }
+            }
+            return results
+        }
+    }
+
+    /// Bounded background metadata backfill using AVFoundation for local video
+    /// items that still lack duration/dimensions. Pages through missing rows
+    /// with a keyset cursor in fixed-size batches, bounded concurrency, and
+    /// cancellation; stale results are rejected by the core
+    /// `expected_modified_at` check.
+    func probeMissingVideoMetadata() {
         guard isBridgeReady, supportsLibraryScan else { return }
-        guard let response = send(.missingVideoMetadata(limit: limit), silent: true),
-              let page = response.libraryPage, !page.items.isEmpty else { return }
-        for item in page.items {
-            let uri = item.uri
-            let expectedModified = item.modifiedAt
-            guard !uri.contains("://") else { continue }
-            let url = URL(fileURLWithPath: uri)
-            Task.detached(priority: .utility) {
-                let asset = AVURLAsset(url: url)
-                let duration = try? await asset.load(.duration)
-                let videoTracks = try? await asset.loadTracks(withMediaType: .video)
-                let naturalSize = try? await videoTracks?.first?.load(.naturalSize)
-                let probe = MetadataProbeSanitizer.result(
-                    durationSecs: duration.map { $0.seconds },
-                    width: naturalSize.map { Double($0.width) },
-                    height: naturalSize.map { Double($0.height) }
-                )
-                guard !probe.isEmpty else { return }
-                DispatchQueue.main.async { [weak self] in
-                    guard let self else { return }
-                    let action = BridgeAction.updateProbedVideoMetadata(
-                        uri: uri,
-                        expectedModifiedAt: expectedModified,
-                        durationSecs: probe.durationSecs,
-                        videoWidth: probe.width,
-                        videoHeight: probe.height
+        metadataProbeTask?.cancel()
+        metadataProbeGeneration += 1
+        let generation = metadataProbeGeneration
+        let bridge = self.bridge
+        metadataProbeTask = Task.detached(priority: .utility) { [weak self] in
+            var cursor: VideoMetadataProbeCursor?
+            while !Task.isCancelled {
+                let pageResult = await Self.dispatchInBackground(
+                    bridge,
+                    action: .missingVideoMetadata(
+                        limit: MediaLibraryLimits.probeBatchLimit,
+                        after: cursor
                     )
-                    if let result = self.send(action, silent: true),
-                       result.metadataOutcome == "updated" {
+                )
+                guard case .success(let response) = pageResult,
+                      let page = response.libraryPage,
+                      !page.items.isEmpty else { return }
+                let updates = await Self.probeMetadataBatch(page.items)
+                var didUpdate = false
+                for update in updates {
+                    if Task.isCancelled { return }
+                    let updateResult = await Self.dispatchInBackground(
+                        bridge,
+                        action: .updateProbedVideoMetadata(
+                            uri: update.uri,
+                            expectedModifiedAt: update.expectedModifiedAt,
+                            durationSecs: update.probe.durationSecs,
+                            videoWidth: update.probe.width,
+                            videoHeight: update.probe.height
+                        )
+                    )
+                    if case .success(let updateResponse) = updateResult,
+                       updateResponse.metadataOutcome == "updated" {
+                        didUpdate = true
+                    }
+                }
+                if Task.isCancelled { return }
+                if didUpdate {
+                    await MainActor.run { [weak self] in
+                        guard let self, self.metadataProbeGeneration == generation else { return }
                         self.refreshLibrary()
                     }
                 }
+                guard let next = MediaProbePlan.nextCursor(
+                    after: page.items,
+                    limit: MediaLibraryLimits.probeBatchLimit
+                ) else { break }
+                cursor = next
+            }
+            await MainActor.run { [weak self] in
+                guard let self, self.metadataProbeGeneration == generation else { return }
+                self.metadataProbeTask = nil
             }
         }
     }

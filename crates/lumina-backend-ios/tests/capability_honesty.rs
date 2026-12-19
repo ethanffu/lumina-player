@@ -806,6 +806,11 @@ fn advertised_capabilities_match_swift_host_handlers() {
                 "localizedLabel(locale:",
                 "isFavorite: item.favorite",
                 "ZStack(alignment: .topTrailing)",
+                "ItemCountOne",
+                "libraryScanError",
+                "cancelLibraryScan",
+                "libraryScanProgress",
+                "|| model.libraryTagFilter != nil",
             ],
         ),
         (
@@ -825,6 +830,16 @@ fn advertised_capabilities_match_swift_host_handlers() {
                 "createSavedPlaylist",
                 "playSavedPlaylistTrack",
                 "SmartPlaylistKind",
+                "SmartPlaylistNew",
+                "SmartPlaylistEditTitle",
+                "SmartPlaylistPreview",
+                "SmartPlaylistFolderScope",
+                "createCustomSmartPlaylist",
+                "updateCustomSmartPlaylist",
+                "deleteCustomSmartPlaylist",
+                "playCustomSmartPlaylist",
+                "enqueueCustomSmartPlaylist",
+                "duplicateName",
             ],
         ),
         (
@@ -843,6 +858,7 @@ fn advertised_capabilities_match_swift_host_handlers() {
                 "enqueueSearchHit",
                 "orderedGroups",
                 "localizedSubtitle(locale:",
+                "group.indexedHits",
             ],
         ),
     ] {
@@ -866,6 +882,20 @@ fn advertised_capabilities_match_swift_host_handlers() {
         "dismissNotice",
         "UnsupportedM3u",
         "NoCurrentMedia",
+        "LibraryTagFilter.reconciled",
+        "customSmartPlaylists",
+        "listCustomSmartPlaylists",
+        "previewCustomSmartPlaylist",
+        "createCustomSmartPlaylist",
+        "updateCustomSmartPlaylist",
+        "deleteCustomSmartPlaylist",
+        "playCustomSmartPlaylist",
+        "enqueueCustomSmartPlaylist",
+        "cancelLibraryScan",
+        "libraryScanProgress",
+        "MediaLibraryLimits.probeBatchLimit",
+        "MediaProbePlan.nextCursor",
+        "dispatchInBackground",
     ] {
         assert!(model.contains(marker), "AppModel missing {marker}");
     }
@@ -1038,18 +1068,18 @@ fn ios_user_visible_literals_are_localized_and_catalog_synced() {
         .filter(|key| !prism.contains_key(*key))
         .collect();
     assert_eq!(
-        shared_prism_count, 314,
-        "expected 314 exact Prism copies in the iOS L10n catalog"
+        shared_prism_count, 372,
+        "expected 372 exact Prism copies in the iOS L10n catalog"
     );
     assert_eq!(
         additive_keys.len(),
-        88,
-        "expected 88 additive iOS-only keys genuinely absent from Prism"
+        95,
+        "expected 95 additive iOS-only keys genuinely absent from Prism"
     );
     assert_eq!(
         catalog_keys.len(),
-        402,
-        "expected 402 total iOS L10n catalog keys"
+        467,
+        "expected 467 total iOS L10n catalog keys"
     );
     let mut prism_value_diffs = Vec::new();
     let mut xcstring_value_diffs = Vec::new();
@@ -1419,9 +1449,59 @@ fn ios_p2_review_guards_are_wired() {
         "directory_access_denied",
         "returns no commands",
         "no\n  macOS-only focus-section API",
+        "PR #154",
     ] {
         assert!(docs.contains(marker), "docs/IOS.md missing {marker}");
     }
     assert!(!docs.contains("logical focus sections"));
     assert!(!docs.contains("focusSection"));
+    assert!(!docs.contains("PR #150"));
+
+    // PR #154 Tier 2 low-severity fixes and scan/probe robustness guards.
+    let media_library = read_repo_file("ios/LuminaPlayer/MediaLibraryView.swift");
+    assert!(
+        media_library.contains("folder.itemCount == 1 ? \"ItemCountOne\" : \"ItemCountMany\""),
+        "folder chips must use ItemCountOne for a one-item folder"
+    );
+    assert!(media_library.contains("|| model.libraryTagFilter != nil"));
+    assert!(media_library.contains("model.cancelLibraryScan()"));
+    assert!(media_library.contains("model.libraryScanError"));
+    let global_search = read_repo_file("ios/LuminaPlayer/GlobalSearchView.swift");
+    assert!(global_search.contains("ForEach(group.indexedHits)"));
+    assert!(!global_search.contains("ForEach(group.hits)"));
+    let app_model = read_repo_file("ios/LuminaPlayer/AppModel.swift");
+    assert!(!app_model.contains("probeMissingVideoMetadata(limit: Int = 5)"));
+    assert!(app_model.contains("withTaskGroup(of: ProbedMetadataUpdate?.self)"));
+    assert!(app_model.contains("Task.isCancelled"));
+    assert!(app_model.contains("MediaProbePlan.nextCursor"));
+    assert!(app_model.contains("LibraryTagFilter.reconciled"));
+    assert!(app_model.contains("libraryScanError = nil"));
+    assert!(
+        app_model.contains("self.cancelLibraryScan")
+            || app_model.contains("func cancelLibraryScan()")
+    );
+    let playlists = read_repo_file("ios/LuminaPlayer/PlaylistsView.swift");
+    for marker in [
+        "SmartPlaylistEditorView",
+        "SmartPlaylistNaming.duplicateName",
+        "SmartPlaylistFolderScopeLabel",
+        "SmartPlaylistMediaKindLabel",
+        "SmartPlaylistWatchedLabel",
+        "SmartPlaylistResumeLabel",
+        "SmartPlaylistSortLabel",
+        "SmartPlaylistMinPlayCountLabel",
+        "SmartPlaylistMinDurationLabel",
+        "SmartPlaylistMaxDurationLabel",
+        "SmartPlaylistAddedWithinLabel",
+        "SmartPlaylistLimitLabel",
+        "SmartPlaylistExcludedTagsPlaceholder",
+        "SmartPlaylistTagMatchLabel",
+        "SmartPlaylistPreviewCount",
+        "SmartPlaylistPreviewMore",
+        "IOSDeleteSmartPlaylistTitle",
+        "IOSDuplicate",
+        "OsdSmartPlaylistAlreadyExists",
+    ] {
+        assert!(playlists.contains(marker), "PlaylistsView missing {marker}");
+    }
 }

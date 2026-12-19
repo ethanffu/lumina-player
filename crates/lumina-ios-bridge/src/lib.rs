@@ -19,13 +19,15 @@
 
 use std::ffi::{CStr, CString, c_char};
 use std::panic::AssertUnwindSafe;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crossbeam_channel::Receiver;
 use lumina_backend_ios::{
-    AppearanceSnapshotDto, BridgeEvent, BridgeEventsResponse, BridgeSnapshot, IosBackend,
-    IosCapabilities, execute_host_action, parse_bridge_action, parse_ios_event,
+    AppearanceSnapshotDto, BridgeAction, BridgeEvent, BridgeEventsResponse, BridgeSnapshot,
+    IosBackend, IosCapabilities, LibraryFolderDto, execute_host_action, parse_bridge_action,
+    parse_ios_event,
 };
 use lumina_core::config::{AppPaths, CONFIG_FILE_NAME, DATABASE_FILE_NAME};
 use lumina_core::{
@@ -92,6 +94,12 @@ struct SendBridgeState(BridgeState);
 unsafe impl Send for SendBridgeState {}
 
 static STATE: Mutex<Option<SendBridgeState>> = Mutex::new(None);
+
+/// Cooperative cancellation flag checked between library folders while the
+/// C ABI scans outside the main bridge mutex. The filesystem traversal itself
+/// runs without holding [`STATE`], so snapshot/poll/playback calls from the
+/// Swift main thread stay responsive during a large background scan.
+static SCAN_CANCELLED: AtomicBool = AtomicBool::new(false);
 
 fn lock_state() -> MutexGuard<'static, Option<SendBridgeState>> {
     STATE
@@ -394,22 +402,142 @@ pub extern "C" fn lumina_ios_snapshot() -> *mut c_char {
     into_c_string(json)
 }
 
+/// Run a library scan outside the bridge mutex so main-thread snapshot/poll
+/// calls are not blocked by filesystem traversal. Only the quick plan and
+/// apply phases hold the mutex; cancellation is checked between folders.
+fn dispatch_scan_library(folder_id: Option<i64>, refresh_metadata: bool) -> Result<String, String> {
+    let plan = {
+        let guard = lock_state();
+        let Some(send_state) = guard.as_ref() else {
+            return Err(not_initialized());
+        };
+        let state = &send_state.0;
+        let folders: Vec<_> = state
+            .controller
+            .library_folders()
+            .into_iter()
+            .filter(|folder| folder_id.is_none_or(|id| folder.id == id))
+            .collect();
+        if folders.is_empty() {
+            let detail = match folder_id {
+                Some(id) => format!("library folder {id} was not found"),
+                None => "no library folders configured".to_string(),
+            };
+            let events = vec![BridgeEvent::from(lumina_core::ControllerEvent::Osd(
+                lumina_core::OsdMessage::LibraryScanFailed(detail),
+            ))];
+            let library_folders = Some(
+                state
+                    .controller
+                    .library_folders()
+                    .into_iter()
+                    .map(LibraryFolderDto::from)
+                    .collect(),
+            );
+            let response = BridgeEventsResponse {
+                events,
+                library_folders,
+                ..Default::default()
+            };
+            return Ok(serialize_or_error(&response));
+        }
+        folders
+            .into_iter()
+            .map(|folder| {
+                let existing = if refresh_metadata {
+                    Default::default()
+                } else {
+                    state.controller.folder_fingerprints(folder.id)
+                };
+                (folder.id, folder.path, existing)
+            })
+            .collect::<Vec<_>>()
+    };
+
+    SCAN_CANCELLED.store(false, Ordering::SeqCst);
+    let mut results = Vec::new();
+    for (id, path, existing) in plan {
+        if SCAN_CANCELLED.load(Ordering::SeqCst) {
+            break;
+        }
+        let result = lumina_core::scan_library_folder(Path::new(&path), &existing)
+            .map_err(|err| err.to_string());
+        results.push((id, result));
+    }
+
+    let mut guard = lock_state();
+    let Some(send_state) = guard.as_mut() else {
+        return Err(not_initialized());
+    };
+    let state = &mut send_state.0;
+    let mut events = Vec::new();
+    for (id, result) in results {
+        match result {
+            Ok(items) => {
+                for event in state.controller.apply_library_scan(id, items) {
+                    events.push(BridgeEvent::from(event));
+                }
+            }
+            Err(detail) => events.push(BridgeEvent::from(lumina_core::ControllerEvent::Osd(
+                lumina_core::OsdMessage::LibraryScanFailed(detail),
+            ))),
+        }
+    }
+    let library_folders = Some(
+        state
+            .controller
+            .library_folders()
+            .into_iter()
+            .map(LibraryFolderDto::from)
+            .collect(),
+    );
+    let response = BridgeEventsResponse {
+        events,
+        library_folders,
+        ..Default::default()
+    };
+    Ok(serialize_or_error(&response))
+}
+
+fn dispatch_inner(input: &str) -> Result<String, String> {
+    // Preserve the existing not_initialized precedence over malformed action
+    // JSON while allowing scan work to run without holding the state lock.
+    {
+        let guard = lock_state();
+        if guard.is_none() {
+            return Err(not_initialized());
+        }
+    }
+    match parse_bridge_action(input)? {
+        BridgeAction::CancelLibraryScan => {
+            SCAN_CANCELLED.store(true, Ordering::SeqCst);
+            Ok(serialize_or_error(&BridgeEventsResponse::new(Vec::new())))
+        }
+        BridgeAction::ScanLibrary {
+            folder_id,
+            refresh_metadata,
+        } => dispatch_scan_library(folder_id, refresh_metadata),
+        action => {
+            let mut guard = lock_state();
+            let Some(send_state) = guard.as_mut() else {
+                return Err(not_initialized());
+            };
+            let state = &mut send_state.0;
+            let mut outcome = execute_host_action(&mut state.controller, &state.backend, action);
+            state.pump_backend_events(&mut outcome.events);
+            Ok(serialize_or_error(&BridgeEventsResponse::from_outcome(
+                outcome,
+            )))
+        }
+    }
+}
+
 /// Dispatch one high-level bridge action JSON and return `{"events":[...]}`.
 #[unsafe(no_mangle)]
 pub extern "C" fn lumina_ios_dispatch(action_json: *const c_char) -> *mut c_char {
     let json = guard(|| {
         let input = read_c_string_arg(action_json, "action_json")?;
-        let mut guard = lock_state();
-        let Some(send_state) = guard.as_mut() else {
-            return Err(not_initialized());
-        };
-        let action = parse_bridge_action(&input)?;
-        let state = &mut send_state.0;
-        let mut outcome = execute_host_action(&mut state.controller, &state.backend, action);
-        state.pump_backend_events(&mut outcome.events);
-        Ok(serialize_or_error(&BridgeEventsResponse::from_outcome(
-            outcome,
-        )))
+        dispatch_inner(&input)
     });
     into_c_string(json)
 }

@@ -309,6 +309,7 @@ final class P2ContentTests: XCTestCase {
         XCTAssertNil(legacyResponse.savedPlaylists)
         XCTAssertNil(legacyResponse.favorites)
         XCTAssertNil(legacyResponse.exportedItems)
+        XCTAssertNil(legacyResponse.customSmartPlaylists)
 
         let osd = try decode(BridgeEvent.self, from: #"{"event":"osd","kind":"info","text":"Saved playlist: Mix","i18n_key":"OsdPlaylistSaved","i18n_args":["Mix"]}"#)
         XCTAssertEqual(osd.i18nKey, "OsdPlaylistSaved")
@@ -324,11 +325,19 @@ final class P2ContentTests: XCTestCase {
             (.removeLibraryFolder(id: 4), "remove_library_folder"),
             (.listLibraryFolders, "list_library_folders"),
             (.scanLibrary(folderId: 4, refreshMetadata: true), "scan_library"),
+            (.cancelLibraryScan, "cancel_library_scan"),
             (
                 .queryLibrary(kind: "video", query: "clip", sortBy: "duration_desc", watched: "unwatched", tag: "tag", offset: 20, limit: 50),
                 "query_library"
             ),
-            (.missingVideoMetadata(limit: 5), "missing_video_metadata"),
+            (.missingVideoMetadata(limit: 5, after: nil), "missing_video_metadata"),
+            (
+                .missingVideoMetadata(
+                    limit: 10,
+                    after: VideoMetadataProbeCursor(durationPriority: 0, scannedAt: 42, id: 7)
+                ),
+                "missing_video_metadata"
+            ),
             (
                 .updateProbedVideoMetadata(uri: "/sandbox/a.mp4", expectedModifiedAt: 10, durationSecs: 20.0, videoWidth: 640, videoHeight: 360),
                 "update_probed_video_metadata"
@@ -353,6 +362,17 @@ final class P2ContentTests: XCTestCase {
             (.querySmartPlaylist(kind: "most_played"), "query_smart_playlist"),
             (.playSmartPlaylist(kind: "in_progress"), "play_smart_playlist"),
             (.enqueueSmartPlaylist(kind: "unwatched_videos"), "enqueue_smart_playlist"),
+            (.listCustomSmartPlaylists, "list_custom_smart_playlists"),
+            (.queryCustomSmartPlaylist(id: 9), "query_custom_smart_playlist"),
+            (.previewCustomSmartPlaylist(draft: CustomSmartPlaylistDraft(name: "Preview", query: "clip")), "preview_custom_smart_playlist"),
+            (.createCustomSmartPlaylist(draft: CustomSmartPlaylistDraft(name: "Rule")), "create_custom_smart_playlist"),
+            (
+                .updateCustomSmartPlaylist(id: 9, draft: CustomSmartPlaylistDraft(name: "Rule 2")),
+                "update_custom_smart_playlist"
+            ),
+            (.deleteCustomSmartPlaylist(id: 9), "delete_custom_smart_playlist"),
+            (.playCustomSmartPlaylist(id: 9), "play_custom_smart_playlist"),
+            (.enqueueCustomSmartPlaylist(id: 9), "enqueue_custom_smart_playlist"),
             (.sortQueue(sortBy: "title_asc"), "sort_queue"),
             (.reverseQueue, "reverse_queue"),
             (.deduplicateQueue, "deduplicate_queue"),
@@ -387,6 +407,17 @@ final class P2ContentTests: XCTestCase {
         XCTAssertEqual(
             try decode(BridgeAction.self, from: #"{"action":"play_saved_playlist_track","playlist_id":3}"#),
             .playSavedPlaylistTrack(playlistId: 3, position: 0)
+        )
+        XCTAssertEqual(
+            try decode(BridgeAction.self, from: #"{"action":"missing_video_metadata"}"#),
+            .missingVideoMetadata(limit: 20, after: nil)
+        )
+        XCTAssertEqual(
+            try decode(BridgeAction.self, from: #"{"action":"missing_video_metadata","after":{"duration_priority":1,"scanned_at":9,"id":4}}"#),
+            .missingVideoMetadata(
+                limit: 20,
+                after: VideoMetadataProbeCursor(durationPriority: 1, scannedAt: 9, id: 4)
+            )
         )
     }
 
@@ -511,7 +542,7 @@ final class P2ContentTests: XCTestCase {
         XCTAssertEqual(L10n.format("OsdLibraryScanComplete", locale: .en, ["12"]), "Library scan complete: 12 items")
         XCTAssertEqual(L10n.format("OsdLibraryScanComplete", locale: .zhCn, ["12"]), "媒体库扫描完成：12 个项目")
         XCTAssertEqual(L10n.format("IOSDeletePlaylistMessage", locale: .en, ["Mix"]), "Delete Mix? This cannot be undone.")
-        XCTAssertEqual(L10n.catalog.count, 402)
+        XCTAssertEqual(L10n.catalog.count, 467)
         XCTAssertFalse(L10n.hasKey("IOSDelete"))
         XCTAssertFalse(L10n.hasKey("IOSAddCurrentToPlaylist"))
         XCTAssertFalse(L10n.hasKey("IOSPlaylistsTitle"))
@@ -644,6 +675,224 @@ final class P2ContentTests: XCTestCase {
         )
         XCTAssertEqual(L10n.string("UnsupportedM3u", locale: .en), "Choose an .m3u or .m3u8 playlist")
         XCTAssertEqual(L10n.string("UnsupportedM3u", locale: .zhCn), "请选择 .m3u 或 .m3u8 播放列表")
+        XCTAssertEqual(
+            L10n.format("OsdSmartPlaylistAlreadyExists", locale: .en, ["Road"]),
+            "Smart playlist already exists: Road"
+        )
+        XCTAssertEqual(
+            L10n.format("OsdSmartPlaylistAlreadyExists", locale: .zhCn, ["Road"]),
+            "智能播放列表已存在：Road"
+        )
+    }
+
+    func testCustomSmartPlaylistDTOValidationNamingAndPersistenceShape() throws {
+        let responseJSON = """
+        {
+          "events": [],
+          "custom_smart_playlists": [
+            {"id": 12, "name": "Road", "media_kind": "video", "item_count": 3}
+          ]
+        }
+        """
+        let response = try decode(BridgeEventsResponse.self, from: responseJSON)
+        XCTAssertEqual(response.customSmartPlaylists?.count, 1)
+        XCTAssertEqual(response.customSmartPlaylists?.first?.name, "Road")
+        XCTAssertEqual(response.customSmartPlaylists?.first?.itemCount, 3)
+        let ruleJSON = """
+        {
+          "id": 12,
+          "name": "Road",
+          "media_kind": "video",
+          "query": "clip",
+          "tag": "TagOne, tagTwo",
+          "excluded_tags": "Blocked",
+          "require_all_tags": false,
+          "watched": "unwatched",
+          "resume": "in_progress",
+          "min_play_count": 2,
+          "min_duration_secs": 10,
+          "max_duration_secs": 600,
+          "added_within_days": 30,
+          "sort": "duration",
+          "limit": 25,
+          "folder_ids": [4, 7],
+          "folder_scope": "all",
+          "created_at": 100,
+          "updated_at": 200,
+          "item_count": 3
+        }
+        """
+        let rule = try decode(CustomSmartPlaylist.self, from: ruleJSON)
+        XCTAssertEqual(rule.id, 12)
+        XCTAssertEqual(rule.name, "Road")
+        XCTAssertEqual(rule.mediaKind, .video)
+        XCTAssertEqual(rule.query, "clip")
+        XCTAssertEqual(rule.tag, "TagOne, tagTwo")
+        XCTAssertEqual(rule.excludedTags, "Blocked")
+        XCTAssertFalse(rule.requireAllTags)
+        XCTAssertEqual(rule.watched, .unwatched)
+        XCTAssertEqual(rule.resume, .inProgress)
+        XCTAssertEqual(rule.minPlayCount, 2)
+        XCTAssertEqual(rule.minDurationSecs, 10)
+        XCTAssertEqual(rule.maxDurationSecs, 600)
+        XCTAssertEqual(rule.addedWithinDays, 30)
+        XCTAssertEqual(rule.sort, .duration)
+        XCTAssertEqual(rule.limit, 25)
+        XCTAssertEqual(rule.folderIds, [4, 7])
+        XCTAssertEqual(rule.folderScope, .all)
+        XCTAssertEqual(rule.createdAt, 100)
+        XCTAssertEqual(rule.updatedAt, 200)
+        XCTAssertEqual(rule.itemCount, 3)
+        XCTAssertEqual(rule.draft.name, "Road")
+        XCTAssertEqual(rule.draft.folderIds, [4, 7])
+        let draftData = try encoder.encode(rule.draft)
+        let draftObject = try XCTUnwrap(JSONSerialization.jsonObject(with: draftData) as? [String: Any])
+        XCTAssertEqual(draftObject["media_kind"] as? String, "video")
+        XCTAssertEqual(draftObject["excluded_tags"] as? String, "Blocked")
+        XCTAssertEqual(draftObject["folder_scope"] as? String, "all")
+        XCTAssertEqual(draftObject["limit"] as? Int, 25)
+        XCTAssertEqual(try decoder.decode(CustomSmartPlaylistDraft.self, from: draftData), rule.draft)
+
+        // Legacy/omitted fields fall back to core defaults.
+        let legacyDraft = try decode(CustomSmartPlaylistDraft.self, from: "{}")
+        XCTAssertEqual(legacyDraft.name, "")
+        XCTAssertEqual(legacyDraft.mediaKind, .any)
+        XCTAssertTrue(legacyDraft.requireAllTags)
+        XCTAssertEqual(legacyDraft.sort, .recentlyAdded)
+        XCTAssertEqual(legacyDraft.limit, 50)
+        XCTAssertEqual(legacyDraft.folderScope, .any)
+
+        var form = CustomSmartPlaylistFormValues(draft: CustomSmartPlaylistDraft())
+        form.name = "  Road  "
+        form.query = "  clip "
+        form.tag = " TagOne, tagTwo , tagone , "
+        form.excludedTags = " Blocked ,blocked,"
+        form.minPlayCount = "2"
+        form.minDurationSecs = "10"
+        form.maxDurationSecs = "600"
+        form.addedWithinDays = "30"
+        form.limit = "25"
+        form.folderIds = [7, -1, 4, 7]
+        form.folderScope = .all
+        let built = try form.buildDraft()
+        XCTAssertEqual(built.name, "Road")
+        XCTAssertEqual(built.query, "clip")
+        XCTAssertEqual(built.tag, "TagOne, tagTwo")
+        XCTAssertEqual(built.excludedTags, "Blocked")
+        XCTAssertEqual(built.minPlayCount, 2)
+        XCTAssertEqual(built.minDurationSecs, 10)
+        XCTAssertEqual(built.maxDurationSecs, 600)
+        XCTAssertEqual(built.addedWithinDays, 30)
+        XCTAssertEqual(built.limit, 25)
+        XCTAssertEqual(built.folderIds, [4, 7])
+        XCTAssertEqual(built.folderScope, .all)
+
+        // Validation errors mirror the Linux editor and map to catalog keys.
+        let invalidCases: [(CustomSmartPlaylistFormValues, SmartPlaylistValidationError)] = [
+            ({
+                var value = form
+                value.name = "   "
+                return value
+            }(), .emptyName),
+            ({
+                var value = form
+                value.limit = "0"
+                return value
+            }(), .invalidLimit),
+            ({
+                var value = form
+                value.limit = "501"
+                return value
+            }(), .invalidLimit),
+            ({
+                var value = form
+                value.minPlayCount = "many"
+                return value
+            }(), .invalidMinPlayCount),
+            ({
+                var value = form
+                value.minDurationSecs = "abc"
+                return value
+            }(), .invalidMinDuration),
+            ({
+                var value = form
+                value.maxDurationSecs = "abc"
+                return value
+            }(), .invalidMaxDuration),
+            ({
+                var value = form
+                value.minDurationSecs = "30"
+                value.maxDurationSecs = "10"
+                return value
+            }(), .invalidDurationRange),
+            ({
+                var value = form
+                value.addedWithinDays = "0"
+                return value
+            }(), .invalidAddedWithin),
+        ]
+        for (values, expected) in invalidCases {
+            XCTAssertThrowsError(try values.buildDraft()) { error in
+                XCTAssertEqual(error as? SmartPlaylistValidationError, expected)
+                XCTAssertTrue(L10n.hasKey(expected.messageKey), expected.messageKey)
+            }
+        }
+
+        XCTAssertEqual(
+            SmartPlaylistNaming.duplicateName(locale: .en, existing: [], base: "Road"),
+            "Road (copy)"
+        )
+        XCTAssertEqual(
+            SmartPlaylistNaming.duplicateName(locale: .en, existing: ["Road (copy)"], base: "Road"),
+            "Road (copy 2)"
+        )
+        XCTAssertEqual(
+            SmartPlaylistNaming.duplicateName(locale: .zhCn, existing: ["Road（副本）"], base: "Road"),
+            "Road（副本 2）"
+        )
+    }
+
+    func testGlobalSearchIndexedRowsTagReconciliationAndProbePlan() throws {
+        let duplicateHits = [
+            GlobalSearchHit(kind: "queue", title: "Same", uri: "/sandbox/same.mp4", subtitle: "Same"),
+            GlobalSearchHit(kind: "queue", title: "Same", uri: "/sandbox/same.mp4", subtitle: "Same"),
+        ]
+        XCTAssertEqual(duplicateHits[0].id, duplicateHits[1].id)
+        let group = GlobalSearchGroup(kind: "queue", hits: duplicateHits)
+        let rows = group.indexedHits
+        XCTAssertEqual(rows.map(\.id), ["queue#0", "queue#1"])
+        XCTAssertEqual(Set(rows.map(\.id)).count, 2)
+        XCTAssertEqual(rows.map(\.index), [0, 1])
+
+        XCTAssertEqual(LibraryTagFilter.reconciled(current: "TagOne", tags: ["TagOne", "Other"]), "TagOne")
+        XCTAssertEqual(LibraryTagFilter.reconciled(current: "tagone", tags: ["TagOne"]), "TagOne")
+        XCTAssertNil(LibraryTagFilter.reconciled(current: "Missing", tags: ["TagOne"]))
+        XCTAssertNil(LibraryTagFilter.reconciled(current: nil, tags: ["TagOne"]))
+
+        let item = LibraryMediaItem(
+            id: 7,
+            uri: "/sandbox/a.mp4",
+            title: "A",
+            durationSecs: nil,
+            scannedAt: 42
+        )
+        let cursor = VideoMetadataProbeCursor(item: item)
+        XCTAssertEqual(cursor.durationPriority, 0)
+        XCTAssertEqual(cursor.scannedAt, 42)
+        XCTAssertEqual(cursor.id, 7)
+        let cursorData = try encoder.encode(cursor)
+        let cursorObject = try XCTUnwrap(JSONSerialization.jsonObject(with: cursorData) as? [String: Any])
+        XCTAssertEqual(cursorObject["duration_priority"] as? Int, 0)
+        XCTAssertEqual(cursorObject["scanned_at"] as? Int, 42)
+        XCTAssertEqual(try decoder.decode(VideoMetadataProbeCursor.self, from: cursorData), cursor)
+        XCTAssertEqual(VideoMetadataProbeCursor(item: LibraryMediaItem(id: 8, uri: "/b.mp4", title: "B", durationSecs: 12.0)).durationPriority, 1)
+
+        XCTAssertEqual(MediaLibraryLimits.probeBatchLimit, 20)
+        XCTAssertEqual(MediaLibraryLimits.probeConcurrencyLimit, 4)
+        let shortPage = Array(repeating: item, count: 3)
+        XCTAssertNil(MediaProbePlan.nextCursor(after: shortPage, limit: 20))
+        let fullPage = Array(repeating: item, count: 20)
+        XCTAssertEqual(MediaProbePlan.nextCursor(after: fullPage, limit: 20), cursor)
     }
 
 }

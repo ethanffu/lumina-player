@@ -8,20 +8,22 @@
 use std::path::PathBuf;
 
 use lumina_core::{
-    AccentColor, AppThemeMode, AppearanceConfig, ChapterInfo, ControllerEvent, HwDecMode, Language,
-    LibrarySortBy, MediaKind, MediaSource, OsdMessage, PlaybackController, PlaybackStatus,
-    PlayerSnapshot, Playlist, PlaylistItem, QueueSortBy, RepeatMode, TrackInfo, format_m3u,
+    AccentColor, AppThemeMode, AppearanceConfig, ChapterInfo, ControllerEvent,
+    CustomSmartPlaylistDraft, HwDecMode, Language, LibrarySortBy, MediaKind, MediaSource,
+    OsdMessage, PlaybackController, PlaybackStatus, PlayerSnapshot, Playlist, PlaylistItem,
+    QueueSortBy, RepeatMode, TrackInfo, format_m3u,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::avplayer::{IosEvent, ViewportSize};
 use crate::backend::IosBackend;
 use crate::p2::{
-    DEFAULT_HISTORY_LIMIT, DEFAULT_LIBRARY_PAGE, DEFAULT_PROBE_LIMIT, FavoriteEntryDto,
-    GlobalSearchResultDto, HistoryEntryDto, LibraryFolderDto, LibraryPageDto, LibraryQueryDto,
-    LibraryWatchedFilter, MAX_HISTORY_LIMIT, MAX_LIBRARY_PAGE, MAX_PROBE_LIMIT,
+    CustomSmartPlaylistViewDto, DEFAULT_HISTORY_LIMIT, DEFAULT_LIBRARY_PAGE, DEFAULT_PROBE_LIMIT,
+    FavoriteEntryDto, GlobalSearchResultDto, HistoryEntryDto, LibraryFolderDto, LibraryPageDto,
+    LibraryQueryDto, LibraryWatchedFilter, MAX_HISTORY_LIMIT, MAX_LIBRARY_PAGE, MAX_PROBE_LIMIT,
     MetadataUpdateOutcomeDto, SavedPlaylistDto, SavedPlaylistItemDto, SmartPlaylistKindDto,
-    media_kind_for_uri, project_library_page, project_missing_metadata_page, scan_and_sync_folder,
+    VideoMetadataProbeCursorDto, media_kind_for_uri, project_library_items_page,
+    project_library_page, project_missing_metadata_page, scan_and_sync_folder,
 };
 use crate::subtitle::{
     ExternalSubtitleCandidateDto, SubtitleDiscoveryResultDto, SubtitleOverlaySnapshot,
@@ -231,6 +233,7 @@ pub enum BridgeAction {
         #[serde(default)]
         refresh_metadata: bool,
     },
+    CancelLibraryScan,
     QueryLibrary {
         #[serde(default)]
         kind: Option<MediaKind>,
@@ -250,6 +253,9 @@ pub enum BridgeAction {
     MissingVideoMetadata {
         #[serde(default = "default_probe_limit")]
         limit: usize,
+        /// Optional keyset cursor for bounded background/backfill paging.
+        #[serde(default)]
+        after: Option<VideoMetadataProbeCursorDto>,
     },
     UpdateProbedVideoMetadata {
         uri: String,
@@ -333,6 +339,30 @@ pub enum BridgeAction {
     EnqueueSmartPlaylist {
         kind: SmartPlaylistKindDto,
     },
+    // --- Custom dynamic smart playlists ---
+    ListCustomSmartPlaylists,
+    QueryCustomSmartPlaylist {
+        id: i64,
+    },
+    PreviewCustomSmartPlaylist {
+        draft: Box<CustomSmartPlaylistDraft>,
+    },
+    CreateCustomSmartPlaylist {
+        draft: Box<CustomSmartPlaylistDraft>,
+    },
+    UpdateCustomSmartPlaylist {
+        id: i64,
+        draft: Box<CustomSmartPlaylistDraft>,
+    },
+    DeleteCustomSmartPlaylist {
+        id: i64,
+    },
+    PlayCustomSmartPlaylist {
+        id: i64,
+    },
+    EnqueueCustomSmartPlaylist {
+        id: i64,
+    },
     // --- Queue operations ---
     SortQueue {
         sort_by: QueueSortBy,
@@ -388,6 +418,7 @@ pub struct BridgeActionOutcome {
     pub search: Option<GlobalSearchResultDto>,
     pub metadata_outcome: Option<String>,
     pub exported_items: Option<usize>,
+    pub custom_smart_playlists: Option<Vec<CustomSmartPlaylistViewDto>>,
 }
 
 impl BridgeActionOutcome {
@@ -426,6 +457,20 @@ impl BridgeActionOutcome {
                 .saved_playlist_items(playlist_id)
                 .into_iter()
                 .map(SavedPlaylistItemDto::from)
+                .collect(),
+        );
+        self
+    }
+
+    fn with_custom_smart_playlists(mut self, controller: &PlaybackController) -> Self {
+        self.custom_smart_playlists = Some(
+            controller
+                .custom_smart_playlists()
+                .into_iter()
+                .map(|playlist| {
+                    let item_count = controller.custom_smart_playlist_items(playlist.id).len();
+                    CustomSmartPlaylistViewDto::from_parts(playlist, item_count)
+                })
                 .collect(),
         );
         self
@@ -542,6 +587,19 @@ pub fn execute_action(
         BridgeAction::EnqueueSmartPlaylist { kind } => {
             controller.enqueue_smart_playlist(kind.into())
         }
+        BridgeAction::CreateCustomSmartPlaylist { draft } => {
+            controller.create_custom_smart_playlist(&draft)
+        }
+        BridgeAction::UpdateCustomSmartPlaylist { id, draft } => {
+            controller.update_custom_smart_playlist(id, &draft)
+        }
+        BridgeAction::DeleteCustomSmartPlaylist { id } => {
+            controller.delete_custom_smart_playlist(id)
+        }
+        BridgeAction::PlayCustomSmartPlaylist { id } => controller.play_custom_smart_playlist(id),
+        BridgeAction::EnqueueCustomSmartPlaylist { id } => {
+            controller.enqueue_custom_smart_playlist(id)
+        }
         BridgeAction::SortQueue { sort_by } => controller.sort_queue(sort_by),
         BridgeAction::ReverseQueue => controller.reverse_queue(),
         BridgeAction::DeduplicateQueue => controller.deduplicate_queue(),
@@ -569,6 +627,7 @@ pub fn execute_action(
             }
         }
         BridgeAction::ListLibraryFolders
+        | BridgeAction::CancelLibraryScan
         | BridgeAction::QueryLibrary { .. }
         | BridgeAction::MissingVideoMetadata { .. }
         | BridgeAction::UpdateProbedVideoMetadata { .. }
@@ -579,6 +638,9 @@ pub fn execute_action(
         | BridgeAction::SavedPlaylistItems { .. }
         | BridgeAction::ExportQueueM3u { .. }
         | BridgeAction::QuerySmartPlaylist { .. }
+        | BridgeAction::ListCustomSmartPlaylists
+        | BridgeAction::QueryCustomSmartPlaylist { .. }
+        | BridgeAction::PreviewCustomSmartPlaylist { .. }
         | BridgeAction::ListFavorites { .. } => Vec::new(),
     }
 }
@@ -625,6 +687,20 @@ fn scan_folders(
         }
     }
     events
+}
+
+fn custom_smart_playlist_validation_osd(error: &str) -> OsdMessage {
+    if error.contains("name cannot be empty") {
+        OsdMessage::SmartPlaylistNameEmpty
+    } else if error.contains("limit must be between") {
+        OsdMessage::SmartPlaylistInvalidLimit
+    } else if error.contains("minimum duration cannot exceed maximum duration") {
+        OsdMessage::SmartPlaylistInvalidDurationRange
+    } else if error.contains("added within days must be a positive whole number") {
+        OsdMessage::SmartPlaylistInvalidAddedWithin
+    } else {
+        OsdMessage::SmartPlaylistCreateFailed(error.to_string())
+    }
 }
 
 fn warning_osd(text: impl Into<String>) -> BridgeEvent {
@@ -699,9 +775,10 @@ fn execute_content_action(
                 ..Default::default()
             }
         }
-        BridgeAction::MissingVideoMetadata { limit } => {
+        BridgeAction::MissingVideoMetadata { limit, after } => {
             let limit = limit.clamp(1, MAX_PROBE_LIMIT);
-            let items = controller.missing_video_metadata_items(limit);
+            let cursor = after.map(Into::into);
+            let items = controller.missing_video_metadata_items_after(limit, cursor);
             let page = project_missing_metadata_page(controller.db(), items, limit);
             BridgeActionOutcome {
                 library_page: Some(page),
@@ -872,18 +949,8 @@ fn execute_content_action(
         },
         BridgeAction::QuerySmartPlaylist { kind } => {
             let items = controller.smart_playlist_items(kind.into());
-            let total = items.len();
-            let projected = crate::p2::project_library_items(controller.db(), items);
-            let page = LibraryPageDto {
-                items: projected,
-                total,
-                offset: 0,
-                limit: total.clamp(1, MAX_LIBRARY_PAGE),
-                tags: controller.db().list_tags().unwrap_or_default(),
-                missing_metadata: false,
-            };
             BridgeActionOutcome {
-                library_page: Some(page),
+                library_page: Some(project_library_items_page(controller.db(), items)),
                 ..Default::default()
             }
         }
@@ -893,6 +960,60 @@ fn execute_content_action(
         BridgeAction::EnqueueSmartPlaylist { kind } => {
             BridgeActionOutcome::from_events(controller.enqueue_smart_playlist(kind.into()))
         }
+        BridgeAction::ListCustomSmartPlaylists => {
+            BridgeActionOutcome::default().with_custom_smart_playlists(controller)
+        }
+        BridgeAction::QueryCustomSmartPlaylist { id } => {
+            let items = controller.custom_smart_playlist_items(id);
+            BridgeActionOutcome {
+                library_page: Some(project_library_items_page(controller.db(), items)),
+                ..Default::default()
+            }
+        }
+        BridgeAction::PreviewCustomSmartPlaylist { draft } => {
+            let preview_draft = if draft.name.trim().is_empty() {
+                CustomSmartPlaylistDraft {
+                    name: "Preview".to_string(),
+                    ..*draft
+                }
+            } else {
+                *draft
+            };
+            match preview_draft.normalized() {
+                Ok(normalized) => {
+                    let items = controller.preview_custom_smart_playlist(&normalized);
+                    BridgeActionOutcome {
+                        library_page: Some(project_library_items_page(controller.db(), items)),
+                        ..Default::default()
+                    }
+                }
+                Err(err) => BridgeActionOutcome {
+                    events: vec![BridgeEvent::from(ControllerEvent::Osd(
+                        custom_smart_playlist_validation_osd(&err.to_string()),
+                    ))],
+                    ..Default::default()
+                },
+            }
+        }
+        BridgeAction::CreateCustomSmartPlaylist { draft } => {
+            BridgeActionOutcome::from_events(controller.create_custom_smart_playlist(&draft))
+                .with_custom_smart_playlists(controller)
+        }
+        BridgeAction::UpdateCustomSmartPlaylist { id, draft } => {
+            BridgeActionOutcome::from_events(controller.update_custom_smart_playlist(id, &draft))
+                .with_custom_smart_playlists(controller)
+        }
+        BridgeAction::DeleteCustomSmartPlaylist { id } => {
+            BridgeActionOutcome::from_events(controller.delete_custom_smart_playlist(id))
+                .with_custom_smart_playlists(controller)
+        }
+        BridgeAction::PlayCustomSmartPlaylist { id } => {
+            BridgeActionOutcome::from_events(controller.play_custom_smart_playlist(id))
+        }
+        BridgeAction::EnqueueCustomSmartPlaylist { id } => {
+            BridgeActionOutcome::from_events(controller.enqueue_custom_smart_playlist(id))
+        }
+        BridgeAction::CancelLibraryScan => BridgeActionOutcome::default(),
         BridgeAction::SortQueue { sort_by } => {
             BridgeActionOutcome::from_events(controller.sort_queue(sort_by))
         }
@@ -1632,6 +1753,8 @@ pub struct BridgeEventsResponse {
     pub metadata_outcome: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exported_items: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_smart_playlists: Option<Vec<CustomSmartPlaylistViewDto>>,
 }
 
 impl BridgeEventsResponse {
@@ -1669,6 +1792,7 @@ impl BridgeEventsResponse {
             search: outcome.search,
             metadata_outcome: outcome.metadata_outcome,
             exported_items: outcome.exported_items,
+            custom_smart_playlists: outcome.custom_smart_playlists,
         }
     }
 }

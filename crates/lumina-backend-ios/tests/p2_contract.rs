@@ -897,6 +897,328 @@ fn favorites_global_search_queue_ops_and_smart_playlists() {
 }
 
 #[test]
+fn custom_smart_playlist_crud_preview_and_persistence_contract() {
+    let backend = Arc::new(IosBackend::new());
+    let mut controller = controller(&backend);
+    let temp = TempDir::new().unwrap();
+    write_file(&temp.path().join("Alpha.mp4"), b"video-alpha");
+    write_file(&temp.path().join("Sub/Beta.mp4"), b"video-beta");
+    write_file(&temp.path().join("Song.wav"), b"audio-song");
+
+    let added = dispatch(
+        &mut controller,
+        &backend,
+        json!({"action": "add_library_folder", "path": temp.path().to_string_lossy()}),
+    );
+    let folder_id = added.library_folders.unwrap()[0].id;
+    dispatch(&mut controller, &backend, json!({"action": "scan_library"}));
+    let items = controller.library_items(None, "");
+    assert_eq!(items.len(), 3);
+    let alpha_uri = items
+        .iter()
+        .find(|item| item.title == "Alpha")
+        .unwrap()
+        .uri
+        .clone();
+    let beta_uri = items
+        .iter()
+        .find(|item| item.title == "Beta")
+        .unwrap()
+        .uri
+        .clone();
+    controller.db().add_tag(&alpha_uri, "TagOne").unwrap();
+    controller.db().add_tag(&beta_uri, "Blocked").unwrap();
+    controller
+        .db()
+        .record_play(&alpha_uri, "Alpha", 120.0)
+        .unwrap();
+    controller
+        .db()
+        .update_video_metadata(&alpha_uri, Some(120.0), Some(640), Some(360))
+        .unwrap();
+    controller
+        .db()
+        .update_video_metadata(&beta_uri, Some(90.0), Some(640), Some(360))
+        .unwrap();
+
+    let draft = json!({
+        "name": "Rule One",
+        "media_kind": "video",
+        "query": "",
+        "tag": "TagOne",
+        "excluded_tags": "Blocked",
+        "require_all_tags": true,
+        "watched": "unwatched",
+        "resume": "any",
+        "min_play_count": 1,
+        "min_duration_secs": 10,
+        "max_duration_secs": 600,
+        "added_within_days": 30,
+        "sort": "title",
+        "limit": 25,
+        "folder_ids": [folder_id],
+        "folder_scope": "all"
+    });
+    let created = dispatch(
+        &mut controller,
+        &backend,
+        json!({"action": "create_custom_smart_playlist", "draft": draft}),
+    );
+    assert!(created.events.contains(&BridgeEvent::SavedPlaylistsChanged));
+    assert!(has_osd_key(&created, "OsdSmartPlaylistCreated"));
+    let rules = created
+        .custom_smart_playlists
+        .expect("custom smart playlist list");
+    assert_eq!(rules.len(), 1);
+    let rule = &rules[0].playlist;
+    assert_eq!(rule.name, "Rule One");
+    assert_eq!(rule.media_kind, lumina_core::SmartPlaylistMediaKind::Video);
+    assert_eq!(rule.tag, "TagOne");
+    assert_eq!(rule.excluded_tags, "Blocked");
+    assert!(rule.require_all_tags);
+    assert_eq!(rule.watched, lumina_core::SmartPlaylistWatched::Unwatched);
+    assert_eq!(rule.resume, lumina_core::SmartPlaylistResume::Any);
+    assert_eq!(rule.min_play_count, Some(1));
+    assert_eq!(rule.min_duration_secs, Some(10));
+    assert_eq!(rule.max_duration_secs, Some(600));
+    assert_eq!(rule.added_within_days, Some(30));
+    assert_eq!(rule.sort, lumina_core::SmartPlaylistSort::Title);
+    assert_eq!(rule.limit, 25);
+    assert_eq!(rule.folder_ids, vec![folder_id]);
+    assert_eq!(
+        rule.folder_scope,
+        lumina_core::SmartPlaylistFolderScope::All
+    );
+    assert_eq!(rules[0].item_count, 1);
+    let rule_id = rule.id;
+
+    let listed = dispatch(
+        &mut controller,
+        &backend,
+        json!({"action": "list_custom_smart_playlists"}),
+    );
+    assert_eq!(listed.custom_smart_playlists.as_ref().unwrap().len(), 1);
+
+    let queried = dispatch(
+        &mut controller,
+        &backend,
+        json!({"action": "query_custom_smart_playlist", "id": rule_id}),
+    )
+    .library_page
+    .expect("custom smart playlist page");
+    assert_eq!(queried.total, 1);
+    assert_eq!(queried.items[0].title, "Alpha");
+
+    let preview_draft = json!({
+        "name": "",
+        "media_kind": "video",
+        "query": "beta",
+        "tag": "",
+        "excluded_tags": "",
+        "require_all_tags": true,
+        "watched": "any",
+        "resume": "any",
+        "min_play_count": null,
+        "min_duration_secs": null,
+        "max_duration_secs": null,
+        "added_within_days": null,
+        "sort": "title",
+        "limit": 10,
+        "folder_ids": [],
+        "folder_scope": "any"
+    });
+    let preview = dispatch(
+        &mut controller,
+        &backend,
+        json!({"action": "preview_custom_smart_playlist", "draft": preview_draft}),
+    )
+    .library_page
+    .expect("preview page");
+    assert_eq!(preview.total, 1);
+    assert_eq!(preview.items[0].title, "Beta");
+    // Preview never persists the draft.
+    assert_eq!(controller.custom_smart_playlists().len(), 1);
+
+    // Conflict and validation states map to structured error OSD keys.
+    let duplicate = dispatch(
+        &mut controller,
+        &backend,
+        json!({"action": "create_custom_smart_playlist", "draft": {"name": "Rule One"}}),
+    );
+    assert!(has_osd_key(&duplicate, "OsdSmartPlaylistAlreadyExists"));
+    let empty_name = dispatch(
+        &mut controller,
+        &backend,
+        json!({"action": "create_custom_smart_playlist", "draft": {"name": "   "}}),
+    );
+    assert!(has_osd_key(&empty_name, "OsdSmartPlaylistNameEmpty"));
+    let bad_limit = dispatch(
+        &mut controller,
+        &backend,
+        json!({"action": "create_custom_smart_playlist", "draft": {"name": "Bad", "limit": 0}}),
+    );
+    assert!(has_osd_key(&bad_limit, "OsdSmartPlaylistInvalidLimit"));
+    let bad_range = dispatch(
+        &mut controller,
+        &backend,
+        json!({"action": "preview_custom_smart_playlist", "draft": {"name": "Bad", "min_duration_secs": 30, "max_duration_secs": 10}}),
+    );
+    assert!(has_osd_key(
+        &bad_range,
+        "OsdSmartPlaylistInvalidDurationRange"
+    ));
+    let bad_days = dispatch(
+        &mut controller,
+        &backend,
+        json!({"action": "create_custom_smart_playlist", "draft": {"name": "Bad", "added_within_days": 0}}),
+    );
+    assert!(has_osd_key(&bad_days, "OsdSmartPlaylistInvalidAddedWithin"));
+    assert_eq!(controller.custom_smart_playlists().len(), 1);
+
+    let updated = dispatch(
+        &mut controller,
+        &backend,
+        json!({
+            "action": "update_custom_smart_playlist",
+            "id": rule_id,
+            "draft": {
+                "name": "Rule Two",
+                "media_kind": "any",
+                "sort": "duration",
+                "limit": 50,
+                "folder_ids": [folder_id],
+                "folder_scope": "any"
+            }
+        }),
+    );
+    assert!(has_osd_key(&updated, "OsdSmartPlaylistUpdated"));
+    let rules = updated.custom_smart_playlists.unwrap();
+    assert_eq!(rules[0].playlist.name, "Rule Two");
+    assert_eq!(
+        rules[0].playlist.sort,
+        lumina_core::SmartPlaylistSort::Duration
+    );
+    assert_eq!(
+        rules[0].playlist.folder_scope,
+        lumina_core::SmartPlaylistFolderScope::Any
+    );
+    assert_eq!(rules[0].item_count, 3);
+
+    let played = dispatch(
+        &mut controller,
+        &backend,
+        json!({"action": "play_custom_smart_playlist", "id": rule_id}),
+    );
+    assert!(played.events.contains(&BridgeEvent::PlaylistChanged));
+    assert_eq!(controller.playlist().len(), 3);
+    let enqueued = dispatch(
+        &mut controller,
+        &backend,
+        json!({"action": "enqueue_custom_smart_playlist", "id": rule_id}),
+    );
+    assert!(enqueued.events.contains(&BridgeEvent::PlaylistChanged));
+    assert_eq!(controller.playlist().len(), 6);
+
+    let empty = dispatch(
+        &mut controller,
+        &backend,
+        json!({"action": "create_custom_smart_playlist", "draft": {"name": "Empty Rule", "query": "no-such-title-xyz"}}),
+    );
+    let empty_id = empty.custom_smart_playlists.unwrap()[0].playlist.id;
+    assert!(has_osd_key(
+        &dispatch(
+            &mut controller,
+            &backend,
+            json!({"action": "play_custom_smart_playlist", "id": empty_id}),
+        ),
+        "OsdSmartPlaylistEmpty"
+    ));
+    let deleted = dispatch(
+        &mut controller,
+        &backend,
+        json!({"action": "delete_custom_smart_playlist", "id": empty_id}),
+    );
+    assert!(has_osd_key(&deleted, "OsdSmartPlaylistDeleted"));
+    assert_eq!(deleted.custom_smart_playlists.unwrap().len(), 1);
+    let missing = dispatch(
+        &mut controller,
+        &backend,
+        json!({"action": "delete_custom_smart_playlist", "id": empty_id}),
+    );
+    assert!(has_osd_key(&missing, "OsdSmartPlaylistNotFound"));
+}
+
+#[test]
+fn missing_video_metadata_pages_with_keyset_cursor() {
+    let backend = Arc::new(IosBackend::new());
+    let mut controller = controller(&backend);
+    let temp = TempDir::new().unwrap();
+    write_file(&temp.path().join("One.mp4"), b"v1");
+    write_file(&temp.path().join("Two.mp4"), b"v2");
+    write_file(&temp.path().join("Three.mp4"), b"v3");
+    dispatch(
+        &mut controller,
+        &backend,
+        json!({"action": "add_library_folder", "path": temp.path().to_string_lossy()}),
+    );
+    dispatch(&mut controller, &backend, json!({"action": "scan_library"}));
+
+    let first = dispatch(
+        &mut controller,
+        &backend,
+        json!({"action": "missing_video_metadata", "limit": 1}),
+    )
+    .library_page
+    .unwrap();
+    assert_eq!(first.total, 1);
+    assert_eq!(first.items.len(), 1);
+    let first_item = &first.items[0];
+    let after = json!({
+        "duration_priority": if first_item.duration_secs.unwrap_or_default() > 0.0 { 1 } else { 0 },
+        "scanned_at": first_item.scanned_at,
+        "id": first_item.id,
+    });
+    let second = dispatch(
+        &mut controller,
+        &backend,
+        json!({"action": "missing_video_metadata", "limit": 1, "after": after}),
+    )
+    .library_page
+    .unwrap();
+    assert_eq!(second.items.len(), 1);
+    assert_ne!(second.items[0].id, first_item.id);
+    // A second page advances past corrupt/unsupported files without raising
+    // the per-query limit.
+    let third_after = json!({
+        "duration_priority": if second.items[0].duration_secs.unwrap_or_default() > 0.0 { 1 } else { 0 },
+        "scanned_at": second.items[0].scanned_at,
+        "id": second.items[0].id,
+    });
+    let third = dispatch(
+        &mut controller,
+        &backend,
+        json!({"action": "missing_video_metadata", "limit": 1, "after": third_after}),
+    )
+    .library_page
+    .unwrap();
+    assert_eq!(third.items.len(), 1);
+    assert_ne!(third.items[0].id, second.items[0].id);
+    let last_after = json!({
+        "duration_priority": if third.items[0].duration_secs.unwrap_or_default() > 0.0 { 1 } else { 0 },
+        "scanned_at": third.items[0].scanned_at,
+        "id": third.items[0].id,
+    });
+    let exhausted = dispatch(
+        &mut controller,
+        &backend,
+        json!({"action": "missing_video_metadata", "limit": 1, "after": last_after}),
+    )
+    .library_page
+    .unwrap();
+    assert!(exhausted.items.is_empty());
+}
+
+#[test]
 fn p2_action_defaults_and_legacy_json_fallbacks() {
     let backend = Arc::new(IosBackend::new());
     let mut controller = controller(&backend);
