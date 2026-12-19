@@ -13,6 +13,11 @@ struct LibraryView: View {
     @State private var showImporter = false
     @State private var importMode: QueueImportMode = .open
     @State private var urlMode: QueueImportMode = .open
+    @State private var showM3uImporter = false
+    @State private var m3uImportEnqueue = false
+    @State private var showExporter = false
+    @State private var pendingExport: M3UDocument?
+    @State private var exportFilename = "queue.m3u"
 
     private var items: [BridgePlaylistItem] {
         model.snapshot?.playlist.items ?? []
@@ -56,8 +61,11 @@ struct LibraryView: View {
             }
             content
         }
-        .navigationTitle(model.t("Library"))
+        .navigationTitle(model.t("Queue"))
         .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                queueMenu
+            }
             ToolbarItem(placement: .primaryAction) {
                 Menu {
                     Button {
@@ -118,6 +126,69 @@ struct LibraryView: View {
         ) {
             URLInputSheet(enqueue: urlMode == .enqueue)
         }
+    }
+
+    private var queueMenu: some View {
+        Menu {
+            Button {
+                model.sortQueue("title_asc")
+            } label: {
+                Text(model.t("OsdQueueSortTitleAsc"))
+            }
+            Button {
+                model.sortQueue("title_desc")
+            } label: {
+                Text(model.t("OsdQueueSortTitleDesc"))
+            }
+            Button {
+                model.sortQueue("duration_asc")
+            } label: {
+                Text(model.t("OsdQueueSortDurationAsc"))
+            }
+            Button {
+                model.sortQueue("duration_desc")
+            } label: {
+                Text(model.t("OsdQueueSortDurationDesc"))
+            }
+            Divider()
+            Button {
+                model.reverseQueue()
+            } label: {
+                Label(model.t("QueueReverse"), systemImage: "arrow.up.arrow.down")
+            }
+            Button {
+                model.deduplicateQueue()
+            } label: {
+                Label(model.t("QueueDeduplicate"), systemImage: "square.on.square")
+            }
+            Divider()
+            Button {
+                m3uImportEnqueue = false
+                showM3uImporter = true
+            } label: {
+                Label(model.t("PlaylistImport"), systemImage: "square.and.arrow.down")
+            }
+            Button {
+                m3uImportEnqueue = true
+                showM3uImporter = true
+            } label: {
+                Label(model.t("IOSEnqueueM3u"), systemImage: "square.and.arrow.down.on.square")
+            }
+            if !items.isEmpty {
+                Button {
+                    if let data = model.prepareM3UExport(playlistId: nil) {
+                        pendingExport = M3UDocument(data: data)
+                        exportFilename = "queue.m3u"
+                        showExporter = true
+                    }
+                } label: {
+                    Label(model.t("PlaylistExport"), systemImage: "square.and.arrow.up")
+                }
+            }
+        } label: {
+            Label(model.t("Queue"), systemImage: "arrow.up.arrow.down.circle")
+        }
+        .pointerFeedback()
     }
 
     @ViewBuilder

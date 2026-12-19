@@ -387,7 +387,8 @@ pub extern "C" fn lumina_ios_snapshot() -> *mut c_char {
             state.backend.viewport(),
         )
         .with_subtitle_projection(&projection)
-        .with_appearance(appearance);
+        .with_appearance(appearance)
+        .with_p2_projection(&state.controller);
         Ok(serialize_or_error(&snapshot))
     });
     into_c_string(json)
@@ -404,12 +405,10 @@ pub extern "C" fn lumina_ios_dispatch(action_json: *const c_char) -> *mut c_char
         };
         let action = parse_bridge_action(&input)?;
         let state = &mut send_state.0;
-        let outcome = execute_host_action(&mut state.controller, &state.backend, action);
-        let mut events = outcome.events;
-        state.pump_backend_events(&mut events);
-        Ok(serialize_or_error(&BridgeEventsResponse::with_discovery(
-            events,
-            outcome.subtitle_discovery,
+        let mut outcome = execute_host_action(&mut state.controller, &state.backend, action);
+        state.pump_backend_events(&mut outcome.events);
+        Ok(serialize_or_error(&BridgeEventsResponse::from_outcome(
+            outcome,
         )))
     });
     into_c_string(json)

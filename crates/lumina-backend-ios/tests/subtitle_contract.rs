@@ -279,7 +279,7 @@ fn bridge_actions_select_disable_and_compute_active_cue_from_position_events() {
     let outcome = execute_host_action(&mut controller, &backend, action);
     assert!(outcome.events.iter().any(|event| matches!(
         event,
-        BridgeEvent::Osd { kind, text } if kind == "subtitle" && text == "Subtitle loaded: movie.en.srt"
+        BridgeEvent::Osd { kind, text, .. } if kind == "subtitle" && text == "Subtitle loaded: movie.en.srt"
     )));
     assert!(outcome.events.iter().any(|event| matches!(
         event,
@@ -342,7 +342,7 @@ fn bridge_actions_select_disable_and_compute_active_cue_from_position_events() {
     )));
     assert!(outcome.events.iter().any(|event| matches!(
         event,
-        BridgeEvent::Osd { kind, text } if kind == "subtitle" && text == "External subtitle disabled"
+        BridgeEvent::Osd { kind, text, .. } if kind == "subtitle" && text == "External subtitle disabled"
     )));
     assert!(backend.subtitle_projection(3.5).overlay.is_none());
 }
@@ -396,7 +396,7 @@ fn failed_external_subtitle_actions_emit_warning_osd_not_success() {
         let outcome = execute_host_action(&mut controller, &backend, parsed);
         assert!(outcome.events.iter().any(|event| matches!(
             event,
-            BridgeEvent::Osd { kind, text } if kind == "warning" && text.starts_with("ios:")
+            BridgeEvent::Osd { kind, text, .. } if kind == "warning" && text.starts_with("ios:")
         )));
         assert!(
             !outcome.events.iter().any(|event| matches!(
@@ -417,7 +417,7 @@ fn failed_external_subtitle_actions_emit_warning_osd_not_success() {
     let outcome = execute_host_action(&mut controller, &backend, parsed);
     assert!(outcome.events.iter().any(|event| matches!(
         event,
-        BridgeEvent::Osd { kind, text } if kind == "warning" && text.contains("unsupported subtitle format")
+        BridgeEvent::Osd { kind, text, .. } if kind == "warning" && text.contains("unsupported subtitle format")
     )));
     assert!(!outcome.events.iter().any(|event| matches!(
         event,
@@ -433,7 +433,7 @@ fn failed_external_subtitle_actions_emit_warning_osd_not_success() {
     let outcome = execute_host_action(&mut controller, &backend, parsed);
     assert!(outcome.events.iter().any(|event| matches!(
         event,
-        BridgeEvent::Osd { kind, text } if kind == "warning" && text.contains("contains no cues")
+        BridgeEvent::Osd { kind, text, .. } if kind == "warning" && text.contains("contains no cues")
     )));
     assert!(!outcome.events.iter().any(|event| matches!(
         event,
@@ -452,7 +452,7 @@ fn failed_external_subtitle_actions_emit_warning_osd_not_success() {
     let no_media = execute_host_action(&mut no_media_controller, &no_media_backend, parsed);
     assert!(no_media.events.iter().any(|event| matches!(
         event,
-        BridgeEvent::Osd { kind, text }
+        BridgeEvent::Osd { kind, text, .. }
             if kind == "warning" && text.contains("open a media file")
     )));
     assert!(!no_media.events.iter().any(|event| matches!(
@@ -575,7 +575,7 @@ fn subtitle_style_and_appearance_actions_persist_to_core_config() {
     let outcome = execute_host_action(&mut controller, &backend, action);
     assert!(outcome.events.iter().any(|event| matches!(
         event,
-        BridgeEvent::Osd { kind, text } if kind == "warning" && text.contains("unknown accent color")
+        BridgeEvent::Osd { kind, text, .. } if kind == "warning" && text.contains("unknown accent color")
     )));
     assert_eq!(
         controller.config().appearance.accent_color,

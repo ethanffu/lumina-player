@@ -82,6 +82,13 @@ struct PlayerView: View {
         .navigationTitle(navigationTitle)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
+                if model.supportsFavorites && hasMedia {
+                    FavoriteHeartButton(isFavorite: model.isCurrentFavorite) {
+                        model.toggleCurrentFavorite()
+                    }
+                }
+            }
+            ToolbarItem(placement: .primaryAction) {
                 Button {
                     model.isFullScreenPlayerPresented = true
                 } label: {

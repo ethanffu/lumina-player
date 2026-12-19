@@ -17,8 +17,8 @@ use lumina_mobile_core::UiParityFeature;
 use serde::{Deserialize, Serialize};
 
 use crate::parity::{
-    IosExemptions, IosP2PlatformCapabilities, IosParityCapabilities, IosUiCapabilities,
-    build_capability_wire,
+    IOS_CONTENT_PARITY_FEATURES, IosExemptions, IosP2PlatformCapabilities, IosParityCapabilities,
+    IosUiCapabilities, build_capability_wire,
 };
 
 /// Version of the JSON contract exposed to the Swift shell.
@@ -285,7 +285,15 @@ impl IosCapabilities {
         if self.supports_shortcuts {
             features.push(UiParityFeature::Shortcuts);
         }
-        features
+        // P2 content features are backed by the additive bridge actions and
+        // Swift P2 screens; they have no legacy playback flags.
+        features.extend(IOS_CONTENT_PARITY_FEATURES);
+        // Return canonical 35-flag order so the host-declared list matches the
+        // shared mobile parity ordering.
+        UiParityFeature::ALL
+            .into_iter()
+            .filter(|feature| features.contains(feature))
+            .collect()
     }
 
     /// Project this platform contract onto the shared core capability DTO.
