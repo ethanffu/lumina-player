@@ -18,9 +18,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use crossbeam_channel::Receiver;
 use lumina_backend_ohos::{
     AvPlayerBackend, AvPlayerCapabilities, BridgeCapabilitiesResponse, BridgeCapabilityMetadata,
-    BridgeEvent, BridgeEventAssembler, BridgeEventsResponse, BridgeSnapshot, SubtitleCue,
-    SubtitleStyle, execute_action_with_backend, parse_av_player_event, parse_bridge_action,
-    project_bridge_content, validate_bridge_action,
+    BridgeEvent, BridgeEventAssembler, BridgeEventsResponse, BridgeSnapshot, ContentSnapshotCache,
+    SubtitleCue, SubtitleStyle, execute_action_with_backend, parse_av_player_event,
+    parse_bridge_action, validate_bridge_action,
 };
 use lumina_core::config::{AppPaths, CONFIG_FILE_NAME, DATABASE_FILE_NAME, init_app_paths};
 use lumina_core::{
@@ -84,6 +84,19 @@ struct BridgeState {
     event_rx: Receiver<PlaybackEvent>,
     paths: AppPaths,
     event_assembler: BridgeEventAssembler,
+    content_cache: ContentSnapshotCache,
+}
+
+fn events_affect_content(events: &[BridgeEvent]) -> bool {
+    events.iter().any(|event| {
+        matches!(
+            event,
+            BridgeEvent::HistoryChanged
+                | BridgeEvent::SavedPlaylistsChanged
+                | BridgeEvent::LibraryChanged
+                | BridgeEvent::FavoritesChanged
+        )
+    })
 }
 
 impl BridgeState {
@@ -275,6 +288,7 @@ fn init_inner(options_json: &str) -> napi_ohos::Result<String> {
         event_rx,
         paths,
         event_assembler: BridgeEventAssembler::default(),
+        content_cache: ContentSnapshotCache::new(),
     }));
     serialize(&init_response())
 }
@@ -325,11 +339,11 @@ pub fn shutdown() -> napi_ohos::Result<String> {
 #[napi]
 pub fn snapshot() -> napi_ohos::Result<String> {
     guard(|| {
-        let guard = lock_state();
-        let Some(send_state) = guard.as_ref() else {
+        let mut guard = lock_state();
+        let Some(send_state) = guard.as_mut() else {
             return Err(not_initialized());
         };
-        let state = &send_state.0;
+        let state = &mut send_state.0;
         let config = state.controller.config();
         let subtitle_style = SubtitleStyle::from_config(&config.subtitles);
         let active_subtitle_cue =
@@ -342,11 +356,14 @@ pub fn snapshot() -> napi_ohos::Result<String> {
                     end_secs: Some(cue.end_secs),
                 });
         let subtitle_candidates = state.backend.subtitle_candidates().candidates;
-        let content = project_bridge_content(
-            &state.controller,
-            &state.backend.content_state(),
-            &state.backend.library_scan_view(),
-        );
+        let content = {
+            let session = state.backend.content_state();
+            let scan = state.backend.library_scan_view();
+            state
+                .content_cache
+                .snapshot(&state.controller, &session, &scan)
+                .clone()
+        };
         let snapshot = BridgeSnapshot::project_full(
             state.controller.snapshot(),
             state.controller.playlist(),
@@ -395,6 +412,7 @@ pub fn dispatch(action_json: String) -> napi_ohos::Result<String> {
                 .push_discovery(&mut events, candidates);
         }
         state.observe_subtitle_cue(&mut events);
+        state.content_cache.invalidate();
         serialize(&BridgeEventsResponse::new(events))
     })
 }
@@ -410,6 +428,9 @@ pub fn poll_events() -> napi_ohos::Result<String> {
         let mut events = Vec::new();
         send_state.0.pump_backend_events(&mut events);
         send_state.0.observe_subtitle_cue(&mut events);
+        if events_affect_content(&events) {
+            send_state.0.content_cache.invalidate();
+        }
         serialize(&BridgeEventsResponse::new(events))
     })
 }
@@ -450,6 +471,9 @@ pub fn on_av_player_event(event_json: String) -> napi_ohos::Result<String> {
                 .push_controller_events(&mut events, controller_events);
         }
         state.observe_subtitle_cue(&mut events);
+        if events_affect_content(&events) {
+            state.content_cache.invalidate();
+        }
         serialize(&BridgeEventsResponse::new(events))
     })
 }

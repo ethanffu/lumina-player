@@ -17,7 +17,7 @@
 //! shared controller backfills them from playback metadata, which the
 //! snapshot reports through the additive `probe` fields.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use lumina_core::{
@@ -48,6 +48,17 @@ pub const MAX_HISTORY_LIMIT: usize = 2_000;
 /// Number of resumable history entries projected for continue-watching rows
 /// (matches the Linux Welcome Continue Watching shelf limit of four cards).
 pub const CONTINUE_WATCHING_LIMIT: usize = 4;
+/// Snapshot favorite-list projection cap (actions like `play_favorites` still
+/// operate on every stored favorite through the shared controller).
+pub const MAX_FAVORITES_PROJECTION: usize = 500;
+/// Snapshot saved-playlist projection cap (controller/DB actions are uncapped).
+pub const MAX_SAVED_PLAYLISTS_PROJECTION: usize = 200;
+/// Per-playlist item projection cap inside snapshots.
+pub const MAX_SAVED_PLAYLIST_ITEMS_PROJECTION: usize = 500;
+/// Snapshot custom-smart-playlist projection cap.
+pub const MAX_CUSTOM_SMART_PLAYLISTS_PROJECTION: usize = 100;
+/// Distinct tag chip projection cap.
+pub const MAX_TAGS_PROJECTION: usize = 200;
 
 /// Snapshot query/filter state retained per bridge session.
 ///
@@ -456,6 +467,13 @@ impl Default for BridgeContentSnapshot {
 
 /// Project the shared controller/library database plus session query state into
 /// the additive bridge content snapshot.
+/// All internal lookups are bounded to the configured page/filter limits or
+/// documented projection caps (`MAX_FAVORITES_PROJECTION`,
+/// `MAX_SAVED_PLAYLISTS_PROJECTION`, `MAX_SAVED_PLAYLIST_ITEMS_PROJECTION`,
+/// `MAX_CUSTOM_SMART_PLAYLISTS_PROJECTION`, `MAX_TAGS_PROJECTION`) so a
+/// snapshot never loads unbounded history/favorites/tag tables. The NAPI bridge
+/// additionally caches this projection via [`ContentSnapshotCache`] and only
+/// recomputes it when content/query state changes.
 pub fn project_bridge_content(
     controller: &PlaybackController,
     session: &ContentSessionState,
@@ -465,42 +483,11 @@ pub fn project_bridge_content(
     let filter = session.library_filter.clone();
     let db = controller.db();
 
-    let tags_by_uri = match db.all_media_tags() {
-        Ok(map) => map,
-        Err(err) => {
-            tracing::warn!(%err, "failed to load media tags");
-            HashMap::new()
-        }
-    };
-    let all_tags = match db.list_tags() {
-        Ok(tags) => tags,
+    let all_tags: Vec<String> = match db.list_tags() {
+        Ok(tags) => tags.into_iter().take(MAX_TAGS_PROJECTION).collect(),
         Err(err) => {
             tracing::warn!(%err, "failed to list media tags");
             Vec::new()
-        }
-    };
-    let watched = match db.watched_uris() {
-        Ok(set) => set,
-        Err(err) => {
-            tracing::warn!(%err, "failed to load watched media URIs");
-            HashSet::new()
-        }
-    };
-    let favorite_uris: HashSet<String> = match db.list_favorites("", usize::MAX) {
-        Ok(entries) => entries.into_iter().map(|entry| entry.uri).collect(),
-        Err(err) => {
-            tracing::warn!(%err, "failed to load favorite URIs");
-            HashSet::new()
-        }
-    };
-    let history_by_uri: HashMap<String, HistoryEntry> = match db.history(usize::MAX) {
-        Ok(entries) => entries
-            .into_iter()
-            .map(|entry| (entry.uri.clone(), entry))
-            .collect(),
-        Err(err) => {
-            tracing::warn!(%err, "failed to load history resume rows");
-            HashMap::new()
         }
     };
 
@@ -533,37 +520,43 @@ pub fn project_bridge_content(
         .map(LibraryFolderView::from)
         .collect();
 
-    let library_items: Vec<LibraryItemView> = library_items
-        .into_iter()
-        .map(|item| {
-            project_library_item(
-                &item,
-                &tags_by_uri,
-                &favorite_uris,
-                &watched,
-                &history_by_uri,
-            )
-        })
+    let bounded_history = controller.history(session.history_limit);
+    let history_by_uri: HashMap<String, HistoryEntry> = bounded_history
+        .iter()
+        .cloned()
+        .map(|entry| (entry.uri.clone(), entry))
         .collect();
 
-    let history: Vec<HistoryEntryView> = controller
-        .history(session.history_limit)
+    let library_items: Vec<LibraryItemView> = library_items
         .into_iter()
-        .map(|entry| project_history_entry(entry, &watched))
+        .map(|item| project_library_item(&item, db, &history_by_uri))
+        .collect();
+
+    let history: Vec<HistoryEntryView> = bounded_history
+        .into_iter()
+        .map(|entry| {
+            let watched = db.is_watched(&entry.uri).unwrap_or(false);
+            project_history_entry(entry, watched)
+        })
         .collect();
     let continue_watching: Vec<HistoryEntryView> = controller
         .recent_in_progress(CONTINUE_WATCHING_LIMIT)
         .into_iter()
-        .map(|entry| project_history_entry(entry, &watched))
+        .map(|entry| {
+            let watched = db.is_watched(&entry.uri).unwrap_or(false);
+            project_history_entry(entry, watched)
+        })
         .collect();
 
     let saved_playlists: Vec<SavedPlaylistView> = controller
         .saved_playlists()
         .into_iter()
+        .take(MAX_SAVED_PLAYLISTS_PROJECTION)
         .map(|record| {
             let items = controller
                 .saved_playlist_items(record.id)
                 .into_iter()
+                .take(MAX_SAVED_PLAYLIST_ITEMS_PROJECTION)
                 .map(project_saved_playlist_item)
                 .collect();
             SavedPlaylistView {
@@ -576,7 +569,8 @@ pub fn project_bridge_content(
         })
         .collect();
 
-    let favorites: Vec<FavoriteView> = match db.list_favorites(&session.favorites_query, usize::MAX)
+    let favorites: Vec<FavoriteView> = match db
+        .list_favorites(&session.favorites_query, MAX_FAVORITES_PROJECTION)
     {
         Ok(entries) => entries.into_iter().map(project_favorite).collect(),
         Err(err) => {
@@ -585,9 +579,13 @@ pub fn project_bridge_content(
         }
     };
 
-    let mut media_tags: Vec<MediaTagView> = tags_by_uri
-        .into_iter()
-        .map(|(uri, tags)| MediaTagView { uri, tags })
+    let mut media_tags: Vec<MediaTagView> = library_items
+        .iter()
+        .filter(|item| !item.tags.is_empty())
+        .map(|item| MediaTagView {
+            uri: item.uri.clone(),
+            tags: item.tags.clone(),
+        })
         .collect();
     media_tags.sort_by(|a, b| a.uri.cmp(&b.uri));
 
@@ -616,6 +614,7 @@ pub fn project_bridge_content(
     let custom_smart_playlists: Vec<CustomSmartPlaylistView> = controller
         .custom_smart_playlists()
         .into_iter()
+        .take(MAX_CUSTOM_SMART_PLAYLISTS_PROJECTION)
         .map(|playlist| {
             let item_count = controller.custom_smart_playlist_items(playlist.id).len();
             CustomSmartPlaylistView {
@@ -646,6 +645,52 @@ pub fn project_bridge_content(
     }
 }
 
+/// Cached bridge content projection.
+///
+/// The ArkTS shell polls `snapshot()` every 250 ms; caching the content
+/// projection and invalidating it only on content-changing actions/events
+/// avoids repeated SQLite scans while keeping the wire snapshot current. The
+/// cache is explicit because the NAPI bridge holds it alongside the singleton
+/// controller and invalidates it from dispatch/poll/AVPlayer event handlers.
+#[derive(Debug, Default)]
+pub struct ContentSnapshotCache {
+    cached: Option<BridgeContentSnapshot>,
+    dirty: bool,
+}
+
+impl ContentSnapshotCache {
+    /// Create an empty cache that recomputes on first access.
+    pub fn new() -> Self {
+        Self {
+            cached: None,
+            dirty: true,
+        }
+    }
+
+    /// Mark the cached projection stale after any content/query mutation.
+    pub fn invalidate(&mut self) {
+        self.dirty = true;
+    }
+
+    /// Return the cached projection, recomputing from `controller` only when
+    /// invalidated or empty.
+    pub fn snapshot(
+        &mut self,
+        controller: &PlaybackController,
+        session: &ContentSessionState,
+        scan: &LibraryScanView,
+    ) -> &BridgeContentSnapshot {
+        if self.dirty || self.cached.is_none() {
+            self.cached = Some(project_bridge_content(controller, session, scan));
+            self.dirty = false;
+        }
+        // The branch above guarantees `cached` is populated.
+        self.cached
+            .as_ref()
+            .expect("content snapshot cache must be populated")
+    }
+}
+
 fn progress_percent(position: f64, duration: f64) -> Option<f64> {
     if duration.is_finite() && duration > 0.0 && position.is_finite() {
         Some((position / duration).clamp(0.0, 1.0) * 100.0)
@@ -662,29 +707,46 @@ fn media_kind_from_uri(uri: &str) -> Option<MediaKind> {
 
 fn project_library_item(
     item: &LibraryItem,
-    tags_by_uri: &HashMap<String, Vec<String>>,
-    favorite_uris: &HashSet<String>,
-    watched: &HashSet<String>,
+    db: &LibraryDb,
     history_by_uri: &HashMap<String, HistoryEntry>,
 ) -> LibraryItemView {
     let history_entry = history_by_uri.get(&item.uri);
-    let position_secs = history_entry
-        .map(|entry| entry.position_secs)
-        .unwrap_or(0.0);
+    let resume_row: Option<(f64, f64, Option<i64>)> = if let Some(entry) = history_entry {
+        Some((entry.position_secs, entry.duration_secs, Some(entry.updated_at)))
+    } else {
+        match db.get_resume(&item.uri) {
+            Ok(Some(entry)) => Some((entry.position_secs, entry.duration_secs, None)),
+            Ok(None) => None,
+            Err(err) => {
+                tracing::warn!(%err, "failed to load per-item resume position");
+                None
+            }
+        }
+    };
+    let position_secs = resume_row.map(|row| row.0).unwrap_or(0.0);
     // Mirror `PlaybackController::load_index` + the History table exactly:
     // when a history row exists its stored duration is authoritative (0 means
     // unknown), otherwise fall back to the indexed item duration for display.
-    let resume_duration = history_entry
-        .map(|entry| entry.duration_secs)
+    let resume_duration = resume_row
+        .map(|row| row.1)
         .unwrap_or_else(|| item.duration_secs.unwrap_or(0.0));
     let resumable = resume_decision(position_secs, resume_duration).is_some();
+    let watched = db.is_watched(&item.uri).unwrap_or(false);
+    let favorite = db.is_favorite(&item.uri).unwrap_or(false);
+    let tags = match db.tags_for_uri(&item.uri) {
+        Ok(tags) => tags,
+        Err(err) => {
+            tracing::warn!(%err, "failed to load tags for library item");
+            Vec::new()
+        }
+    };
     let resume = LibraryItemResumeView {
         position_secs,
         duration_secs: resume_duration,
         progress_percent: progress_percent(position_secs, resume_duration),
         resumable,
-        updated_at: history_entry.map(|entry| entry.updated_at),
-        watched: watched.contains(&item.uri),
+        updated_at: resume_row.and_then(|row| row.2),
+        watched,
     };
     let duration = item
         .duration_secs
@@ -726,18 +788,17 @@ fn project_library_item(
         file_size: item.file_size,
         modified_at: item.modified_at,
         scanned_at: item.scanned_at,
-        tags: tags_by_uri.get(&item.uri).cloned().unwrap_or_default(),
-        favorite: favorite_uris.contains(&item.uri),
+        tags,
+        favorite,
         resume,
         thumbnail,
         probe,
     }
 }
 
-fn project_history_entry(entry: HistoryEntry, watched: &HashSet<String>) -> HistoryEntryView {
+fn project_history_entry(entry: HistoryEntry, watched: bool) -> HistoryEntryView {
     let resumable = resume_decision(entry.position_secs, entry.duration_secs).is_some();
     let media_kind = media_kind_from_uri(&entry.uri).map(|kind| kind.as_str().to_string());
-    let watched_flag = watched.contains(&entry.uri);
     HistoryEntryView {
         uri: entry.uri,
         title: entry.title,
@@ -745,7 +806,7 @@ fn project_history_entry(entry: HistoryEntry, watched: &HashSet<String>) -> Hist
         position_secs: entry.position_secs,
         progress_percent: progress_percent(entry.position_secs, entry.duration_secs),
         resumable,
-        watched: watched_flag,
+        watched,
         audio_track: entry.audio_track,
         subtitle_track: entry.subtitle_track,
         secondary_subtitle_track: entry.secondary_subtitle_track,
@@ -1301,10 +1362,7 @@ pub fn execute_update_media_tag(
 /// Export the active queue to an M3U file inside the injected sandbox.
 pub fn execute_export_m3u(controller: &PlaybackController, path: &Path) -> Vec<ControllerEvent> {
     match controller.export_queue_to_m3u(path) {
-        Ok(()) => vec![ControllerEvent::Notice(format!(
-            "Playlist exported: {}",
-            path.display()
-        ))],
+        Ok(()) => Vec::new(),
         Err(err) => vec![ControllerEvent::Osd(OsdMessage::Error(format!(
             "ohos: failed to export playlist: {err}"
         )))],

@@ -225,6 +225,8 @@ fn bridge_event_shapes_and_controller_event_mapping() {
             BridgeEvent::Osd {
                 kind: "volume".to_string(),
                 text: "Volume 80%".to_string(),
+                message_key: None,
+                message_args: Vec::new(),
             },
             json!({"event": "osd", "kind": "volume", "text": "Volume 80%"}),
         ),
@@ -273,6 +275,8 @@ fn bridge_event_shapes_and_controller_event_mapping() {
         BridgeEvent::Osd {
             kind: "volume".to_string(),
             text: "Volume 80%".to_string(),
+            message_key: None,
+            message_args: Vec::new(),
         }
     );
     assert_eq!(
@@ -280,6 +284,8 @@ fn bridge_event_shapes_and_controller_event_mapping() {
         BridgeEvent::Osd {
             kind: "mute".to_string(),
             text: "Muted".to_string(),
+            message_key: None,
+            message_args: Vec::new(),
         }
     );
     assert_eq!(
@@ -287,6 +293,8 @@ fn bridge_event_shapes_and_controller_event_mapping() {
         BridgeEvent::Osd {
             kind: "error".to_string(),
             text: "Error: ohos: boom".to_string(),
+            message_key: Some("OsdError".to_string()),
+            message_args: vec!["ohos: boom".to_string()],
         }
     );
     assert_eq!(
@@ -391,7 +399,7 @@ fn execute_action_and_snapshot_projection_cover_core_state() {
         volume_events.into_iter().map(BridgeEvent::from).collect();
     assert!(bridge_events.iter().any(|event| matches!(
         event,
-        BridgeEvent::Osd { kind, text } if kind == "volume" && text == "Volume 80%"
+        BridgeEvent::Osd { kind, text, .. } if kind == "volume" && text == "Volume 80%"
     )));
     assert_eq!(controller.snapshot().volume, 80.0);
     let ops = backend.drain_ops();

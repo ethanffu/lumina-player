@@ -416,26 +416,204 @@ export class L10n {
         return L10n.pick(language, 'Focus Next Control', '聚焦下一个控件');
       case 'ohos.platform.limitations':
         return L10n.pick(language, 'Platform limitations', '平台限制');
-      case 'ohos.library.importMedia':
+      case 'ImportMedia':
         return L10n.pick(language, 'Import Media…', '导入媒体…');
-      case 'ohos.library.importComplete':
+      case 'ImportComplete':
         return L10n.pick(language, 'Imported media into the library folder', '已将媒体导入媒体库文件夹');
-      case 'ohos.library.importFailed':
+      case 'ImportFailed':
         return L10n.pick(language, 'Failed to import media into the library folder', '导入媒体到媒体库文件夹失败');
-      case 'ohos.library.scanFailed':
+      case 'ScanFailed':
         return L10n.pick(language, 'Library scan failed', '媒体库扫描失败');
-      case 'ohos.content.remove':
+      case 'Remove':
         return L10n.pick(language, 'Remove', '移除');
-      case 'ohos.content.delete':
+      case 'Delete':
         return L10n.pick(language, 'Delete', '删除');
-      case 'ohos.content.noCurrentMedia':
+      case 'NoCurrentMedia':
         return L10n.pick(language, 'Open media first', '请先打开媒体');
-      case 'ohos.playlist.addCurrent':
+      case 'AddCurrent':
         return L10n.pick(language, 'Add Current', '添加当前项');
-      case 'ohos.playlist.unsupportedM3u':
+      case 'UnsupportedM3u':
         return L10n.pick(language, 'Choose an .m3u or .m3u8 playlist', '请选择 .m3u 或 .m3u8 播放列表');
-      case 'ohos.playlist.importFailed':
+      case 'PlaylistImportFailed':
         return L10n.pick(language, 'Failed to import playlist', '导入播放列表失败');
+      case 'Save':
+        return L10n.pick(language, 'Save', '保存');
+      case 'ExportFailed':
+        return L10n.pick(language, 'Export failed: {0}', '导出失败：{0}');
+      case 'SmartPlaylistNew':
+        return L10n.pick(language, 'New Smart Playlist', '新建智能播放列表');
+      case 'SmartPlaylistEditTitle':
+        return L10n.pick(language, 'Edit Smart Playlist', '编辑智能播放列表');
+      case 'SmartPlaylistCreateHint':
+        return L10n.pick(language, 'Filter the library with dynamic rules.', '使用动态规则筛选媒体库。');
+      case 'SmartPlaylistEditHint':
+        return L10n.pick(language, 'Update the rules for this smart playlist.', '更新此智能播放列表的规则。');
+      case 'SmartPlaylistNamePlaceholder':
+        return L10n.pick(language, 'Smart playlist name', '智能播放列表名称');
+      case 'SmartPlaylistQueryPlaceholder':
+        return L10n.pick(language, 'Search title, artist, album or URI', '搜索标题、艺术家、专辑或 URI');
+      case 'SmartPlaylistTagPlaceholder':
+        return L10n.pick(language, 'Comma-separated tags (optional)', '标签（逗号分隔，可选）');
+      case 'SmartPlaylistMediaKindLabel':
+        return L10n.pick(language, 'Media kind', '媒体类型');
+      case 'SmartPlaylistMediaAny':
+        return L10n.pick(language, 'Any', '任意');
+      case 'SmartPlaylistMediaVideo':
+        return L10n.pick(language, 'Video', '视频');
+      case 'SmartPlaylistMediaAudio':
+        return L10n.pick(language, 'Audio', '音频');
+      case 'SmartPlaylistWatchedLabel':
+        return L10n.pick(language, 'Watched state', '观看状态');
+      case 'SmartPlaylistWatchedAny':
+        return L10n.pick(language, 'Any', '任意');
+      case 'SmartPlaylistWatchedWatched':
+        return L10n.pick(language, 'Watched', '已观看');
+      case 'SmartPlaylistWatchedUnwatched':
+        return L10n.pick(language, 'Unwatched', '未观看');
+      case 'SmartPlaylistResumeLabel':
+        return L10n.pick(language, 'Resume state', '续播状态');
+      case 'SmartPlaylistResumeAny':
+        return L10n.pick(language, 'Any', '任意');
+      case 'SmartPlaylistResumeInProgress':
+        return L10n.pick(language, 'In progress', '进行中');
+      case 'SmartPlaylistResumeNotInProgress':
+        return L10n.pick(language, 'Not in progress', '未在进行中');
+      case 'SmartPlaylistSortLabel':
+        return L10n.pick(language, 'Sort', '排序');
+      case 'SmartPlaylistSortRecentlyAdded':
+        return L10n.pick(language, 'Recently Added', '最近添加');
+      case 'SmartPlaylistSortMostPlayed':
+        return L10n.pick(language, 'Most Played', '播放最多');
+      case 'SmartPlaylistSortTitle':
+        return L10n.pick(language, 'Title', '标题');
+      case 'SmartPlaylistSortDuration':
+        return L10n.pick(language, 'Duration', '时长');
+      case 'SmartPlaylistLimitLabel':
+        return L10n.pick(language, 'Item limit (1–500)', '项目上限（1–500）');
+      case 'SmartPlaylistNameEmpty':
+        return L10n.pick(language, 'Smart playlist name cannot be empty', '智能播放列表名称不能为空');
+      case 'InfoTags':
+        return L10n.pick(language, 'Tags', '标签');
+      case 'QueueReverse':
+        return L10n.pick(language, 'Reverse', '反转');
+      case 'QueueDeduplicate':
+        return L10n.pick(language, 'Deduplicate', '去重');
+      case 'OsdError':
+        return L10n.pick(language, 'Error: {0}', '错误：{0}');
+      case 'OsdQueueSorted':
+        return L10n.pick(language, 'Queue sorted: {0}', '队列已排序：{0}');
+      case 'OsdQueueSortTitleAsc':
+        return L10n.pick(language, 'A–Z', 'A–Z');
+      case 'OsdQueueSortTitleDesc':
+        return L10n.pick(language, 'Z–A', 'Z–A');
+      case 'OsdQueueSortDurationAsc':
+        return L10n.pick(language, 'duration ascending', '按时长升序');
+      case 'OsdQueueSortDurationDesc':
+        return L10n.pick(language, 'duration descending', '按时长降序');
+      case 'OsdQueueReversed':
+        return L10n.pick(language, 'Queue reversed', '队列已反转');
+      case 'OsdQueueDuplicatesRemovedOne':
+        return L10n.pick(language, 'Removed 1 duplicate queue item', '已移除 1 个重复的队列项目');
+      case 'OsdQueueDuplicatesRemovedMany':
+        return L10n.pick(language, 'Removed {0} duplicate queue items', '已移除 {0} 个重复的队列项目');
+      case 'OsdFavoriteAdded':
+        return L10n.pick(language, 'Added to favorites', '已添加到收藏');
+      case 'OsdFavoriteRemoved':
+        return L10n.pick(language, 'Removed from favorites', '已从收藏中移除');
+      case 'OsdFavoriteUpdateFailed':
+        return L10n.pick(language, 'Failed to update favorites: {0}', '更新收藏失败：{0}');
+      case 'OsdLibraryFolderAdded':
+        return L10n.pick(language, 'Library folder added', '已添加媒体库文件夹');
+      case 'OsdLibraryFolderRemoved':
+        return L10n.pick(language, 'Library folder removed', '已移除媒体库文件夹');
+      case 'OsdLibraryFolderAddFailed':
+        return L10n.pick(language, 'Failed to add library folder: {0}', '添加媒体库文件夹失败：{0}');
+      case 'OsdLibraryFolderRemoveFailed':
+        return L10n.pick(language, 'Failed to remove library folder: {0}', '移除媒体库文件夹失败：{0}');
+      case 'OsdLibraryScanComplete':
+        return L10n.pick(language, 'Library scan complete: {0} items', '媒体库扫描完成：{0} 个项目');
+      case 'OsdLibraryScanFailed':
+        return L10n.pick(language, 'Failed to update library: {0}', '更新媒体库失败：{0}');
+      case 'OsdNotAFolder':
+        return L10n.pick(language, 'Not a folder: {0}', '不是文件夹：{0}');
+      case 'OsdInvalidPlaylistName':
+        return L10n.pick(language, 'Invalid playlist name', '无效的播放列表名称');
+      case 'OsdPlaylistAlreadyExists':
+        return L10n.pick(language, 'Playlist already exists: {0}', '播放列表已存在：{0}');
+      case 'OsdPlaylistCreateFailed':
+        return L10n.pick(language, 'Failed to create playlist: {0}', '创建播放列表失败：{0}');
+      case 'OsdPlaylistCreated':
+        return L10n.pick(language, 'Playlist created: {0}', '已创建播放列表：{0}');
+      case 'OsdPlaylistSaveFailed':
+        return L10n.pick(language, 'Failed to save playlist: {0}', '保存播放列表失败：{0}');
+      case 'OsdPlaylistSaved':
+        return L10n.pick(language, 'Saved playlist: {0}', '已保存播放列表：{0}');
+      case 'OsdNothingPlaying':
+        return L10n.pick(language, 'Nothing is playing', '当前没有正在播放的内容');
+      case 'OsdPlaylistItemAdded':
+        return L10n.pick(language, 'Added to playlist', '已添加到播放列表');
+      case 'OsdPlaylistUpdateFailed':
+        return L10n.pick(language, 'Failed to update playlist: {0}', '更新播放列表失败：{0}');
+      case 'OsdPlaylistEmpty':
+        return L10n.pick(language, 'Playlist is empty', '播放列表为空');
+      case 'OsdSmartPlaylistEmpty':
+        return L10n.pick(language, 'Smart playlist is empty', '智能播放列表为空');
+      case 'OsdSmartPlaylistNameEmpty':
+        return L10n.pick(language, 'Smart playlist name cannot be empty', '智能播放列表名称不能为空');
+      case 'OsdSmartPlaylistAlreadyExists':
+        return L10n.pick(language, 'Smart playlist already exists: {0}', '智能播放列表已存在：{0}');
+      case 'OsdSmartPlaylistInvalidLimit':
+        return L10n.pick(language, 'Smart playlist limit must be between 1 and 500', '智能播放列表数量限制必须在 1 到 500 之间');
+      case 'OsdSmartPlaylistInvalidDurationRange':
+        return L10n.pick(language, 'Smart playlist minimum duration cannot exceed maximum duration', '智能播放列表最短时长不能大于最长时长');
+      case 'OsdSmartPlaylistInvalidAddedWithin':
+        return L10n.pick(language, 'Smart playlist added-within days must be a positive whole number', '智能播放列表添加天数必须是正整数');
+      case 'OsdSmartPlaylistCreated':
+        return L10n.pick(language, 'Smart playlist created: {0}', '已创建智能播放列表：{0}');
+      case 'OsdSmartPlaylistUpdated':
+        return L10n.pick(language, 'Smart playlist updated: {0}', '已更新智能播放列表：{0}');
+      case 'OsdSmartPlaylistCreateFailed':
+        return L10n.pick(language, 'Failed to create smart playlist: {0}', '创建智能播放列表失败：{0}');
+      case 'OsdSmartPlaylistUpdateFailed':
+        return L10n.pick(language, 'Failed to update smart playlist: {0}', '更新智能播放列表失败：{0}');
+      case 'OsdSmartPlaylistDeleted':
+        return L10n.pick(language, 'Smart playlist deleted', '已删除智能播放列表');
+      case 'OsdSmartPlaylistNotFound':
+        return L10n.pick(language, 'Smart playlist not found', '未找到智能播放列表');
+      case 'OsdSmartPlaylistDeleteFailed':
+        return L10n.pick(language, 'Failed to delete smart playlist: {0}', '删除智能播放列表失败：{0}');
+      case 'OsdPlaylistItemNotFound':
+        return L10n.pick(language, 'Playlist item not found', '未找到播放列表项目');
+      case 'OsdPlaylistLoaded':
+        return L10n.pick(language, 'Loaded playlist', '已加载播放列表');
+      case 'OsdPlaylistRenamed':
+        return L10n.pick(language, 'Renamed playlist to {0}', '已将播放列表重命名为 {0}');
+      case 'OsdPlaylistNameUnavailable':
+        return L10n.pick(language, 'Playlist not found or name is reserved', '未找到播放列表或名称已被保留');
+      case 'OsdPlaylistRenameFailed':
+        return L10n.pick(language, 'Failed to rename playlist: {0}', '重命名播放列表失败：{0}');
+      case 'OsdPlaylistDeleted':
+        return L10n.pick(language, 'Playlist deleted', '已删除播放列表');
+      case 'OsdPlaylistNotFound':
+        return L10n.pick(language, 'Playlist not found', '未找到播放列表');
+      case 'OsdPlaylistDeleteFailed':
+        return L10n.pick(language, 'Failed to delete playlist: {0}', '删除播放列表失败：{0}');
+      case 'OsdPlaylistItemRemoved':
+        return L10n.pick(language, 'Removed from playlist', '已从播放列表中移除');
+      case 'OsdPlaylistReadFailed':
+        return L10n.pick(language, 'Failed to read playlist {0}: {1}', '读取播放列表 {0} 失败：{1}');
+      case 'OsdPlaylistNoEntries':
+        return L10n.pick(language, 'No entries found in {0}', '{0} 中没有条目');
+      case 'OsdPlaylistImportedOne':
+        return L10n.pick(language, 'Imported 1 playlist item', '已导入 1 个播放列表条目');
+      case 'OsdPlaylistImportedMany':
+        return L10n.pick(language, 'Imported {0} playlist items', '已导入 {0} 个播放列表条目');
+      case 'OsdNotAMediaFile':
+        return L10n.pick(language, 'Not a media file: {0}', '不是媒体文件：{0}');
+      case 'ohos.queue.moveUp':
+        return L10n.pick(language, 'Move Up', '上移');
+      case 'ohos.queue.moveDown':
+        return L10n.pick(language, 'Move Down', '下移');
       default:
         return fallback;
     }

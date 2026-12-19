@@ -2447,7 +2447,9 @@ fn bridge_event_assembler_orders_controller_discovery_and_cue_events() {
         events[1],
         BridgeEvent::Osd {
             kind: "volume".to_string(),
-            text: "Volume 50%".to_string()
+            text: "Volume 50%".to_string(),
+            message_key: None,
+            message_args: Vec::new(),
         }
     );
     assert_eq!(

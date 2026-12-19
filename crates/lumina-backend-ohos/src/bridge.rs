@@ -9,8 +9,8 @@ use lumina_core::{
     AccentColor, AppThemeMode, AppearanceConfig, BackendFeature, ChapterInfo, ControllerEvent,
     CustomSmartPlaylistDraft, HwDecMode, Language, MediaKind, MediaSource, OsdMessage,
     ParityCapabilities, ParityFeature, PlatformCapabilities, PlaybackCapabilities,
-    PlaybackController, PlaybackStatus, PlayerSnapshot, Playlist, RepeatMode, ScannedMediaItem,
-    SmartPlaylistKind, SubtitleConfig, TrackInfo,
+    PlaybackController, PlaybackStatus, PlayerSnapshot, Playlist, QueueSortBy, RepeatMode,
+    ScannedMediaItem, SmartPlaylistKind, SubtitleConfig, TrackInfo,
 };
 use lumina_mobile_core::{UiExemptFeature, UiP2PlatformCapabilities, UiParityCapabilities};
 use serde::{Deserialize, Serialize};
@@ -173,6 +173,19 @@ pub enum BridgeAction {
     /// Dispatch one discoverable keyboard/pointer/remote shortcut by stable id.
     Shortcut {
         id: String,
+    },
+    /// Sort the active queue using the shared `QueueSortBy` order.
+    SortQueue {
+        sort_by: QueueSortBy,
+    },
+    /// Reverse the active queue order while preserving the current cursor.
+    ReverseQueue,
+    /// Remove duplicate queue entries while preserving cursor consistency.
+    DeduplicateQueue,
+    /// Move one queue item to a new zero-based position.
+    MovePlaylistItem {
+        from: usize,
+        to: usize,
     },
 
     // --- P2 media library (HarmonyOS W-A2) ---
@@ -667,6 +680,10 @@ fn execute_action_impl(
             }
         }
         BridgeAction::Shortcut { id } => execute_shortcut(controller, &id),
+        BridgeAction::SortQueue { sort_by } => controller.sort_queue(sort_by),
+        BridgeAction::ReverseQueue => controller.reverse_queue(),
+        BridgeAction::DeduplicateQueue => controller.deduplicate_queue(),
+        BridgeAction::MovePlaylistItem { from, to } => controller.move_playlist_item(from, to),
         BridgeAction::ListLibraryFolders
         | BridgeAction::ListHistory
         | BridgeAction::ListSavedPlaylists => Vec::new(),
@@ -971,6 +988,14 @@ pub enum BridgeEvent {
     Osd {
         kind: String,
         text: String,
+        /// Stable Prism catalog/local i18n key for the OSD message when known
+        /// (additive; omitted from JSON when absent so legacy events stay
+        /// byte-compatible).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message_key: Option<String>,
+        /// Template arguments for [`Self::Osd::message_key`] in order.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        message_args: Vec<String>,
     },
     Notice {
         text: String,
@@ -1076,13 +1101,145 @@ impl From<ControllerEvent> for BridgeEvent {
             ControllerEvent::FavoritesChanged => Self::FavoritesChanged,
             ControllerEvent::Osd(message) => {
                 let (kind, text) = osd_kind_and_text(&message);
-                Self::Osd { kind, text }
+                let (message_key, message_args) = osd_localization(&message);
+                Self::Osd {
+                    kind,
+                    text,
+                    message_key,
+                    message_args,
+                }
             }
             ControllerEvent::Notice(text) => Self::Notice { text },
             ControllerEvent::SleepTimerTriggeredQuit => Self::SleepQuit,
             ControllerEvent::SleepTimerTriggeredSuspend => Self::SleepSuspend,
             ControllerEvent::SleepTimerTriggeredLockScreen => Self::SleepLock,
         }
+    }
+}
+
+/// Stable Prism catalog `Osd*` key ids and ordered template arguments for OSD
+/// messages that can surface in the ArkTS content/queue flows. Existing
+/// messages without an entry keep the legacy text-only event (no additive
+/// fields serialized).
+fn osd_localization(message: &OsdMessage) -> (Option<String>, Vec<String>) {
+    let key = |key: &str| (Some(key.to_string()), Vec::new());
+    let key_args = |key: &str, args: Vec<String>| (Some(key.to_string()), args);
+    match message {
+        OsdMessage::Error(detail) => key_args("OsdError", vec![detail.clone()]),
+        OsdMessage::QueueSorted(sort_by) => {
+            let label = match sort_by {
+                QueueSortBy::TitleAsc => "A–Z",
+                QueueSortBy::TitleDesc => "Z–A",
+                QueueSortBy::DurationAsc => "duration ascending",
+                QueueSortBy::DurationDesc => "duration descending",
+            };
+            key_args("OsdQueueSorted", vec![label.to_string()])
+        }
+        OsdMessage::QueueReversed => key("OsdQueueReversed"),
+        OsdMessage::NoQueueDuplicates => key("OsdNoQueueDuplicates"),
+        OsdMessage::QueueDuplicatesRemoved(count) => {
+            if *count == 1 {
+                key("OsdQueueDuplicatesRemovedOne")
+            } else {
+                key_args("OsdQueueDuplicatesRemovedMany", vec![count.to_string()])
+            }
+        }
+        OsdMessage::FavoriteAdded => key("OsdFavoriteAdded"),
+        OsdMessage::FavoriteRemoved => key("OsdFavoriteRemoved"),
+        OsdMessage::FavoriteUpdateFailed(error) => {
+            key_args("OsdFavoriteUpdateFailed", vec![error.clone()])
+        }
+        OsdMessage::LibraryFolderAdded => key("OsdLibraryFolderAdded"),
+        OsdMessage::LibraryFolderRemoved => key("OsdLibraryFolderRemoved"),
+        OsdMessage::LibraryFolderAddFailed(error) => {
+            key_args("OsdLibraryFolderAddFailed", vec![error.clone()])
+        }
+        OsdMessage::LibraryFolderRemoveFailed(error) => {
+            key_args("OsdLibraryFolderRemoveFailed", vec![error.clone()])
+        }
+        OsdMessage::LibraryScanComplete(count) => {
+            key_args("OsdLibraryScanComplete", vec![count.to_string()])
+        }
+        OsdMessage::LibraryScanFailed(error) => {
+            key_args("OsdLibraryScanFailed", vec![error.clone()])
+        }
+        OsdMessage::NotAFolder(path) => key_args("OsdNotAFolder", vec![path.clone()]),
+        OsdMessage::NotAMediaFile(path) => key_args("OsdNotAMediaFile", vec![path.clone()]),
+        OsdMessage::InvalidPlaylistName => key("OsdInvalidPlaylistName"),
+        OsdMessage::PlaylistAlreadyExists(name) => {
+            key_args("OsdPlaylistAlreadyExists", vec![name.clone()])
+        }
+        OsdMessage::PlaylistCreateFailed(error) => {
+            key_args("OsdPlaylistCreateFailed", vec![error.clone()])
+        }
+        OsdMessage::PlaylistCreated(name) => key_args("OsdPlaylistCreated", vec![name.clone()]),
+        OsdMessage::PlaylistSaveFailed(error) => {
+            key_args("OsdPlaylistSaveFailed", vec![error.clone()])
+        }
+        OsdMessage::PlaylistSaved(name) => key_args("OsdPlaylistSaved", vec![name.clone()]),
+        OsdMessage::NothingPlaying => key("OsdNothingPlaying"),
+        OsdMessage::PlaylistItemAdded => key("OsdPlaylistItemAdded"),
+        OsdMessage::PlaylistUpdateFailed(error) => {
+            key_args("OsdPlaylistUpdateFailed", vec![error.clone()])
+        }
+        OsdMessage::PlaylistEmpty => key("OsdPlaylistEmpty"),
+        OsdMessage::SmartPlaylistEmpty => key("OsdSmartPlaylistEmpty"),
+        OsdMessage::SmartPlaylistNameEmpty => key("OsdSmartPlaylistNameEmpty"),
+        OsdMessage::SmartPlaylistAlreadyExists(name) => {
+            key_args("OsdSmartPlaylistAlreadyExists", vec![name.clone()])
+        }
+        OsdMessage::SmartPlaylistInvalidLimit => key("OsdSmartPlaylistInvalidLimit"),
+        OsdMessage::SmartPlaylistInvalidDurationRange => {
+            key("OsdSmartPlaylistInvalidDurationRange")
+        }
+        OsdMessage::SmartPlaylistInvalidAddedWithin => {
+            key("OsdSmartPlaylistInvalidAddedWithin")
+        }
+        OsdMessage::SmartPlaylistCreated(name) => {
+            key_args("OsdSmartPlaylistCreated", vec![name.clone()])
+        }
+        OsdMessage::SmartPlaylistUpdated(name) => {
+            key_args("OsdSmartPlaylistUpdated", vec![name.clone()])
+        }
+        OsdMessage::SmartPlaylistCreateFailed(error) => {
+            key_args("OsdSmartPlaylistCreateFailed", vec![error.clone()])
+        }
+        OsdMessage::SmartPlaylistUpdateFailed(error) => {
+            key_args("OsdSmartPlaylistUpdateFailed", vec![error.clone()])
+        }
+        OsdMessage::SmartPlaylistDeleted => key("OsdSmartPlaylistDeleted"),
+        OsdMessage::SmartPlaylistNotFound => key("OsdSmartPlaylistNotFound"),
+        OsdMessage::SmartPlaylistDeleteFailed(error) => {
+            key_args("OsdSmartPlaylistDeleteFailed", vec![error.clone()])
+        }
+        OsdMessage::PlaylistItemNotFound => key("OsdPlaylistItemNotFound"),
+        OsdMessage::PlaylistLoaded => key("OsdPlaylistLoaded"),
+        OsdMessage::PlaylistRenamed(name) => key_args("OsdPlaylistRenamed", vec![name.clone()]),
+        OsdMessage::PlaylistNameUnavailable => key("OsdPlaylistNameUnavailable"),
+        OsdMessage::PlaylistRenameFailed(error) => {
+            key_args("OsdPlaylistRenameFailed", vec![error.clone()])
+        }
+        OsdMessage::PlaylistDeleted => key("OsdPlaylistDeleted"),
+        OsdMessage::PlaylistNotFound => key("OsdPlaylistNotFound"),
+        OsdMessage::PlaylistDeleteFailed(error) => {
+            key_args("OsdPlaylistDeleteFailed", vec![error.clone()])
+        }
+        OsdMessage::PlaylistItemRemoved => key("OsdPlaylistItemRemoved"),
+        OsdMessage::PlaylistReadFailed { path, error } => key_args(
+            "OsdPlaylistReadFailed",
+            vec![path.clone(), error.clone()],
+        ),
+        OsdMessage::PlaylistNoEntries(path) => {
+            key_args("OsdPlaylistNoEntries", vec![path.clone()])
+        }
+        OsdMessage::PlaylistImported(count) => {
+            if *count == 1 {
+                key("OsdPlaylistImportedOne")
+            } else {
+                key_args("OsdPlaylistImportedMany", vec![count.to_string()])
+            }
+        }
+        _ => (None, Vec::new()),
     }
 }
 

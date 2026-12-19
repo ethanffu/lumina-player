@@ -123,6 +123,10 @@ interface BridgeAction {
   overwrite?: boolean;
   query?: string;
   kind?: string;
+  sort_by?: string;
+  from?: number;
+  to?: number;
+  draft?: BridgeCustomSmartPlaylistDraft;
 }
 
 interface BridgeLibraryFilter {
@@ -248,10 +252,49 @@ interface BridgeSmartPlaylist {
   item_count: number;
 }
 
+interface BridgeCustomSmartPlaylistDraft {
+  name: string;
+  media_kind: string;
+  query: string;
+  tag: string;
+  excluded_tags: string;
+  require_all_tags: boolean;
+  watched: string;
+  resume: string;
+  min_play_count: number | null;
+  min_duration_secs: number | null;
+  max_duration_secs: number | null;
+  added_within_days: number | null;
+  sort: string;
+  limit: number;
+  folder_ids: number[];
+  folder_scope: string;
+}
+
 interface BridgeCustomSmartPlaylist {
   id: number;
   name: string;
   item_count?: number;
+  media_kind?: string;
+  query?: string;
+  tag?: string;
+  excluded_tags?: string;
+  require_all_tags?: boolean;
+  watched?: string;
+  resume?: string;
+  min_play_count?: number | null;
+  min_duration_secs?: number | null;
+  max_duration_secs?: number | null;
+  added_within_days?: number | null;
+  sort?: string;
+  limit?: number;
+  folder_ids?: number[];
+  folder_scope?: string;
+}
+
+interface BridgeDispatchOutcome {
+  ok: boolean;
+  events: BridgeEventPayload[];
 }
 
 interface BridgeLibraryScan {
@@ -279,6 +322,8 @@ interface BridgeEventPayload {
   event: string;
   kind?: string;
   text?: string | null;
+  message_key?: string | null;
+  message_args?: string[];
   candidates?: BridgeSubtitleCandidate[];
   start_secs?: number | null;
   end_secs?: number | null;
@@ -639,6 +684,16 @@ struct Index {
   @State savedPlaylists: BridgeSavedPlaylist[] = [];
   @State smartPlaylists: BridgeSmartPlaylist[] = [];
   @State customSmartPlaylists: BridgeCustomSmartPlaylist[] = [];
+  @State smartEditorVisible: boolean = false;
+  @State smartEditId: number = -1;
+  @State smartNameInput: string = '';
+  @State smartQueryInput: string = '';
+  @State smartTagInput: string = '';
+  @State smartLimitInput: string = '50';
+  @State smartMediaKind: string = 'any';
+  @State smartWatched: string = 'any';
+  @State smartResume: string = 'any';
+  @State smartSort: string = 'recently_added';
   @State playlistNameInput: string = '';
   @State renamePlaylistId: number = -1;
   @State overwritePlaylistOnSave: boolean = false;
@@ -1295,16 +1350,17 @@ struct Index {
         }
       }
       this.parityFeatures = parity;
-      this.p2ThemesLocale = legacyThemesLocale || (this.hasParityFeature('themes') && this.hasParityFeature('locale'));
-      this.p2Shortcuts = legacyShortcuts || this.hasParityFeature('shortcuts');
+      // Canonical parity features take precedence over legacy aliases; legacy
+      // booleans were converted only when the canonical list was empty.
+      this.p2ThemesLocale = this.hasParityFeature('themes') && this.hasParityFeature('locale');
+      this.p2Shortcuts = this.hasParityFeature('shortcuts');
       this.themesLocaleSupported = this.p2ThemesLocale;
       this.shortcutsSupported = this.p2Shortcuts;
-      this.librarySupported = legacyMediaLibrary
-        || (this.hasParityFeature('library_scan') && this.hasParityFeature('library_resume'));
-      this.historySupported = legacyHistoryContent || this.hasParityFeature('history');
-      this.playlistsSupported = legacyHistoryContent || this.hasParityFeature('playlists');
-      this.favoriteSupported = legacyHistoryContent || this.hasParityFeature('favorites');
-      this.searchSupported = legacyHistoryContent || this.hasParityFeature('search');
+      this.librarySupported = this.hasParityFeature('library_scan') && this.hasParityFeature('library_resume');
+      this.historySupported = this.hasParityFeature('history');
+      this.playlistsSupported = this.hasParityFeature('playlists');
+      this.favoriteSupported = this.hasParityFeature('favorites');
+      this.searchSupported = this.hasParityFeature('search');
       hilog.info(DOMAIN, TAG, 'ui features=%{public}d unknown=%{public}d parity=%{public}d',
         this.uiFeatures.length, this.unknownFeatures.length, this.parityFeatures.length);
       this.subtitleDiscoverySupported = this.hasParityFeature('subtitle_discovery')
@@ -1394,15 +1450,30 @@ struct Index {
   }
 
   private dispatchAction(action: BridgeAction): void {
+    this.dispatchActionOutcome(action);
+  }
+
+  private dispatchActionOutcome(action: BridgeAction): BridgeDispatchOutcome {
     try {
       const raw: string = bridge.dispatch(JSON.stringify(action));
-      this.handleEventsEnvelope(raw);
+      const events: BridgeEventPayload[] = this.handleEventsEnvelope(raw);
       this.host.pumpNow();
       this.refreshSnapshot();
+      return { ok: true, events: events };
     } catch (err) {
       const e = err as BusinessError;
       this.setMessage(this.getString($r('app.string.msg_action_failed'), 'Action failed') + ' (' + action.action + '): ' + this.errorMessage(e), true);
+      return { ok: false, events: [] };
     }
+  }
+
+  private eventsContainError(events: BridgeEventPayload[]): boolean {
+    for (let i = 0; i < events.length; i++) {
+      if (events[i].event === 'osd' && events[i].kind === 'error') {
+        return true;
+      }
+    }
+    return false;
   }
 
   private dispatchQuiet(action: BridgeAction): void {
@@ -1428,23 +1499,56 @@ struct Index {
     }
   }
 
-  private handleEventsEnvelope(raw: string): void {
+  private handleEventsEnvelope(raw: string): BridgeEventPayload[] {
+    const processed: BridgeEventPayload[] = [];
     if (raw === undefined || raw === null || raw.length === 0) {
-      return;
+      return processed;
     }
     try {
       const envelope = JSON.parse(raw) as BridgeEventsEnvelope;
       if (envelope === undefined || envelope === null || envelope.events === undefined) {
-        return;
+        return processed;
       }
       const events: BridgeEventPayload[] = envelope.events;
       for (let i = 0; i < events.length; i++) {
+        processed.push(events[i]);
         this.handleBridgeEvent(events[i]);
       }
     } catch (err) {
       const e = err as BusinessError;
       hilog.error(DOMAIN, TAG, 'parse bridge events failed: %{public}s', e.message);
     }
+    return processed;
+  }
+
+  private queueSortOsdLabel(label: string): string {
+    if (label === 'A–Z') {
+      return this.l10n('OsdQueueSortTitleAsc', 'A–Z');
+    }
+    if (label === 'Z–A') {
+      return this.l10n('OsdQueueSortTitleDesc', 'Z–A');
+    }
+    if (label === 'duration ascending') {
+      return this.l10n('OsdQueueSortDurationAsc', 'duration ascending');
+    }
+    if (label === 'duration descending') {
+      return this.l10n('OsdQueueSortDurationDesc', 'duration descending');
+    }
+    return label;
+  }
+
+  private localizedOsdText(event: BridgeEventPayload): string {
+    const text: string = event.text !== undefined && event.text !== null ? event.text : '';
+    const key: string | null | undefined = event.message_key;
+    if (key !== undefined && key !== null && key.length > 0) {
+      let args: string[] = event.message_args !== undefined && event.message_args !== null
+        ? event.message_args : [];
+      if (key === 'OsdQueueSorted' && args.length > 0) {
+        args = [this.queueSortOsdLabel(args[0])];
+      }
+      return this.formatTemplate(key, text, args);
+    }
+    return text;
   }
 
   private handleBridgeEvent(event: BridgeEventPayload): void {
@@ -1465,8 +1569,9 @@ struct Index {
       this.activeSubtitleCueText = cueText;
     } else if (name === 'osd') {
       const text: string = event.text !== undefined && event.text !== null ? event.text : '';
-      if (text.length > 0) {
-        this.message = text;
+      const localized: string = this.localizedOsdText(event);
+      if (localized.length > 0) {
+        this.message = localized;
       }
       hilog.info(DOMAIN, TAG, 'osd kind=%{public}s text=%{public}s', event.kind !== undefined ? event.kind : '', text);
     } else if (name === 'notice') {
@@ -1862,6 +1967,25 @@ struct Index {
     this.dispatchAction(action);
   }
 
+  private handleQueueSort(sortBy: string): void {
+    this.dispatchAction({ action: 'sort_queue', sort_by: sortBy });
+  }
+
+  private handleQueueReverse(): void {
+    this.dispatchAction({ action: 'reverse_queue' });
+  }
+
+  private handleQueueDeduplicate(): void {
+    this.dispatchAction({ action: 'deduplicate_queue' });
+  }
+
+  private handleQueueMove(from: number, to: number): void {
+    if (from < 0 || to < 0 || from === to) {
+      return;
+    }
+    this.dispatchAction({ action: 'move_playlist_item', from: from, to: to });
+  }
+
   private handleAudioTrackCycle(): void {
     if (!this.trackSelectSupported) {
       this.setMessage(this.getString($r('app.string.msg_tracks_unsupported'), 'Audio/subtitle track selection is not supported by this backend'), true);
@@ -2184,6 +2308,104 @@ struct Index {
     return Math.round(clamped).toString() + '%';
   }
 
+  private numberText(value: number | null | undefined): string {
+    return value !== undefined && value !== null ? value.toString() : '0';
+  }
+
+  // ArkUI ForEach reuses nodes when the key is unchanged; include every
+  // displayed mutable field so count/favorite/tag/resume/probe/update changes
+  // force the item builder to re-run.
+  private libraryFolderKey(folder: BridgeLibraryFolder): string {
+    return folder.id.toString() + '|' + folder.path + '|' + folder.item_count.toString()
+      + '|' + this.numberText(folder.last_scanned_at) + '|' + folder.added_at.toString();
+  }
+
+  private libraryItemKey(item: BridgeLibraryItem): string {
+    const tags: string = item.tags !== undefined && item.tags !== null ? item.tags.join(',') : '';
+    const resume: BridgeLibraryResume | undefined = item.resume;
+    const resumeKey: string = resume !== undefined && resume !== null
+      ? resume.position_secs.toString() + ':' + resume.duration_secs.toString()
+        + ':' + (resume.resumable ? '1' : '0') + ':' + (resume.watched ? '1' : '0')
+        + ':' + this.numberText(resume.progress_percent)
+      : '';
+    const thumb: BridgeLibraryThumbnail | undefined = item.thumbnail;
+    const thumbKey: string = thumb !== undefined && thumb !== null
+      ? thumb.width.toString() + 'x' + thumb.height.toString() + ':' + thumb.bucket_width_secs.toString()
+      : '';
+    const probe: BridgeLibraryProbe | undefined = item.probe;
+    const probeKey: string = probe !== undefined && probe !== null
+      ? (probe.metadata_empty ? '1' : '0') + ':' + this.numberText(probe.duration_secs)
+        + ':' + this.numberText(probe.video_width) + 'x' + this.numberText(probe.video_height)
+      : '';
+    return item.id.toString() + '|' + item.uri + '|' + item.title + '|' + item.media_kind
+      + '|' + (item.favorite ? '1' : '0') + '|' + tags + '|' + resumeKey + '|' + thumbKey
+      + '|' + probeKey + '|' + this.numberText(item.duration_secs)
+      + '|' + this.numberText(item.video_width) + 'x' + this.numberText(item.video_height)
+      + '|' + this.numberText(item.scanned_at);
+  }
+
+  private historyEntryKey(prefix: string, entry: BridgeHistoryEntry): string {
+    return prefix + '|' + entry.uri + '|' + entry.title + '|' + entry.updated_at.toString()
+      + '|' + entry.position_secs.toString() + '|' + entry.duration_secs.toString()
+      + '|' + (entry.resumable ? '1' : '0') + '|' + (entry.watched ? '1' : '0')
+      + '|' + entry.play_count.toString() + '|' + this.numberText(entry.progress_percent);
+  }
+
+  private smartPlaylistKey(playlist: BridgeSmartPlaylist): string {
+    return playlist.kind + '|' + playlist.name_key + '|' + playlist.item_count.toString();
+  }
+
+  private customSmartPlaylistKey(playlist: BridgeCustomSmartPlaylist): string {
+    return playlist.id.toString() + '|' + playlist.name + '|' + this.numberText(playlist.item_count)
+      + '|' + (playlist.query !== undefined && playlist.query !== null ? playlist.query : '')
+      + '|' + (playlist.tag !== undefined && playlist.tag !== null ? playlist.tag : '')
+      + '|' + (playlist.media_kind !== undefined && playlist.media_kind !== null ? playlist.media_kind : '')
+      + '|' + (playlist.watched !== undefined && playlist.watched !== null ? playlist.watched : '')
+      + '|' + (playlist.resume !== undefined && playlist.resume !== null ? playlist.resume : '')
+      + '|' + (playlist.sort !== undefined && playlist.sort !== null ? playlist.sort : '')
+      + '|' + this.numberText(playlist.limit);
+  }
+
+  private savedPlaylistItemKey(playlistId: number, item: BridgeSavedPlaylistItem, index: number): string {
+    return playlistId.toString() + '|' + index.toString() + '|' + item.uri + '|' + item.title
+      + '|' + this.numberText(item.duration_secs) + '|' + this.numberText(item.start_secs)
+      + '|' + this.numberText(item.end_secs);
+  }
+
+  private savedPlaylistKey(playlist: BridgeSavedPlaylist): string {
+    let itemsKey: string = '';
+    if (playlist.items !== undefined && playlist.items !== null) {
+      for (let i = 0; i < playlist.items.length; i++) {
+        itemsKey += ';' + this.savedPlaylistItemKey(playlist.id, playlist.items[i], i);
+      }
+    }
+    return playlist.id.toString() + '|' + playlist.name + '|' + playlist.item_count.toString()
+      + '|' + playlist.updated_at.toString() + itemsKey;
+  }
+
+  private favoriteKey(favorite: BridgeFavorite): string {
+    return favorite.uri + '|' + favorite.title + '|' + favorite.media_kind + '|' + favorite.added_at.toString();
+  }
+
+  private globalSearchHitKey(hit: BridgeGlobalSearchHit): string {
+    return hit.kind + '|' + hit.uri + '|' + hit.title + '|'
+      + (hit.playlist_id !== undefined && hit.playlist_id !== null ? hit.playlist_id.toString() : '')
+      + '|' + (hit.media_kind !== undefined && hit.media_kind !== null ? hit.media_kind : '')
+      + '|' + hit.subtitle + '|' + this.numberText(hit.duration_secs);
+  }
+
+  private currentMediaTags(): string[] {
+    const tags: string[] = [];
+    for (let i = 0; i < this.mediaTags.length; i++) {
+      if (this.mediaTags[i].uri === this.currentUri && this.mediaTags[i].tags !== undefined && this.mediaTags[i].tags !== null) {
+        for (let j = 0; j < this.mediaTags[i].tags.length; j++) {
+          tags.push(this.mediaTags[i].tags[j]);
+        }
+      }
+    }
+    return tags;
+  }
+
   private libraryScanText(): string {
     const scan = this.libraryScan;
     if (scan.status === 'running') {
@@ -2196,7 +2418,7 @@ struct Index {
       return this.formatTemplate('FolderScanFinished', 'Library scan finished: {0} items', [scan.imported_entries.toString()]);
     }
     if (scan.status === 'failed') {
-      return this.l10n('ohos.library.scanFailed', 'Library scan failed');
+      return this.l10n('ScanFailed', 'Library scan failed');
     }
     return '';
   }
@@ -2293,7 +2515,7 @@ struct Index {
     try {
       const context = this.getAbilityContext();
       if (context === undefined) {
-        this.setMessage(this.l10n('ohos.library.importFailed', 'Failed to import media into the library folder'), true);
+        this.setMessage(this.l10n('ImportFailed', 'Failed to import media into the library folder'), true);
         return;
       }
       const documentPicker = new picker.DocumentViewPicker(context);
@@ -2337,12 +2559,21 @@ struct Index {
         }
       }
       if (copied > 0) {
-        this.dispatchAction({ action: 'scan_library_folder', folder_id: null, path: libraryDir });
-        this.setMessage(this.l10n('ohos.library.importComplete', 'Imported media into the library folder'), false);
+        this.message = '';
+        const outcome: BridgeDispatchOutcome = this.dispatchActionOutcome({
+          action: 'scan_library_folder',
+          folder_id: null,
+          path: libraryDir
+        });
+        if (outcome.ok && !this.eventsContainError(outcome.events) && this.libraryScan.status !== 'failed') {
+          this.setMessage(this.l10n('ImportComplete', 'Imported media into the library folder'), false);
+        } else if (this.message.length === 0) {
+          this.setMessage(this.l10n('ScanFailed', 'Library scan failed'), true);
+        }
       }
     } catch (err) {
       const e = err as BusinessError;
-      this.setMessage(this.l10n('ohos.library.importFailed', 'Failed to import media into the library folder') + ': ' + this.errorMessage(e), true);
+      this.setMessage(this.l10n('ImportFailed', 'Failed to import media into the library folder') + ': ' + this.errorMessage(e), true);
     } finally {
       this.pickerActive = false;
     }
@@ -2401,7 +2632,7 @@ struct Index {
       return;
     }
     if (this.currentUri.length === 0) {
-      this.setMessage(this.l10n('ohos.content.noCurrentMedia', 'Open media first'), true);
+      this.setMessage(this.l10n('NoCurrentMedia', 'Open media first'), true);
       return;
     }
     this.dispatchAction({ action: 'toggle_current_favorite' });
@@ -2413,7 +2644,7 @@ struct Index {
       return;
     }
     if (this.currentUri.length === 0) {
-      this.setMessage(this.l10n('ohos.content.noCurrentMedia', 'Open media first'), true);
+      this.setMessage(this.l10n('NoCurrentMedia', 'Open media first'), true);
       return;
     }
     const tag: string = this.libraryTagInput.trim();
@@ -2422,6 +2653,114 @@ struct Index {
     }
     this.dispatchAction({ action: 'add_media_tag', uri: this.currentUri, tag: tag });
     this.libraryTagInput = '';
+  }
+
+  private handleRemoveTagFromCurrent(tag: string): void {
+    if (!this.librarySupported) {
+      this.setMessage(this.l10n('ExemptActionUnavailable', 'Unavailable on this platform'), true);
+      return;
+    }
+    if (this.currentUri.length === 0) {
+      this.setMessage(this.l10n('NoCurrentMedia', 'Open media first'), true);
+      return;
+    }
+    this.dispatchAction({ action: 'remove_media_tag', uri: this.currentUri, tag: tag });
+  }
+
+  private resetSmartPlaylistEditor(): void {
+    this.smartEditId = -1;
+    this.smartNameInput = '';
+    this.smartQueryInput = '';
+    this.smartTagInput = '';
+    this.smartLimitInput = '50';
+    this.smartMediaKind = 'any';
+    this.smartWatched = 'any';
+    this.smartResume = 'any';
+    this.smartSort = 'recently_added';
+  }
+
+  private handleOpenNewSmartPlaylist(): void {
+    if (!this.playlistsSupported) {
+      this.setMessage(this.l10n('ExemptActionUnavailable', 'Unavailable on this platform'), true);
+      return;
+    }
+    this.resetSmartPlaylistEditor();
+    this.smartEditorVisible = true;
+  }
+
+  private handleEditSmartPlaylist(playlist: BridgeCustomSmartPlaylist): void {
+    if (!this.playlistsSupported) {
+      this.setMessage(this.l10n('ExemptActionUnavailable', 'Unavailable on this platform'), true);
+      return;
+    }
+    this.smartEditId = playlist.id;
+    this.smartNameInput = playlist.name;
+    this.smartQueryInput = playlist.query !== undefined && playlist.query !== null ? playlist.query : '';
+    this.smartTagInput = playlist.tag !== undefined && playlist.tag !== null ? playlist.tag : '';
+    this.smartLimitInput = (playlist.limit !== undefined && playlist.limit !== null ? playlist.limit : 50).toString();
+    this.smartMediaKind = playlist.media_kind !== undefined && playlist.media_kind !== null ? playlist.media_kind : 'any';
+    this.smartWatched = playlist.watched !== undefined && playlist.watched !== null ? playlist.watched : 'any';
+    this.smartResume = playlist.resume !== undefined && playlist.resume !== null ? playlist.resume : 'any';
+    this.smartSort = playlist.sort !== undefined && playlist.sort !== null ? playlist.sort : 'recently_added';
+    this.smartEditorVisible = true;
+  }
+
+  private smartLimitValue(): number {
+    const parsed: number = Number(this.smartLimitInput.trim());
+    if (!Number.isFinite(parsed) || parsed < 1) {
+      return 50;
+    }
+    return Math.min(500, Math.floor(parsed));
+  }
+
+  private handleSaveSmartPlaylist(): void {
+    if (!this.playlistsSupported) {
+      this.setMessage(this.l10n('ExemptActionUnavailable', 'Unavailable on this platform'), true);
+      return;
+    }
+    const name: string = this.smartNameInput.trim();
+    if (name.length === 0) {
+      this.setMessage(this.l10n('SmartPlaylistNameEmpty', 'Smart playlist name cannot be empty'), true);
+      return;
+    }
+    const draft: BridgeCustomSmartPlaylistDraft = {
+      name: name,
+      media_kind: this.smartMediaKind,
+      query: this.smartQueryInput.trim(),
+      tag: this.smartTagInput.trim(),
+      excluded_tags: '',
+      require_all_tags: true,
+      watched: this.smartWatched,
+      resume: this.smartResume,
+      min_play_count: null,
+      min_duration_secs: null,
+      max_duration_secs: null,
+      added_within_days: null,
+      sort: this.smartSort,
+      limit: this.smartLimitValue(),
+      folder_ids: [],
+      folder_scope: 'any'
+    };
+    const action: BridgeAction = this.smartEditId >= 0
+      ? { action: 'update_custom_smart_playlist', id: this.smartEditId, draft: draft }
+      : { action: 'create_custom_smart_playlist', draft: draft };
+    const outcome: BridgeDispatchOutcome = this.dispatchActionOutcome(action);
+    if (outcome.ok && !this.eventsContainError(outcome.events)) {
+      this.smartEditorVisible = false;
+      this.smartEditId = -1;
+    }
+  }
+
+  private handleDeleteCustomSmartPlaylist(id: number): void {
+    if (!this.playlistsSupported) {
+      this.setMessage(this.l10n('ExemptActionUnavailable', 'Unavailable on this platform'), true);
+      return;
+    }
+    if (this.smartEditId === id) {
+      this.smartEditorVisible = false;
+      this.smartEditId = -1;
+    }
+    this.dispatchAction({ action: 'delete_custom_smart_playlist', id: id });
   }
 
   private handlePlayHistoryEntry(entry: BridgeHistoryEntry): void {
@@ -2591,7 +2930,7 @@ struct Index {
     try {
       const context = this.getAbilityContext();
       if (context === undefined) {
-        this.setMessage(this.l10n('ohos.playlist.importFailed', 'Failed to import playlist'), true);
+        this.setMessage(this.l10n('PlaylistImportFailed', 'Failed to import playlist'), true);
         return;
       }
       const documentPicker = new picker.DocumentViewPicker(context);
@@ -2604,7 +2943,7 @@ struct Index {
       const uri: string = uris[0];
       const fileName: string = this.safeFileName(uri).toLowerCase();
       if (!(fileName.endsWith('.m3u') || fileName.endsWith('.m3u8'))) {
-        this.setMessage(this.l10n('ohos.playlist.unsupportedM3u', 'Choose an .m3u or .m3u8 playlist'), true);
+        this.setMessage(this.l10n('UnsupportedM3u', 'Choose an .m3u or .m3u8 playlist'), true);
         return;
       }
       const playlistDir: string = context.filesDir + '/playlists';
@@ -2634,7 +2973,7 @@ struct Index {
       this.dispatchAction({ action: 'import_m3u', path: destPath, enqueue: false });
     } catch (err) {
       const e = err as BusinessError;
-      this.setMessage(this.l10n('ohos.playlist.importFailed', 'Failed to import playlist') + ': ' + this.errorMessage(e), true);
+      this.setMessage(this.l10n('PlaylistImportFailed', 'Failed to import playlist') + ': ' + this.errorMessage(e), true);
     } finally {
       this.pickerActive = false;
     }
@@ -2660,8 +2999,13 @@ struct Index {
       hilog.warn(DOMAIN, TAG, 'ensure export dir failed: %{public}s', e.message);
     }
     const path: string = exportDir + '/lumina_queue_' + Date.now().toString() + '.m3u';
-    this.dispatchAction({ action: 'export_m3u', path: path });
-    this.setMessage(this.l10n('PlaylistExported', 'Playlist exported') + ': ' + path, false);
+    this.message = '';
+    const outcome: BridgeDispatchOutcome = this.dispatchActionOutcome({ action: 'export_m3u', path: path });
+    if (outcome.ok && !this.eventsContainError(outcome.events)) {
+      this.setMessage(this.l10n('PlaylistExported', 'Playlist exported') + ': ' + path, false);
+    } else if (this.message.length === 0) {
+      this.setMessage(this.formatTemplate('ExportFailed', 'Export failed: {0}', [path]), true);
+    }
   }
 
   private handleFavoritesSearch(): void {
@@ -2719,14 +3063,39 @@ struct Index {
     }
   }
 
+  private handlePlayFavoriteItem(favorite: BridgeFavorite): void {
+    if (!this.favoriteSupported || !this.librarySupported) {
+      this.setMessage(this.l10n('ExemptActionUnavailable', 'Unavailable on this platform'), true);
+      return;
+    }
+    this.dispatchAction({ action: 'play_library_item', uri: favorite.uri });
+    this.autoDiscoverSubtitles();
+  }
+
+  private handleEnqueueFavoriteItem(favorite: BridgeFavorite): void {
+    if (!this.favoriteSupported || !this.librarySupported) {
+      this.setMessage(this.l10n('ExemptActionUnavailable', 'Unavailable on this platform'), true);
+      return;
+    }
+    this.dispatchAction({ action: 'enqueue_library_item', uri: favorite.uri });
+  }
+
   private handlePlaySearchHit(hit: BridgeGlobalSearchHit): void {
     if (!this.searchSupported) {
       this.setMessage(this.l10n('ExemptActionUnavailable', 'Unavailable on this platform'), true);
       return;
     }
     if (hit.playlist_id !== undefined && hit.playlist_id !== null && hit.uri.length === 0) {
+      if (!this.playlistsSupported) {
+        this.setMessage(this.l10n('ExemptActionUnavailable', 'Unavailable on this platform'), true);
+        return;
+      }
       this.dispatchAction({ action: 'play_saved_playlist', playlist_id: hit.playlist_id, position: 0 });
     } else if (hit.uri.length > 0) {
+      if (!this.librarySupported) {
+        this.setMessage(this.l10n('ExemptActionUnavailable', 'Unavailable on this platform'), true);
+        return;
+      }
       this.dispatchAction({ action: 'play_library_item', uri: hit.uri });
       this.autoDiscoverSubtitles();
     }
@@ -2738,8 +3107,16 @@ struct Index {
       return;
     }
     if (hit.playlist_id !== undefined && hit.playlist_id !== null && hit.uri.length === 0) {
+      if (!this.playlistsSupported) {
+        this.setMessage(this.l10n('ExemptActionUnavailable', 'Unavailable on this platform'), true);
+        return;
+      }
       this.dispatchAction({ action: 'enqueue_saved_playlist', playlist_id: hit.playlist_id });
     } else if (hit.uri.length > 0) {
+      if (!this.librarySupported) {
+        this.setMessage(this.l10n('ExemptActionUnavailable', 'Unavailable on this platform'), true);
+        return;
+      }
       this.dispatchAction({ action: 'enqueue_library_item', uri: hit.uri });
     }
   }
@@ -3192,6 +3569,46 @@ struct Index {
         })
       }.width('100%')
 
+      Row({ space: 4 }) {
+        Button(this.l10n('LibrarySortName', 'Name'))
+          .fontSize(10)
+          .layoutWeight(1)
+          .enabled(this.playlistItems.length > 0)
+          .onClick(() => {
+            this.handleQueueSort('title_asc');
+          })
+        Button(this.l10n('OsdQueueSortTitleDesc', 'Z–A'))
+          .fontSize(10)
+          .layoutWeight(1)
+          .enabled(this.playlistItems.length > 0)
+          .onClick(() => {
+            this.handleQueueSort('title_desc');
+          })
+        Button(this.l10n('LibrarySortDuration', 'Duration'))
+          .fontSize(10)
+          .layoutWeight(1)
+          .enabled(this.playlistItems.length > 0)
+          .onClick(() => {
+            this.handleQueueSort('duration_desc');
+          })
+      }.width('100%')
+      Row({ space: 4 }) {
+        Button(this.l10n('QueueReverse', 'Reverse'))
+          .fontSize(10)
+          .layoutWeight(1)
+          .enabled(this.playlistItems.length > 0)
+          .onClick(() => {
+            this.handleQueueReverse();
+          })
+        Button(this.l10n('QueueDeduplicate', 'Deduplicate'))
+          .fontSize(10)
+          .layoutWeight(1)
+          .enabled(this.playlistItems.length > 0)
+          .onClick(() => {
+            this.handleQueueDeduplicate();
+          })
+      }.width('100%')
+
       if (this.playlistItems.length === 0) {
         Text($r('app.string.empty_playlist'))
           .fontSize(13)
@@ -3219,6 +3636,18 @@ struct Index {
               .layoutWeight(1)
               .alignItems(HorizontalAlign.Start)
 
+              Button(this.l10n('ohos.queue.moveUp', 'Move Up'))
+                .fontSize(9)
+                .enabled(item.index > 0)
+                .onClick(() => {
+                  this.handleQueueMove(item.index, item.index - 1);
+                })
+              Button(this.l10n('ohos.queue.moveDown', 'Move Down'))
+                .fontSize(9)
+                .enabled(item.index < this.playlistItems.length - 1)
+                .onClick(() => {
+                  this.handleQueueMove(item.index, item.index + 1);
+                })
               Button($r('app.string.btn_play_item')).fontSize(12).onClick(() => {
                 this.handlePlayIndex(item.index);
               })
@@ -3318,7 +3747,7 @@ struct Index {
           .width('100%')
       }
       Row({ space: 6 }) {
-        Button(this.l10n('ohos.library.importMedia', 'Import Media…'))
+        Button(this.l10n('ImportMedia', 'Import Media…'))
           .fontSize(12)
           .layoutWeight(1)
           .enabled(this.librarySupported)
@@ -3375,7 +3804,7 @@ struct Index {
                 .onClick(() => {
                   this.handleRescanLibraryFolder(folder.id);
                 })
-              Button(this.l10n('ohos.content.remove', 'Remove'))
+              Button(this.l10n('Remove', 'Remove'))
                 .fontSize(10)
                 .enabled(this.librarySupported)
                 .onClick(() => {
@@ -3388,7 +3817,7 @@ struct Index {
             .borderRadius(5)
             .borderColor(this.accentBorder())
             .borderWidth(1)
-          }, (folder: BridgeLibraryFolder) => folder.id.toString())
+          }, (folder: BridgeLibraryFolder) => this.libraryFolderKey(folder))
         }.width('100%')
       }
 
@@ -3603,6 +4032,31 @@ struct Index {
           })
       }.width('100%')
 
+      if (this.currentMediaTags().length > 0) {
+        Column({ space: 3 }) {
+          Text(this.l10n('InfoTags', 'Tags'))
+            .fontSize(11)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.primaryTextColor())
+            .width('100%')
+          ForEach(this.currentMediaTags(), (tag: string) => {
+            Row({ space: 4 }) {
+              Text(tag)
+                .fontSize(11)
+                .fontColor(this.accentSolid())
+                .layoutWeight(1)
+              Button(this.l10n('Remove', 'Remove'))
+                .fontSize(10)
+                .enabled(this.librarySupported)
+                .onClick(() => {
+                  this.handleRemoveTagFromCurrent(tag);
+                })
+            }
+            .width('100%')
+          }, (tag: string) => this.currentUri + '|' + tag)
+        }.width('100%')
+      }
+
       Row({ space: 4 }) {
         if (this.libraryMatchCount > 0) {
           Text(this.formatTemplate('LibraryMatchedCount', '{0} matched', [this.libraryMatchCount.toString()]))
@@ -3643,13 +4097,13 @@ struct Index {
             GridCol({ span: this.isWideLayout ? 4 : 6 }) {
               this.libraryItemCard(item)
             }
-          }, (item: BridgeLibraryItem) => item.id.toString() + '|' + item.title)
+          }, (item: BridgeLibraryItem) => this.libraryItemKey(item))
         }.width('100%')
       } else {
         Column({ space: 4 }) {
           ForEach(this.libraryItems, (item: BridgeLibraryItem) => {
             this.libraryItemCard(item)
-          }, (item: BridgeLibraryItem) => item.id.toString() + '|' + item.title)
+          }, (item: BridgeLibraryItem) => this.libraryItemKey(item))
         }.width('100%')
       }
     }.width('100%')
@@ -3850,7 +4304,7 @@ struct Index {
         Column({ space: 4 }) {
           ForEach(this.continueWatching, (entry: BridgeHistoryEntry) => {
             this.historyEntryRow(entry, false)
-          }, (entry: BridgeHistoryEntry) => 'cw|' + entry.uri + '|' + entry.updated_at.toString())
+          }, (entry: BridgeHistoryEntry) => this.historyEntryKey('cw', entry))
         }.width('100%')
       }
       if (this.historyEntries.length === 0) {
@@ -3866,7 +4320,7 @@ struct Index {
         Column({ space: 4 }) {
           ForEach(this.historyEntries, (entry: BridgeHistoryEntry) => {
             this.historyEntryRow(entry, true)
-          }, (entry: BridgeHistoryEntry) => entry.uri + '|' + entry.updated_at.toString())
+          }, (entry: BridgeHistoryEntry) => this.historyEntryKey('history', entry))
         }.width('100%')
       }
     }.width('100%')
@@ -3965,6 +4419,271 @@ struct Index {
           })
       }.width('100%')
 
+      Row({ space: 4 }) {
+        Button(this.l10n('SmartPlaylistNew', 'New Smart Playlist'))
+          .fontSize(11)
+          .layoutWeight(1)
+          .enabled(this.playlistsSupported)
+          .onClick(() => {
+            this.handleOpenNewSmartPlaylist();
+          })
+      }.width('100%')
+      if (this.smartEditorVisible) {
+        Column({ space: 4 }) {
+          Text(this.smartEditId >= 0
+            ? this.l10n('SmartPlaylistEditTitle', 'Edit Smart Playlist')
+            : this.l10n('SmartPlaylistNew', 'New Smart Playlist'))
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.primaryTextColor())
+            .width('100%')
+          Text(this.smartEditId >= 0
+            ? this.l10n('SmartPlaylistEditHint', 'Update the rules for this smart playlist.')
+            : this.l10n('SmartPlaylistCreateHint', 'Filter the library with dynamic rules.'))
+            .fontSize(10)
+            .fontColor(this.secondaryTextColor())
+            .width('100%')
+          TextInput({
+            placeholder: this.l10n('SmartPlaylistNamePlaceholder', 'Smart playlist name'),
+            text: this.smartNameInput
+          })
+            .fontSize(12)
+            .fontColor(this.primaryTextColor())
+            .backgroundColor(this.cardBackgroundColor())
+            .width('100%')
+            .onFocus(() => {
+              this.textInputFocused = true;
+            })
+            .onBlur(() => {
+              this.textInputFocused = false;
+            })
+            .onChange((value: string) => {
+              this.smartNameInput = value;
+            })
+          TextInput({
+            placeholder: this.l10n('SmartPlaylistQueryPlaceholder', 'Search title, artist, album or URI'),
+            text: this.smartQueryInput
+          })
+            .fontSize(12)
+            .fontColor(this.primaryTextColor())
+            .backgroundColor(this.cardBackgroundColor())
+            .width('100%')
+            .onFocus(() => {
+              this.textInputFocused = true;
+            })
+            .onBlur(() => {
+              this.textInputFocused = false;
+            })
+            .onChange((value: string) => {
+              this.smartQueryInput = value;
+            })
+          TextInput({
+            placeholder: this.l10n('SmartPlaylistTagPlaceholder', 'Comma-separated tags (optional)'),
+            text: this.smartTagInput
+          })
+            .fontSize(12)
+            .fontColor(this.primaryTextColor())
+            .backgroundColor(this.cardBackgroundColor())
+            .width('100%')
+            .onFocus(() => {
+              this.textInputFocused = true;
+            })
+            .onBlur(() => {
+              this.textInputFocused = false;
+            })
+            .onChange((value: string) => {
+              this.smartTagInput = value;
+            })
+          Row({ space: 4 }) {
+            Text(this.l10n('SmartPlaylistLimitLabel', 'Item limit (1–500)'))
+              .fontSize(11)
+              .fontColor(this.primaryTextColor())
+              .layoutWeight(1)
+            TextInput({
+              placeholder: this.l10n('SmartPlaylistLimitLabel', 'Item limit (1–500)'),
+              text: this.smartLimitInput
+            })
+              .fontSize(11)
+              .fontColor(this.primaryTextColor())
+              .backgroundColor(this.cardBackgroundColor())
+              .width(72)
+              .onFocus(() => {
+                this.textInputFocused = true;
+              })
+              .onBlur(() => {
+                this.textInputFocused = false;
+              })
+              .onChange((value: string) => {
+                this.smartLimitInput = value;
+              })
+          }.width('100%')
+          Text(this.l10n('SmartPlaylistMediaKindLabel', 'Media kind'))
+            .fontSize(11)
+            .fontColor(this.primaryTextColor())
+            .width('100%')
+          Row({ space: 3 }) {
+            Button(this.l10n('SmartPlaylistMediaAny', 'Any'))
+              .fontSize(10)
+              .layoutWeight(1)
+              .enabled(this.playlistsSupported)
+              .backgroundColor(this.smartMediaKind === 'any' ? this.accentSolid() : this.cardBackgroundColor())
+              .fontColor(this.smartMediaKind === 'any' ? '#FFFFFF' : this.primaryTextColor())
+              .onClick(() => {
+                this.smartMediaKind = 'any';
+              })
+            Button(this.l10n('SmartPlaylistMediaVideo', 'Video'))
+              .fontSize(10)
+              .layoutWeight(1)
+              .enabled(this.playlistsSupported)
+              .backgroundColor(this.smartMediaKind === 'video' ? this.accentSolid() : this.cardBackgroundColor())
+              .fontColor(this.smartMediaKind === 'video' ? '#FFFFFF' : this.primaryTextColor())
+              .onClick(() => {
+                this.smartMediaKind = 'video';
+              })
+            Button(this.l10n('SmartPlaylistMediaAudio', 'Audio'))
+              .fontSize(10)
+              .layoutWeight(1)
+              .enabled(this.playlistsSupported)
+              .backgroundColor(this.smartMediaKind === 'audio' ? this.accentSolid() : this.cardBackgroundColor())
+              .fontColor(this.smartMediaKind === 'audio' ? '#FFFFFF' : this.primaryTextColor())
+              .onClick(() => {
+                this.smartMediaKind = 'audio';
+              })
+          }.width('100%')
+          Text(this.l10n('SmartPlaylistWatchedLabel', 'Watched state'))
+            .fontSize(11)
+            .fontColor(this.primaryTextColor())
+            .width('100%')
+          Row({ space: 3 }) {
+            Button(this.l10n('SmartPlaylistWatchedAny', 'Any'))
+              .fontSize(10)
+              .layoutWeight(1)
+              .enabled(this.playlistsSupported)
+              .backgroundColor(this.smartWatched === 'any' ? this.accentSolid() : this.cardBackgroundColor())
+              .fontColor(this.smartWatched === 'any' ? '#FFFFFF' : this.primaryTextColor())
+              .onClick(() => {
+                this.smartWatched = 'any';
+              })
+            Button(this.l10n('SmartPlaylistWatchedWatched', 'Watched'))
+              .fontSize(10)
+              .layoutWeight(1)
+              .enabled(this.playlistsSupported)
+              .backgroundColor(this.smartWatched === 'watched' ? this.accentSolid() : this.cardBackgroundColor())
+              .fontColor(this.smartWatched === 'watched' ? '#FFFFFF' : this.primaryTextColor())
+              .onClick(() => {
+                this.smartWatched = 'watched';
+              })
+            Button(this.l10n('SmartPlaylistWatchedUnwatched', 'Unwatched'))
+              .fontSize(10)
+              .layoutWeight(1)
+              .enabled(this.playlistsSupported)
+              .backgroundColor(this.smartWatched === 'unwatched' ? this.accentSolid() : this.cardBackgroundColor())
+              .fontColor(this.smartWatched === 'unwatched' ? '#FFFFFF' : this.primaryTextColor())
+              .onClick(() => {
+                this.smartWatched = 'unwatched';
+              })
+          }.width('100%')
+          Text(this.l10n('SmartPlaylistResumeLabel', 'Resume state'))
+            .fontSize(11)
+            .fontColor(this.primaryTextColor())
+            .width('100%')
+          Row({ space: 3 }) {
+            Button(this.l10n('SmartPlaylistResumeAny', 'Any'))
+              .fontSize(10)
+              .layoutWeight(1)
+              .enabled(this.playlistsSupported)
+              .backgroundColor(this.smartResume === 'any' ? this.accentSolid() : this.cardBackgroundColor())
+              .fontColor(this.smartResume === 'any' ? '#FFFFFF' : this.primaryTextColor())
+              .onClick(() => {
+                this.smartResume = 'any';
+              })
+            Button(this.l10n('SmartPlaylistResumeInProgress', 'In progress'))
+              .fontSize(9)
+              .layoutWeight(1)
+              .enabled(this.playlistsSupported)
+              .backgroundColor(this.smartResume === 'in_progress' ? this.accentSolid() : this.cardBackgroundColor())
+              .fontColor(this.smartResume === 'in_progress' ? '#FFFFFF' : this.primaryTextColor())
+              .onClick(() => {
+                this.smartResume = 'in_progress';
+              })
+            Button(this.l10n('SmartPlaylistResumeNotInProgress', 'Not in progress'))
+              .fontSize(9)
+              .layoutWeight(1)
+              .enabled(this.playlistsSupported)
+              .backgroundColor(this.smartResume === 'not_in_progress' ? this.accentSolid() : this.cardBackgroundColor())
+              .fontColor(this.smartResume === 'not_in_progress' ? '#FFFFFF' : this.primaryTextColor())
+              .onClick(() => {
+                this.smartResume = 'not_in_progress';
+              })
+          }.width('100%')
+          Text(this.l10n('SmartPlaylistSortLabel', 'Sort'))
+            .fontSize(11)
+            .fontColor(this.primaryTextColor())
+            .width('100%')
+          Row({ space: 3 }) {
+            Button(this.l10n('SmartPlaylistSortRecentlyAdded', 'Recently Added'))
+              .fontSize(9)
+              .layoutWeight(1)
+              .enabled(this.playlistsSupported)
+              .backgroundColor(this.smartSort === 'recently_added' ? this.accentSolid() : this.cardBackgroundColor())
+              .fontColor(this.smartSort === 'recently_added' ? '#FFFFFF' : this.primaryTextColor())
+              .onClick(() => {
+                this.smartSort = 'recently_added';
+              })
+            Button(this.l10n('SmartPlaylistSortMostPlayed', 'Most Played'))
+              .fontSize(9)
+              .layoutWeight(1)
+              .enabled(this.playlistsSupported)
+              .backgroundColor(this.smartSort === 'most_played' ? this.accentSolid() : this.cardBackgroundColor())
+              .fontColor(this.smartSort === 'most_played' ? '#FFFFFF' : this.primaryTextColor())
+              .onClick(() => {
+                this.smartSort = 'most_played';
+              })
+            Button(this.l10n('SmartPlaylistSortTitle', 'Title'))
+              .fontSize(9)
+              .layoutWeight(1)
+              .enabled(this.playlistsSupported)
+              .backgroundColor(this.smartSort === 'title' ? this.accentSolid() : this.cardBackgroundColor())
+              .fontColor(this.smartSort === 'title' ? '#FFFFFF' : this.primaryTextColor())
+              .onClick(() => {
+                this.smartSort = 'title';
+              })
+            Button(this.l10n('SmartPlaylistSortDuration', 'Duration'))
+              .fontSize(9)
+              .layoutWeight(1)
+              .enabled(this.playlistsSupported)
+              .backgroundColor(this.smartSort === 'duration' ? this.accentSolid() : this.cardBackgroundColor())
+              .fontColor(this.smartSort === 'duration' ? '#FFFFFF' : this.primaryTextColor())
+              .onClick(() => {
+                this.smartSort = 'duration';
+              })
+          }.width('100%')
+          Row({ space: 4 }) {
+            Button(this.l10n('Save', 'Save'))
+              .fontSize(11)
+              .layoutWeight(1)
+              .enabled(this.playlistsSupported)
+              .onClick(() => {
+                this.handleSaveSmartPlaylist();
+              })
+            Button(this.l10n('Cancel', 'Cancel'))
+              .fontSize(11)
+              .layoutWeight(1)
+              .enabled(this.playlistsSupported)
+              .onClick(() => {
+                this.smartEditorVisible = false;
+                this.smartEditId = -1;
+              })
+          }.width('100%')
+        }
+        .width('100%')
+        .padding(6)
+        .backgroundColor(this.cardBackgroundColor())
+        .borderRadius(6)
+        .borderColor(this.accentBorder())
+        .borderWidth(1)
+      }
+
       if (this.smartPlaylists.length > 0) {
         Text(this.l10n('SmartPlaylists', 'Smart Playlists'))
           .fontSize(12)
@@ -4006,7 +4725,7 @@ struct Index {
             .borderRadius(5)
             .borderColor(this.accentBorder())
             .borderWidth(1)
-          }, (playlist: BridgeSmartPlaylist) => playlist.kind)
+          }, (playlist: BridgeSmartPlaylist) => this.smartPlaylistKey(playlist))
         }.width('100%')
       }
 
@@ -4030,6 +4749,18 @@ struct Index {
                 .onClick(() => {
                   this.dispatchAction({ action: 'enqueue_custom_smart_playlist', id: playlist.id });
                 })
+              Button(this.l10n('SmartPlaylistEditTitle', 'Edit Smart Playlist'))
+                .fontSize(9)
+                .enabled(this.playlistsSupported)
+                .onClick(() => {
+                  this.handleEditSmartPlaylist(playlist);
+                })
+              Button(this.l10n('Delete', 'Delete'))
+                .fontSize(9)
+                .enabled(this.playlistsSupported)
+                .onClick(() => {
+                  this.handleDeleteCustomSmartPlaylist(playlist.id);
+                })
             }
             .width('100%')
             .padding(5)
@@ -4037,7 +4768,7 @@ struct Index {
             .borderRadius(5)
             .borderColor(this.accentBorder())
             .borderWidth(1)
-          }, (playlist: BridgeCustomSmartPlaylist) => playlist.id.toString() + '|' + playlist.name)
+          }, (playlist: BridgeCustomSmartPlaylist) => this.customSmartPlaylistKey(playlist))
         }.width('100%')
       }
 
@@ -4079,7 +4810,7 @@ struct Index {
                   .onClick(() => {
                     this.handleEnqueueSavedPlaylist(playlist.id);
                   })
-                Button(this.l10n('ohos.playlist.addCurrent', 'Add Current'))
+                Button(this.l10n('AddCurrent', 'Add Current'))
                   .fontSize(9)
                   .layoutWeight(1)
                   .enabled(this.playlistsSupported)
@@ -4095,7 +4826,7 @@ struct Index {
                   .onClick(() => {
                     this.handleStartRenamePlaylist(playlist);
                   })
-                Button(this.l10n('ohos.content.delete', 'Delete'))
+                Button(this.l10n('Delete', 'Delete'))
                   .fontSize(9)
                   .layoutWeight(1)
                   .enabled(this.playlistsSupported)
@@ -4119,14 +4850,14 @@ struct Index {
                         .onClick(() => {
                           this.handlePlaySavedPlaylistItem(playlist.id, index);
                         })
-                      Button(this.l10n('ohos.content.remove', 'Remove'))
+                      Button(this.l10n('Remove', 'Remove'))
                         .fontSize(9)
                         .enabled(this.playlistsSupported)
                         .onClick(() => {
                           this.handleRemoveSavedPlaylistItem(playlist.id, index);
                         })
                     }.width('100%')
-                  }, (item: BridgeSavedPlaylistItem, index: number) => playlist.id.toString() + '|' + index.toString() + '|' + item.uri)
+                  }, (item: BridgeSavedPlaylistItem, index: number) => this.savedPlaylistItemKey(playlist.id, item, index))
                 }.width('100%')
               }
             }
@@ -4136,7 +4867,7 @@ struct Index {
             .borderRadius(6)
             .borderColor(this.accentBorder())
             .borderWidth(1)
-          }, (playlist: BridgeSavedPlaylist) => playlist.id.toString() + '|' + playlist.name + '|' + playlist.item_count.toString())
+          }, (playlist: BridgeSavedPlaylist) => this.savedPlaylistKey(playlist))
         }.width('100%')
       }
     }.width('100%')
@@ -4250,16 +4981,15 @@ struct Index {
 
               Button(this.l10n('Play', 'Play'))
                 .fontSize(10)
-                .enabled(this.favoriteSupported)
+                .enabled(this.favoriteSupported && this.librarySupported)
                 .onClick(() => {
-                  this.dispatchAction({ action: 'play_library_item', uri: favorite.uri });
-                  this.autoDiscoverSubtitles();
+                  this.handlePlayFavoriteItem(favorite);
                 })
               Button(this.l10n('Enqueue', 'Enqueue'))
                 .fontSize(10)
-                .enabled(this.favoriteSupported)
+                .enabled(this.favoriteSupported && this.librarySupported)
                 .onClick(() => {
-                  this.dispatchAction({ action: 'enqueue_library_item', uri: favorite.uri });
+                  this.handleEnqueueFavoriteItem(favorite);
                 })
               Button(this.l10n('RemoveFromFavorites', 'Remove Favorite'))
                 .fontSize(9)
@@ -4274,7 +5004,7 @@ struct Index {
             .borderRadius(6)
             .borderColor(this.accentBorder())
             .borderWidth(1)
-          }, (favorite: BridgeFavorite) => favorite.uri)
+          }, (favorite: BridgeFavorite) => this.favoriteKey(favorite))
         }.width('100%')
       }
     }.width('100%')
@@ -4391,7 +5121,7 @@ struct Index {
             .borderRadius(6)
             .borderColor(this.accentBorder())
             .borderWidth(1)
-          }, (hit: BridgeGlobalSearchHit) => hit.kind + '|' + hit.uri + '|' + (hit.playlist_id !== undefined && hit.playlist_id !== null ? hit.playlist_id.toString() : '') + '|' + hit.title)
+          }, (hit: BridgeGlobalSearchHit) => this.globalSearchHitKey(hit))
         }.width('100%')
       }
     }.width('100%')
