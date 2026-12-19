@@ -18,21 +18,24 @@
 //!
 //! # Shared wiring status
 //!
-//! This module is Rudder-owned, but the following shared Chord-owned wiring is
-//! still pending (see `crates/lumina-backend-mpv/src/engine/hooks.rs`):
+//! This module is Rudder-owned; the shared Chord-owned wiring landed in
+//! PR #143 (merged `238d4b4`):
 //!
-//! 1. `src/lib.rs`: `#[cfg(target_os = "windows")] pub mod renderer_windows;`
-//! 2. `src/engine/mod.rs`: a `#[cfg(target_os = "windows")]` `Renderer` variant
-//!    plus match arms and a `create_renderer` Windows arm trying
-//!    `WindowsRenderer::new` with the `SwRenderer` fallback (respecting
-//!    `config.force_software_renderer`);
-//! 3. a dedicated GPU `RendererKind::WglPbo` variant. Until it exists this
-//!    renderer reports [`RendererKind::EglPbo`] (the only GPU variant on the
-//!    current hooks contract) and the label is consequently the EGL one; once
-//!    `WglPbo` lands this should return it and be relabeled.
+//! 1. `src/lib.rs` declares
+//!    `#[cfg(target_os = "windows")] pub mod renderer_windows;`
+//!    (and the module compiles in the hosted Windows compile check).
+//! 2. `src/engine/mod.rs` has the Windows `Renderer::Windows` variant with its
+//!    match arms, and the `create_renderer` Windows arm respects
+//!    `config.force_software_renderer` before trying `WindowsRenderer::new`,
+//!    falling back to `SwRenderer` when WGL context or GL symbol setup fails.
+//! 3. `RendererKind::WglPbo` exists with label
+//!    "WGL/OpenGL (FBO + double PBO)" and `is_gpu() == true`; this renderer
+//!    reports that dedicated GPU kind.
 //!
-//! Until that wiring lands, Windows keeps using the software renderer and the
-//! module is not compiled by hosted CI.
+//! Windows now selects this renderer through `create_renderer` unless
+//! `force_software_renderer` is set or WGL/GPU context initialization fails, in
+//! which case libmpv falls back to `SwRenderer`. Windows runtime/device
+//! behavior remains **UNVERIFIED** on a real Windows 10/11 machine.
 
 // Win32 type aliases mirror the Windows SDK names for FFI clarity.
 #![allow(clippy::upper_case_acronyms)]
@@ -55,6 +58,9 @@ type UpdateCallback = Box<dyn Fn() + Send + Sync + 'static>;
 /// software renderers.
 const MAX_VIEWPORT_DIMENSION: u32 = 8192;
 const MIN_VIEWPORT_DIMENSION: u32 = 2;
+
+/// Dedicated GPU renderer kind reported to the shared engine contract.
+const RENDERER_KIND: RendererKind = RendererKind::WglPbo;
 
 /// `GL_MAP_READ_BIT` from `GL_ARB_map_buffer_range` / OpenGL 3.0.
 const GL_MAP_READ_BIT: u32 = 0x0001;
@@ -1157,11 +1163,7 @@ impl<'a> WindowsRenderer<'a> {
 
 impl EngineRenderer for WindowsRenderer<'_> {
     fn renderer_kind(&self) -> RendererKind {
-        // WIRING REQUEST (Chord): add a dedicated `RendererKind::WglPbo`
-        // (label "WGL/OpenGL (FBO + double PBO)", `is_gpu() == true`) and
-        // return it here. `EglPbo` is the only GPU variant on the current
-        // hooks contract; it keeps `is_gpu() == true` until that lands.
-        RendererKind::EglPbo
+        RENDERER_KIND
     }
 
     fn resize(&mut self, width: u32, height: u32) -> Result<(), String> {
@@ -1228,6 +1230,14 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
+
+    #[test]
+    fn renderer_kind_is_dedicated_wgl_pbo_gpu_variant() {
+        assert_eq!(RENDERER_KIND, RendererKind::WglPbo);
+        assert_eq!(RENDERER_KIND.label(), "WGL/OpenGL (FBO + double PBO)");
+        assert!(RENDERER_KIND.is_gpu());
+        assert_ne!(RENDERER_KIND, RendererKind::EglPbo);
+    }
 
     #[test]
     fn sanitize_dimensions_clamps_to_renderable_bounds() {
