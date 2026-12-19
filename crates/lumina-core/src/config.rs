@@ -760,7 +760,7 @@ impl AudioConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Language {
-    /// Follow the Windows user UI locale or desktop locale environment variables.
+    /// Follow the Windows user UI language or desktop locale environment variables.
     #[default]
     System,
     En,
@@ -770,7 +770,7 @@ pub enum Language {
 impl Language {
     pub const ALL: [Language; 3] = [Language::System, Language::En, Language::ZhCn];
 
-    /// Resolve `System` from the Windows user UI locale, or from the process
+    /// Resolve `System` from the Windows user UI language, or from the process
     /// POSIX locale environment variables on other platforms, otherwise return
     /// `self`.
     pub fn resolve_locale(self) -> Language {
@@ -787,7 +787,7 @@ impl Language {
         #[cfg(windows)]
         {
             // Keep POSIX-style env vars as an explicit override when set, and
-            // otherwise ask Windows for the real user UI locale.
+            // otherwise ask Windows for the real user UI language.
             let env_override = [lc_all.as_deref(), lc_messages.as_deref(), lang.as_deref()]
                 .into_iter()
                 .flatten()
@@ -800,16 +800,25 @@ impl Language {
         Self::resolve_from_env(lc_all.as_deref(), lc_messages.as_deref(), lang.as_deref())
     }
 
-    /// Probe the Windows user UI locale (`GetUserDefaultLocaleName`, falling
-    /// back to `GetUserDefaultUILanguage`).
+    /// Probe the Windows user UI language via `GetUserDefaultUILanguage`.
+    /// `GetUserDefaultLocaleName` reports the regional-format locale (for
+    /// example `zh-CN` on an English-UI system), so it is only a fallback when
+    /// the UI language id is unavailable.
     #[cfg(windows)]
     fn resolve_windows_ui_locale() -> Language {
         use windows_sys::Win32::Globalization::{
             GetUserDefaultLocaleName, GetUserDefaultUILanguage,
         };
 
-        // `LOCALE_NAME_MAX_LENGTH` is 85 (including NUL); a slightly larger
-        // fixed buffer avoids requesting an extra windows-sys feature for it.
+        // SAFETY: `GetUserDefaultUILanguage` has no preconditions.
+        let lang_id = unsafe { GetUserDefaultUILanguage() };
+        if lang_id != 0 {
+            return Self::resolve_from_ui_language_id(lang_id);
+        }
+
+        // Fallback only: `LOCALE_NAME_MAX_LENGTH` is 85 (including NUL); a
+        // slightly larger fixed buffer avoids requesting an extra windows-sys
+        // feature for the constant.
         let mut buffer = [0u16; 128];
         // SAFETY: `buffer` is valid for `buffer.len()` UTF-16 code units.
         let len = unsafe { GetUserDefaultLocaleName(buffer.as_mut_ptr(), buffer.len() as i32) };
@@ -820,8 +829,7 @@ impl Language {
                 return Self::resolve_from_locale_name(Some(&name));
             }
         }
-        // SAFETY: `GetUserDefaultUILanguage` has no preconditions.
-        Self::resolve_from_ui_language_id(unsafe { GetUserDefaultUILanguage() })
+        Language::En
     }
 
     /// Testable POSIX-style locale resolution (`LC_ALL` > `LC_MESSAGES` > `LANG`).
@@ -1820,28 +1828,34 @@ fn resolve_config_write_target(path: &Path) -> Result<PathBuf, CoreError> {
 }
 
 fn open_config_temp_file(candidate: &Path) -> std::io::Result<std::fs::File> {
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        // Create the temp file owner-only before any bytes (including API keys,
-        // proxy credentials and Authorization headers) are written to it.
-        options.mode(0o600);
-    }
-    let file = options.open(candidate)?;
-    #[cfg(unix)]
-    if let Err(err) = file.set_permissions(std::fs::Permissions::from_mode(0o600)) {
-        drop(file);
-        let _ = std::fs::remove_file(candidate);
-        return Err(err);
-    }
     #[cfg(windows)]
-    if let Err(err) = crate::windows_acl::harden_owner_only(candidate) {
-        drop(file);
-        let _ = std::fs::remove_file(candidate);
-        return Err(err);
+    {
+        // Create the temp file with an explicit owner-only DACL before any
+        // bytes (including API keys, proxy credentials and Authorization
+        // headers) are written to it. Volumes without ACL support fall back to
+        // inherited permissions with a warning (see `windows_acl`).
+        crate::windows_acl::create_owner_only_file(candidate)
     }
-    Ok(file)
+    #[cfg(not(windows))]
+    {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            // Create the temp file owner-only before any bytes (including API
+            // keys, proxy credentials and Authorization headers) are written
+            // to it.
+            options.mode(0o600);
+        }
+        let file = options.open(candidate)?;
+        #[cfg(unix)]
+        if let Err(err) = file.set_permissions(std::fs::Permissions::from_mode(0o600)) {
+            drop(file);
+            let _ = std::fs::remove_file(candidate);
+            return Err(err);
+        }
+        Ok(file)
+    }
 }
 
 fn write_config_atomic(path: &Path, bytes: &[u8]) -> Result<(), CoreError> {

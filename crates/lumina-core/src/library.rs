@@ -42,8 +42,38 @@ pub fn should_tolerate_scan_error(windows: bool, kind: std::io::ErrorKind) -> bo
     windows && kind == std::io::ErrorKind::PermissionDenied
 }
 
-fn scan_io_error_is_tolerated(error: &std::io::Error) -> bool {
-    should_tolerate_scan_error(cfg!(windows), error.kind())
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScanErrorScope {
+    /// Opening/canonicalizing a directory itself (`canonicalize`/`read_dir`).
+    Directory,
+    /// One entry inside a directory (iteration, attributes, metadata, type).
+    Entry,
+}
+
+/// Whether a scan I/O failure with `kind` should be skipped. Directory-level
+/// errors at the scan root (`is_scan_root == true`) are always fatal; entry
+/// errors are tolerated on Windows at every depth, including direct children
+/// of the scan root (`System Volume Information` when scanning `D:\`).
+fn should_tolerate_scan_failure(
+    windows: bool,
+    is_scan_root: bool,
+    scope: ScanErrorScope,
+    kind: std::io::ErrorKind,
+) -> bool {
+    should_tolerate_scan_error(windows, kind) && (scope == ScanErrorScope::Entry || !is_scan_root)
+}
+
+fn directory_scan_error_is_tolerated(depth: usize, error: &std::io::Error) -> bool {
+    should_tolerate_scan_failure(
+        cfg!(windows),
+        depth == 0,
+        ScanErrorScope::Directory,
+        error.kind(),
+    )
+}
+
+fn entry_scan_error_is_tolerated(error: &std::io::Error) -> bool {
+    should_tolerate_scan_failure(cfg!(windows), true, ScanErrorScope::Entry, error.kind())
 }
 
 /// Broad media type stored in the library database.
@@ -269,7 +299,7 @@ pub fn scan_library_folder(
     while let Some((dir, depth)) = stack.pop() {
         let canonical_dir = match std::fs::canonicalize(&dir) {
             Ok(canonical_dir) => canonical_dir,
-            Err(error) if depth > 0 && scan_io_error_is_tolerated(&error) => {
+            Err(error) if directory_scan_error_is_tolerated(depth, &error) => {
                 tracing::debug!(
                     %error,
                     path = %dir.display(),
@@ -284,7 +314,7 @@ pub fn scan_library_folder(
         }
         let entries = match std::fs::read_dir(&dir) {
             Ok(entries) => entries,
-            Err(error) if depth > 0 && scan_io_error_is_tolerated(&error) => {
+            Err(error) if directory_scan_error_is_tolerated(depth, &error) => {
                 tracing::debug!(
                     %error,
                     path = %dir.display(),
@@ -298,7 +328,7 @@ pub fn scan_library_folder(
         for entry in entries {
             let entry = match entry {
                 Ok(entry) => entry,
-                Err(error) if depth > 0 && scan_io_error_is_tolerated(&error) => {
+                Err(error) if entry_scan_error_is_tolerated(&error) => {
                     tracing::debug!(
                         %error,
                         path = %dir.display(),
@@ -315,7 +345,7 @@ pub fn scan_library_folder(
                 .unwrap_or_default();
             let file_attributes = match entry_file_attributes(&entry) {
                 Ok(file_attributes) => file_attributes,
-                Err(error) if depth > 0 && scan_io_error_is_tolerated(&error) => {
+                Err(error) if entry_scan_error_is_tolerated(&error) => {
                     tracing::debug!(
                         %error,
                         path = %path.display(),
@@ -330,7 +360,7 @@ pub fn scan_library_folder(
             }
             let file_type = match entry.file_type() {
                 Ok(file_type) => file_type,
-                Err(error) if depth > 0 && scan_io_error_is_tolerated(&error) => {
+                Err(error) if entry_scan_error_is_tolerated(&error) => {
                     tracing::debug!(
                         %error,
                         path = %path.display(),
@@ -356,7 +386,7 @@ pub fn scan_library_folder(
                         );
                         continue;
                     }
-                    Err(error) if depth > 0 && scan_io_error_is_tolerated(&error) => {
+                    Err(error) if entry_scan_error_is_tolerated(&error) => {
                         tracing::debug!(
                             %error,
                             path = %path.display(),
@@ -388,7 +418,7 @@ pub fn scan_library_folder(
                 None => {
                     let metadata = match std::fs::metadata(&path) {
                         Ok(metadata) => metadata,
-                        Err(error) if depth > 0 && scan_io_error_is_tolerated(&error) => {
+                        Err(error) if entry_scan_error_is_tolerated(&error) => {
                             tracing::debug!(
                                 %error,
                                 path = %path.display(),
@@ -509,6 +539,46 @@ mod tests {
             ErrorKind::PermissionDenied
         ));
         assert!(!should_tolerate_scan_error(false, ErrorKind::NotFound));
+    }
+
+    #[test]
+    fn scan_error_policy_tolerates_direct_child_entry_errors_but_not_root_dir_errors() {
+        use std::io::ErrorKind;
+        // Direct children of the scan root have depth == 0; their per-entry
+        // errors must still be skipped on Windows.
+        assert!(should_tolerate_scan_failure(
+            true,
+            true,
+            ScanErrorScope::Entry,
+            ErrorKind::PermissionDenied
+        ));
+        assert!(should_tolerate_scan_failure(
+            true,
+            false,
+            ScanErrorScope::Entry,
+            ErrorKind::PermissionDenied
+        ));
+        // Opening the scan root directory remains fatal; child directories are
+        // tolerated.
+        assert!(!should_tolerate_scan_failure(
+            true,
+            true,
+            ScanErrorScope::Directory,
+            ErrorKind::PermissionDenied
+        ));
+        assert!(should_tolerate_scan_failure(
+            true,
+            false,
+            ScanErrorScope::Directory,
+            ErrorKind::PermissionDenied
+        ));
+        // Non-Windows platforms keep strict scan error propagation.
+        assert!(!should_tolerate_scan_failure(
+            false,
+            false,
+            ScanErrorScope::Entry,
+            ErrorKind::PermissionDenied
+        ));
     }
 
     #[test]

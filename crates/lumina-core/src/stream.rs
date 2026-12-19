@@ -346,19 +346,26 @@ pub struct YtdlConfigFile {
 
 impl YtdlConfigFile {
     /// Create a fresh exclusive file at `path` and write its contents. On Unix
-    /// the file is created with mode 0600 before any bytes are written.
+    /// the file is created with mode 0600 before any bytes are written; on
+    /// Windows it is created with an explicit owner-only DACL (falling back to
+    /// inherited permissions with a warning on volumes without ACL support).
     pub fn create_with_writer(
         path: &Path,
         write_contents: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
     ) -> std::io::Result<Self> {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(path)?;
+        #[cfg(windows)]
+        let mut file = crate::windows_acl::create_owner_only_file(path)?;
+        #[cfg(not(windows))]
+        let mut file = {
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            options.open(path)?
+        };
         let guard = Self {
             path: path.to_path_buf(),
         };
@@ -366,12 +373,6 @@ impl YtdlConfigFile {
         {
             use std::os::unix::fs::PermissionsExt;
             file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-        }
-        #[cfg(windows)]
-        if let Err(err) = crate::windows_acl::harden_owner_only(path) {
-            drop(file);
-            drop(guard);
-            return Err(err);
         }
         if let Err(err) = write_contents(&mut file) {
             drop(file);

@@ -309,6 +309,11 @@ pub struct TrayUpdate<'a> {
     pub labels: &'a TrayLabels,
 }
 
+fn uri_without_query_or_fragment(uri: &str) -> &str {
+    let end = uri.find(['?', '#']).unwrap_or(uri.len());
+    &uri[..end]
+}
+
 /// Whether the active snapshot (or current playlist entry) represents video
 /// media. Used to select the Windows SMTC display media type without touching
 /// the platform-agnostic snapshot contract.
@@ -328,8 +333,9 @@ pub fn is_video_media(snapshot: &PlayerSnapshot, playlist: &Playlist) -> bool {
             lumina_core::classify_media_path(path) == Some(lumina_core::MediaKind::Video)
         }
         MediaSource::Uri(uri) => {
-            lumina_core::classify_media_path(std::path::Path::new(uri))
-                == Some(lumina_core::MediaKind::Video)
+            lumina_core::classify_media_path(std::path::Path::new(uri_without_query_or_fragment(
+                uri,
+            ))) == Some(lumina_core::MediaKind::Video)
         }
         MediaSource::FileDescriptor { .. } => false,
     })
@@ -1019,6 +1025,12 @@ mod tests {
         };
         assert!(!is_video_media(&local_audio, &playlist));
 
+        let has_video_flag = PlayerSnapshot {
+            has_video: true,
+            ..PlayerSnapshot::default()
+        };
+        assert!(is_video_media(&has_video_flag, &playlist));
+
         let uri_video = PlayerSnapshot {
             source: Some(MediaSource::Uri(
                 "https://example.com/stream/video.mp4".into(),
@@ -1026,6 +1038,30 @@ mod tests {
             ..PlayerSnapshot::default()
         };
         assert!(is_video_media(&uri_video, &playlist));
+
+        let uri_video_query = PlayerSnapshot {
+            source: Some(MediaSource::Uri(
+                "https://example.com/stream/video.mp4?token=abc&expires=1".into(),
+            )),
+            ..PlayerSnapshot::default()
+        };
+        assert!(is_video_media(&uri_video_query, &playlist));
+
+        let uri_video_fragment = PlayerSnapshot {
+            source: Some(MediaSource::Uri(
+                "https://example.com/stream/video.mkv#t=30".into(),
+            )),
+            ..PlayerSnapshot::default()
+        };
+        assert!(is_video_media(&uri_video_fragment, &playlist));
+
+        let uri_audio_query = PlayerSnapshot {
+            source: Some(MediaSource::Uri(
+                "https://example.com/stream/song.flac?download=1".into(),
+            )),
+            ..PlayerSnapshot::default()
+        };
+        assert!(!is_video_media(&uri_audio_query, &playlist));
 
         let mut playlist_video = Playlist::new();
         playlist_video.push(lumina_core::playlist::PlaylistItem::new(
