@@ -33,8 +33,8 @@ packaging assets, workflows or shared crates.
 This P3-parity PR implements the Rudder-owned Windows fixes from the P2/P3 audit within
 `crates/lumina-platform/src/windows/**` and `docs/WINDOWS.md`: application-icon loading for
 tray/notifications with embedded-resource → `ExtractIconW` → `IDI_APPLICATION` fallback and
-correct `HICON` lifetime, `TaskbarCreated` shell-restart recovery for the tray and hidden balloon
-anchor, balloon click-to-raise plumbing (`DesktopNotifier::start_with_commands`; shared bridge
+correct `HICON` lifetime, `TaskbarCreated` handling for the tray and hidden balloon anchor
+(hidden top-level worker windows, so Explorer's broadcast is received), balloon click-to-raise plumbing (`DesktopNotifier::start_with_commands`; shared bridge
 wiring still requested), watcher `FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM` filtering, SMTC
 `SmtcMediaType` plus seek/position, rate, shuffle and auto-repeat handlers, stale module-doc
 cleanup, capability-honesty documentation, the Windows P3 manual verification checklist and
@@ -212,10 +212,10 @@ compiled on Linux via `#[path]` in integration tests (and recompiled/run on Wind
 | `power` / `power_logic` (#34) | `suspend_blocking` via `SetSuspendState(false, false, false)` and `lock_screen_blocking` via `LockWorkStation`; returns clean non-fatal `PlatformError::Other` on failure with Win32 error classification. Pure logic tested by `tests/windows_power_inhibit_logic.rs`. |
 | `always_on_top` / `always_on_top_logic` (#34) | `set_always_on_top_hwnd(hwnd, enabled)` toggles `WS_EX_TOPMOST` while preserving other extended-style bits (`Get/SetWindowLongPtrW`) and updates z-order with `SetWindowPos` (`SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOOWNERZORDER`); rejects null HWND. Pure logic tested by `tests/windows_power_inhibit_logic.rs`. |
 | `app_icon` (P3) | `AppIcon::load()` prefers the embedded `1 ICON` resource (`LoadIconW(module, 1)`), then `ExtractIconW` from the running executable, then shared `IDI_APPLICATION`; tracks ownership so only extracted handles are destroyed via `DestroyIcon` on drop (shared resource/system icons are never destroyed). `AppIconSource` exposes the chosen source for debug logging. |
-| `tray` / `tray_logic` (#40, P3) | `TrayService::{start, update, is_watcher_active, shutdown}` on a dedicated message-only window thread using `Shell_NotifyIconW`; menu actions Show/Hide, Play/Pause, Next, Previous and Quit map to `PlatformCommand`; localized tooltip/menu labels. Loads the app icon through `app_icon::AppIcon`, registers `RegisterWindowMessageW("TaskbarCreated")` and re-adds the icon with the latest/last state when Explorer restarts, and falls back to `NIM_ADD` when `NIM_MODIFY` fails. Pure logic tested by `tests/windows_tray_notify_logic.rs`. |
-| `notify` / `notify_logic` (#40, P3) | `DesktopNotifier::{start, start_with_commands, notify, shutdown}` presenting track changes as `Shell_NotifyIconW` balloons (`NIF_INFO`) anchored to a hidden message-only window; best-effort (never panics), localized fallback formatting and Win32 buffer truncation. Uses `app_icon::AppIcon`, registers `TaskbarCreated` to reset the hidden anchor after Explorer restarts, and handles balloon callback clicks (`NIN_BALLOONUSERCLICK` / legacy `WM_LBUTTONUP`) to send `PlatformCommand::Raise` when started with a command sender (`start_with_commands`). `PlatformBridge` still calls `start()` without a sender (shared request below), so click-to-raise is inactive in the app until wired. Balloons do not display artwork (`ARTWORK_PATH_SUPPORTED = false`); WinRT toasts are deferred pending Compass-owned `windows` crate features. Pure logic tested by `tests/windows_tray_notify_logic.rs`. |
-| `watcher` / `watcher_logic` (#35, P3) | `LibraryWatcher::{start, start_with_debounce, set_folders, shutdown}` using the `notify` crate recursive Windows watcher with a ~1.5 s debounce; emits `PlatformCommand::LibraryFolderChanged`. Resolves `MetadataExt::file_attributes` for event paths and their ancestors below the watched root and ignores `FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM` entries (in addition to dot-prefixed components); injectable via `record_event_changes_with_attributes`/`WatchPathInfo`. Pure logic covers debounce, case-insensitive Windows root containment (including UNC/verbatim paths), hidden attributes/paths and event normalization (`tests/windows_watcher_logic.rs`). |
-| `smtc` / `smtc_logic` (#44, P3) | `SmtcService::{start(hwnd, sender), update, update_with_media_type, shutdown}` obtains controls via `CLSID_SystemMediaTransportControlsInterop::GetForWindow` on a COM STA, updates metadata/playback status/timeline/rate only on significant changes, maps hardware/UI buttons (Play, Pause, Stop, Next, Previous) to `PlatformCommand`, and reports non-fatal classified errors. Also forwards `PlaybackPositionChangeRequested` → `SetPositionMicros`, `PlaybackRateChangeRequested` → `SetRate` (clamped), `ShuffleEnabledChangeRequested` → `SetShuffle`, and `AutoRepeatModeChangeRequested` → `SetLoopStatus` best-effort; SMTC has no volume-change-request event. `update` defaults to `SmtcMediaType::Music`; `update_with_media_type` accepts `Video` (title + artist/album subtitle) once the shared contract forwards media kind. Pure logic tested by `tests/windows_smtc_logic.rs`. Artwork via `Storage_Streams` remains deferred. |
+| `tray` / `tray_logic` (#40, P3) | `TrayService::{start, update, is_watcher_active, shutdown}` on a dedicated hidden top-level window thread (created without `WS_VISIBLE`, never shown, and not an `HWND_MESSAGE` message-only window so Explorer broadcasts reach it) using `Shell_NotifyIconW`; menu actions Show/Hide, Play/Pause, Next, Previous and Quit map to `PlatformCommand`; localized tooltip/menu labels. Loads the app icon through `app_icon::AppIcon`, registers `RegisterWindowMessageW("TaskbarCreated")` and re-adds the icon with the latest/last state when the broadcast arrives (Explorer-restart recovery remains device-UNVERIFIED), and falls back to `NIM_ADD` when `NIM_MODIFY` fails. Pure message-dispatch/menu/icon logic tested by `tests/windows_tray_notify_logic.rs`. |
+| `notify` / `notify_logic` (#40, P3) | `DesktopNotifier::{start, start_with_commands, notify, shutdown}` presenting track changes as `Shell_NotifyIconW` balloons (`NIF_INFO`) anchored to a hidden top-level window (never shown, not message-only so broadcasts reach it); best-effort (never panics), localized fallback formatting and Win32 buffer truncation. Uses `app_icon::AppIcon`, registers `TaskbarCreated` to reset the hidden anchor when the broadcast arrives (Explorer-restart recovery remains device-UNVERIFIED), and handles balloon callback clicks (`NIN_BALLOONUSERCLICK` / legacy `WM_LBUTTONUP`) to send `PlatformCommand::Raise` when started with a command sender (`start_with_commands`). `PlatformBridge` still calls `start()` without a sender (shared request below), so click-to-raise is inactive in the app until wired. Balloons do not display artwork (`ARTWORK_PATH_SUPPORTED = false`); WinRT toasts are deferred pending Compass-owned `windows` crate features. Pure message-dispatch/formatting/click logic tested by `tests/windows_tray_notify_logic.rs`. |
+| `watcher` / `watcher_logic` (#35, P3) | `LibraryWatcher::{start, start_with_debounce, set_folders, shutdown}` using the `notify` crate recursive Windows watcher with a ~1.5 s debounce; emits `PlatformCommand::LibraryFolderChanged`. Resolves `MetadataExt::file_attributes` for event paths and their ancestors below the watched root and ignores `FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM` entries (in addition to dot-prefixed components); injectable via `record_event_changes_with_attributes`/`WatchPathInfo`. Pure logic covers debounce, case-insensitive Windows root containment (including UNC/verbatim paths), hidden attributes/paths and event normalization (`tests/windows_watcher_logic.rs`); a Windows-only unit test in `watcher.rs` covers hidden/system ancestor directories and watched-root exclusion. |
+| `smtc` / `smtc_logic` (#44, P3) | `SmtcService::{start(hwnd, sender), update, update_with_media_type, shutdown}` obtains controls via `CLSID_SystemMediaTransportControlsInterop::GetForWindow` on a COM STA, updates metadata/playback status/timeline/rate only on significant changes, maps hardware/UI buttons (Play, Pause, Stop, Next, Previous) to `PlatformCommand`, and reports non-fatal classified errors. Also forwards `PlaybackPositionChangeRequested` → `SetPositionMicros`, `PlaybackRateChangeRequested` → `SetRate` (clamped), `ShuffleEnabledChangeRequested` → `SetShuffle`, and `AutoRepeatModeChangeRequested` → `SetLoopStatus` best-effort; SMTC has no volume-change-request event. `update` defaults to `SmtcMediaType::Music`; `update_with_media_type` accepts `Video` (title + artist/album subtitle, always written/cleared when absent) once the shared contract forwards media kind. Pure logic tested by `tests/windows_smtc_logic.rs`. Artwork via `Storage_Streams` remains deferred. |
 
 ## Rollout status (Phase A/B/C)
 
@@ -507,24 +507,29 @@ this docs PR edits only that file.
   `windows_watcher_logic.rs`; no production code, shared crates, root manifests/lockfile,
   `assets/windows/**`, `packaging/windows/**` or workflow files changed; `git diff --check` clean;
   relative links in this file resolve; workflow YAML unchanged (re-parsed for validation).
-- [x] Windows P3 parity fixes (this PR): production changes are limited to
-  `crates/lumina-platform/src/windows/**` (new `app_icon.rs`; updated `tray.rs`/`tray_logic.rs`,
-  `notify.rs`/`notify_logic.rs`, `watcher.rs`/`watcher_logic.rs`, `smtc.rs`/`smtc_logic.rs`, plus
-  stale module-doc cleanup in `always_on_top.rs`/`inhibit.rs`/`power.rs`), the Windows pure-logic
-  test suites (`tests/windows_tray_notify_logic.rs`, `tests/windows_watcher_logic.rs`,
+- [x] Windows P3 parity fixes (this PR, including Tier 2 review follow-up): production changes
+  are limited to `crates/lumina-platform/src/windows/**` (new `app_icon.rs`; updated
+  `tray.rs`/`tray_logic.rs`, `notify.rs`/`notify_logic.rs`, `watcher.rs`/`watcher_logic.rs`,
+  `smtc.rs`/`smtc_logic.rs`, plus stale module-doc cleanup in
+  `always_on_top.rs`/`inhibit.rs`/`power.rs`), the Windows pure-logic test suites
+  (`tests/windows_tray_notify_logic.rs`, `tests/windows_watcher_logic.rs`,
   `tests/windows_smtc_logic.rs`) and `docs/WINDOWS.md`; no shared crates, Cargo manifests/lockfile,
-  `lumina-app`, assets/packaging or workflows changed. Pure-logic tests added for icon resource id
-  and `TaskbarCreated` message helpers/localized tooltip/balloon behavior, balloon click lparams,
+  `lumina-app`, assets/packaging or workflows changed. Tray/notify worker windows are hidden
+  top-level windows (null parent, no `WS_VISIBLE`, never shown; not `HWND_MESSAGE`) so Explorer's
+  broadcast `TaskbarCreated` reaches them; pure message-dispatch tests cover `TaskbarCreated` and
+  window message classification, plus localized tooltip/balloon behavior, balloon click lparams,
   watcher `FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM` filtering with an injectable
-  `WatchPathInfo` resolver and SMTC `SmtcMediaType`/position ticks/rate clamp/shuffle/auto-repeat
-  command mapping. Verified locally on the x64 Windows development host (not a clean Windows
-  10/11 device): `cargo test -p lumina-platform --tests --locked` (all platform suites pass,
-  including the new P3 tests), `cargo check --workspace --all-targets --locked`,
-  `cargo clippy -p lumina-platform --all-targets --locked` (no new warnings in changed files;
-  pre-existing `lib.rs` unused-import and named-pipe warnings remain) and
-  `cargo fmt --all -- --check`; hosted CI (`Format, lint and test`; `Windows compile check`;
-  `Windows platform tests`) is the merge gate. Real Windows 10/11 device/Explorer/COM/libmpv
-  runtime behavior and all P3 checklist items remain **UNVERIFIED**.
+  `WatchPathInfo` resolver, a Windows-only hidden/system ancestor + watched-root-exclusion test in
+  `watcher.rs`, SMTC `SmtcMediaType`/position ticks/rate clamp/shuffle/auto-repeat command mapping
+  and the video subtitle-clearing helper. Verified locally on the x64 Windows development host
+  (not a clean Windows 10/11 device): `cargo test -p lumina-platform --tests --locked` (all
+  platform suites pass, including the new P3 tests), `cargo check --workspace --all-targets
+  --locked`, `cargo clippy -p lumina-platform --all-targets --locked` (no new warnings in changed
+  files; pre-existing `lib.rs` unused-import and named-pipe warnings remain) and `cargo fmt --all
+  -- --check`; hosted CI (`Format, lint and test`; `Windows compile check`; `Windows platform
+  tests`) is the merge gate. Real Windows 10/11 device/Explorer/COM/libmpv runtime behavior
+  (including Explorer-restart broadcast recovery) and all P3 checklist items remain
+  **UNVERIFIED**.
 
 ### Windows runner/device-only (hosted-runner build/packaging ran on PR #78; device/runtime NOT yet run — treat as UNVERIFIED)
 
@@ -936,13 +941,16 @@ executes it on a real Windows 10/11 x64 host/device and records the evidence.
   - **Tray/notification icons prefer the embedded Lumina icon.** `app_icon::AppIcon::load`
     tries the embedded `1 ICON` resource, then `ExtractIconW` from the current executable, then
     `IDI_APPLICATION`; confirm the notification-area icon and balloon anchor show the Lumina icon
-    on a device and record the source (`app_icon.source()` debug log). Both windows register
-    `RegisterWindowMessageW("TaskbarCreated")`; the tray re-adds its icon immediately when
-    Explorer restarts, and the hidden balloon anchor resets for the next notification (the
-    `NIM_MODIFY` → `NIM_ADD` fallback remains). Balloon click-to-raise is implemented in
-    `notify.rs` (`DesktopNotifier::start_with_commands`), but shared `PlatformBridge` still calls
-    `start()` without a command sender, so clicks are ignored in the app until the shared wiring
-    request below lands.
+    on a device and record the source (`app_icon.source()` debug log). Both worker windows are
+    hidden top-level windows (null parent, never shown; not `HWND_MESSAGE`, because message-only
+    windows do not receive broadcasts) that register `RegisterWindowMessageW("TaskbarCreated")`;
+    when the broadcast arrives the tray re-adds its icon with the latest/last state and the hidden
+    balloon anchor resets for the next notification (the `NIM_MODIFY` → `NIM_ADD` fallback
+    remains). Explorer-restart broadcast recovery is device-UNVERIFIED; verify by restarting
+    Explorer and observing logs/icon. Balloon click-to-raise is implemented in `notify.rs`
+    (`DesktopNotifier::start_with_commands`), but shared `PlatformBridge` still calls `start()`
+    without a command sender, so clicks are ignored in the app until the shared wiring request
+    below lands.
   - **Close-to-tray minimizes via GPUI on Windows.** `hide_to_tray` sets the hidden flag and
     calls `window.minimize_window()` (the Linux/Niri park path does not apply); `show_from_tray`
     calls `activate_window()` and focuses the window. Confirm restore/focus and whether the
@@ -1245,8 +1253,10 @@ logs, screenshots/short recording and pass criteria), prepare:
      behavior and record whether a taskbar button remains. Disable close-to-tray and close again:
      app exits cleanly. With Explorer stopped/unavailable (or tray not added), confirm the app
      degrades gracefully without panic/hang and close exits (tray inactive). Restart Explorer while
-     the app is running and confirm the icon is re-added immediately via `TaskbarCreated` (or via
-     `NIM_ADD` on the next update if registration failed); note any recovery failure.
+     the app is running and confirm the hidden top-level tray worker window receives the
+     `TaskbarCreated` broadcast and re-adds the icon (or via `NIM_ADD` on the next update if
+     registration failed); record whether immediate broadcast recovery occurs and note any
+     failure.
   3. Enter Mini Player from a playing video using `Ctrl+M`, title-bar button or stage context menu;
      verify localized `Mini Player` OSD, exit from fullscreen if fullscreen, sidebar/menus/modals/
      stats hidden, window resized to 420px wide with aspect-derived height clamped `180–320px`,

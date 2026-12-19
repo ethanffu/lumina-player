@@ -163,6 +163,16 @@ pub fn sanitize_metadata(title: &str, artist: Option<&str>, album: Option<&str>)
     }
 }
 
+/// Text mapped to `VideoDisplayProperties::SetSubtitle`.
+///
+/// Video display properties have no artist/album fields, so the artist (or
+/// album when no artist exists) becomes the subtitle line. An absent value
+/// yields an empty string so callers can always write the property and clear
+/// stale subtitle text across metadata updates.
+pub fn video_subtitle_text<'a>(artist: Option<&'a str>, album: Option<&'a str>) -> &'a str {
+    artist.or(album).unwrap_or("")
+}
+
 /// Timeline values converted to Windows `TimeSpan` ticks (100 ns units).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SmtcTimeline {

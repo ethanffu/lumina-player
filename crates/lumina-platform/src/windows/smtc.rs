@@ -559,14 +559,15 @@ fn apply_metadata(
                 .SetTitle(&title)
                 .map_err(|err| windows_error("set video title", err))?;
             // Video properties have no artist/album fields; surface the artist
-            // (or album when no artist exists) as the subtitle line.
-            let subtitle_text = state.artist.as_deref().or(state.album.as_deref());
-            if let Some(subtitle_text) = subtitle_text {
-                let subtitle = HSTRING::from(subtitle_text);
-                video
-                    .SetSubtitle(&subtitle)
-                    .map_err(|err| windows_error("set video subtitle", err))?;
-            }
+            // (or album when no artist exists) as the subtitle line. Always
+            // write the property (empty when absent) so stale subtitle text is
+            // cleared across metadata updates.
+            let subtitle_text =
+                smtc_logic::video_subtitle_text(state.artist.as_deref(), state.album.as_deref());
+            let subtitle = HSTRING::from(subtitle_text);
+            video
+                .SetSubtitle(&subtitle)
+                .map_err(|err| windows_error("set video subtitle", err))?;
         }
     }
     inner

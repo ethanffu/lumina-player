@@ -298,16 +298,10 @@ pub fn decide_icon_operation(
     }
 }
 
-/// Resource id of the embedded application icon compiled from
-/// `assets/windows/lumina-player.rc` (`1 ICON`).
-pub const APP_ICON_RESOURCE_ID: u16 = 1;
-/// Window message name broadcast by Explorer when the taskbar is (re)created.
-pub const TASKBAR_CREATED_MESSAGE_NAME: &str = "TaskbarCreated";
-
-/// Encode [`TASKBAR_CREATED_MESSAGE_NAME`] as a NUL-terminated UTF-16 string
-/// for `RegisterWindowMessageW`.
+/// Encode Explorer's broadcast message name `TaskbarCreated` as a
+/// NUL-terminated UTF-16 string for `RegisterWindowMessageW`.
 pub fn taskbar_created_message_wide() -> Vec<u16> {
-    TASKBAR_CREATED_MESSAGE_NAME
+    "TaskbarCreated"
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect()
@@ -319,11 +313,44 @@ pub fn is_taskbar_created_message(msg: u32, registered: u32) -> bool {
     registered != 0 && msg == registered
 }
 
-/// Icon operation to run when Explorer broadcasts `TaskbarCreated`.
+/// Win32 `WM_CREATE` (`0x0001`) mirrored for pure dispatch helpers/tests.
+pub const WM_CREATE_MESSAGE: u32 = 0x0001;
+/// Win32 `WM_DESTROY` (`0x0002`) mirrored for pure dispatch helpers/tests.
+pub const WM_DESTROY_MESSAGE: u32 = 0x0002;
+/// Win32 `WM_CLOSE` (`0x0010`) mirrored for pure dispatch helpers/tests.
+pub const WM_CLOSE_MESSAGE: u32 = 0x0010;
+
+/// Classification of messages delivered to the hidden top-level tray window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayWindowDispatch {
+    TaskbarCreated,
+    Create,
+    Update,
+    Callback,
+    Shutdown,
+    Destroy,
+    Default,
+}
+
+/// Classify a window message for the tray worker window procedure.
 ///
-/// The shell drops notification-area icons when it restarts, so the tray icon
-/// is re-added with the current state even if an earlier `NIM_ADD` failed
-/// while the shell was unavailable.
-pub fn icon_operation_for_taskbar_created() -> TrayIconOperation {
-    TrayIconOperation::Add
+/// `registered_taskbar_created` is the id returned by `RegisterWindowMessageW`
+/// (zero when registration failed) and is checked before fixed message ids.
+/// The tray worker window must be a hidden top-level window (never shown, not
+/// `HWND_MESSAGE`) so Explorer's broadcast `TaskbarCreated` message reaches it.
+pub fn dispatch_tray_window_message(
+    msg: u32,
+    registered_taskbar_created: u32,
+) -> TrayWindowDispatch {
+    if is_taskbar_created_message(msg, registered_taskbar_created) {
+        return TrayWindowDispatch::TaskbarCreated;
+    }
+    match msg {
+        WM_CREATE_MESSAGE => TrayWindowDispatch::Create,
+        WM_TRAY_UPDATE => TrayWindowDispatch::Update,
+        WM_TRAY_CALLBACK => TrayWindowDispatch::Callback,
+        WM_TRAY_SHUTDOWN | WM_CLOSE_MESSAGE => TrayWindowDispatch::Shutdown,
+        WM_DESTROY_MESSAGE => TrayWindowDispatch::Destroy,
+        _ => TrayWindowDispatch::Default,
+    }
 }

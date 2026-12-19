@@ -13,7 +13,9 @@ use windows_sys::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHan
 use windows_sys::Win32::UI::Shell::ExtractIconW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON, IDI_APPLICATION, LoadIconW};
 
-use crate::windows::tray_logic;
+/// Resource id of the embedded application icon compiled from
+/// `assets/windows/lumina-player.rc` (`1 ICON`).
+const APP_ICON_RESOURCE_ID: u16 = 1;
 
 /// Where the loaded icon handle came from (for debug logging).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,12 +48,7 @@ impl AppIcon {
 
         // SAFETY: `module` is the current executable and the resource id is a
         // small integer cast to PCWSTR per the Win32 MAKEINTRESOURCE convention.
-        let resource = unsafe {
-            LoadIconW(
-                module,
-                tray_logic::APP_ICON_RESOURCE_ID as usize as *const u16,
-            )
-        };
+        let resource = unsafe { LoadIconW(module, APP_ICON_RESOURCE_ID as usize as *const u16) };
         if !resource.is_null() {
             return Self {
                 handle: resource,

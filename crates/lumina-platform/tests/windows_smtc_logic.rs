@@ -770,4 +770,14 @@ fn p3_smtc_media_type_and_system_change_handlers_map_to_platform_commands() {
     );
     assert_eq!(command_for_auto_repeat_mode(3), None);
     assert_eq!(command_for_auto_repeat_mode(-1), None);
+
+    // Video subtitles prefer artist, fall back to album and yield an empty
+    // string when absent so the SMTC write clears stale subtitle text.
+    assert_eq!(
+        smtc_logic::video_subtitle_text(Some("艺术家"), Some("专辑")),
+        "艺术家"
+    );
+    assert_eq!(smtc_logic::video_subtitle_text(None, Some("专辑")), "专辑");
+    assert_eq!(smtc_logic::video_subtitle_text(None, None), "");
+    assert_eq!(smtc_logic::video_subtitle_text(Some(""), None), "");
 }

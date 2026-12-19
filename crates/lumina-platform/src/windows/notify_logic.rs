@@ -144,3 +144,50 @@ pub const NIN_BALLOONUSERCLICK_CALLBACK_LPARAM: u32 = 1029;
 pub fn is_balloon_click_lparam(lparam: u32) -> bool {
     lparam == WM_LBUTTONUP_CALLBACK_LPARAM || lparam == NIN_BALLOONUSERCLICK_CALLBACK_LPARAM
 }
+
+/// Win32 `WM_CREATE` (`0x0001`) mirrored for pure dispatch helpers/tests.
+pub const WM_CREATE_MESSAGE: u32 = 0x0001;
+/// Win32 `WM_DESTROY` (`0x0002`) mirrored for pure dispatch helpers/tests.
+pub const WM_DESTROY_MESSAGE: u32 = 0x0002;
+/// Win32 `WM_CLOSE` (`0x0010`) mirrored for pure dispatch helpers/tests.
+pub const WM_CLOSE_MESSAGE: u32 = 0x0010;
+/// Internal message asking the notify worker to show the next queued balloon
+/// (`WM_APP + 16`).
+pub const WM_NOTIFY_SHOW: u32 = 0x8000 + 16;
+/// Private callback message for the hidden balloon anchor icon (`WM_APP + 17`).
+pub const WM_NOTIFY_CALLBACK: u32 = 0x8000 + 17;
+
+/// Classification of messages delivered to the hidden top-level notifier window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotifyWindowDispatch {
+    TaskbarCreated,
+    Create,
+    Show,
+    Callback,
+    Close,
+    Destroy,
+    Default,
+}
+
+/// Classify a window message for the notification worker window procedure.
+///
+/// `registered_taskbar_created` is the id returned by `RegisterWindowMessageW`
+/// (zero when registration failed). The notifier worker window must be a
+/// hidden top-level window (never shown, not `HWND_MESSAGE`) so Explorer's
+/// broadcast `TaskbarCreated` message reaches it.
+pub fn dispatch_notify_window_message(
+    msg: u32,
+    registered_taskbar_created: u32,
+) -> NotifyWindowDispatch {
+    if registered_taskbar_created != 0 && msg == registered_taskbar_created {
+        return NotifyWindowDispatch::TaskbarCreated;
+    }
+    match msg {
+        WM_CREATE_MESSAGE => NotifyWindowDispatch::Create,
+        WM_NOTIFY_SHOW => NotifyWindowDispatch::Show,
+        WM_NOTIFY_CALLBACK => NotifyWindowDispatch::Callback,
+        WM_CLOSE_MESSAGE => NotifyWindowDispatch::Close,
+        WM_DESTROY_MESSAGE => NotifyWindowDispatch::Destroy,
+        _ => NotifyWindowDispatch::Default,
+    }
+}
