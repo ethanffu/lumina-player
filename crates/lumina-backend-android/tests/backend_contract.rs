@@ -1555,10 +1555,11 @@ fn t4_capabilities_response_preserves_platform_json_and_projects_shared_shapes()
             "playlists",
             "favorites",
             "search",
-            "themes"
+            "themes",
+            "locale"
         ])
     );
-    assert_eq!(value["p2Capabilities"]["themesLocale"], false);
+    assert_eq!(value["p2Capabilities"]["themesLocale"], true);
     assert_eq!(value["p2Capabilities"]["mediaSession"], false);
     assert_eq!(value["p2Capabilities"]["mediaLibrary"], true);
     assert_eq!(

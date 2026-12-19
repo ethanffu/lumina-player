@@ -5,11 +5,15 @@ import android.net.Uri
 import android.os.Looper
 import androidx.media3.common.C
 import androidx.media3.common.Format
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.TrackGroup
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.test.core.app.ApplicationProvider
 import io.github.ethanffu.luminaplayer.model.HostOp
+import io.github.ethanffu.luminaplayer.model.MediaSourceInfo
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -176,6 +180,111 @@ class Media3HostRobolectricTest {
             assertNull(host.pendingExternalSelectionIdForTest())
         } finally {
             host.submitOps(listOf(HostOp(seq = 99, generation = 1, op = "release")))
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+    }
+
+    @Test
+    fun hlsModuleBuildsHlsMediaSourceForM3u8Urls() {
+        val context = context()
+        val hlsItem = Media3Host.buildMediaItemFor(
+            uri = Uri.parse("https://example.com/live/master.m3u8?token=abc"),
+            title = "Live",
+            subtitleConfigurations = emptyList(),
+        )
+        assertEquals(MimeTypes.APPLICATION_M3U8, hlsItem.localConfiguration?.mimeType)
+        val source = DefaultMediaSourceFactory(context).createMediaSource(hlsItem)
+        assertTrue("m3u8 URL must resolve through the Media3 HLS module", source is HlsMediaSource)
+
+        val mp4Item = Media3Host.buildMediaItemFor(
+            uri = Uri.parse("https://example.com/movie.mp4"),
+            title = "Movie",
+            subtitleConfigurations = emptyList(),
+        )
+        assertNull(mp4Item.localConfiguration?.mimeType)
+    }
+
+    @Test
+    fun hostLoadsHlsUrlValidatesSeekAndRejectsUnsupportedUrls() {
+        val context = context()
+        val host = Media3Host.createForTest(context)
+        val events = mutableListOf<String>()
+        host.onHostEvent = { json -> events.add(json) }
+        try {
+            val hlsUri = "https://example.com/live/master.m3u8?token=abc"
+            host.submitOps(
+                listOf(
+                    HostOp(
+                        seq = 1,
+                        generation = 1,
+                        op = "load",
+                        source = MediaSourceInfo(uri = hlsUri),
+                    ),
+                    HostOp(
+                        seq = 2,
+                        generation = 1,
+                        op = "seek",
+                        positionSecs = 42.5,
+                    ),
+                )
+            )
+            shadowOf(Looper.getMainLooper()).idle()
+            val item = host.player.currentMediaItem
+            assertNotNull(item)
+            assertEquals(Uri.parse(hlsUri), item!!.localConfiguration?.uri)
+            assertEquals(MimeTypes.APPLICATION_M3U8, item.localConfiguration?.mimeType)
+            assertTrue(
+                "seek on the loaded HLS item must succeed",
+                events.any { json ->
+                    json.contains("\"type\":\"command_result\"") &&
+                        json.contains("\"seq\":2") &&
+                        json.contains("\"ok\":true")
+                },
+            )
+
+            events.clear()
+            host.submitOps(
+                listOf(
+                    HostOp(
+                        seq = 3,
+                        generation = 2,
+                        op = "load",
+                        source = MediaSourceInfo(uri = "ftp://example.com/live.m3u8"),
+                    )
+                )
+            )
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(
+                "non-http(s) URLs must be rejected",
+                events.any { json ->
+                    json.contains("\"seq\":3") &&
+                        json.contains("\"ok\":false") &&
+                        json.contains("unsupported URI scheme")
+                },
+            )
+
+            events.clear()
+            host.submitOps(
+                listOf(
+                    HostOp(
+                        seq = 4,
+                        generation = 3,
+                        op = "load",
+                        source = MediaSourceInfo(uri = "https://"),
+                    )
+                )
+            )
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(
+                "malformed http(s) URLs must be rejected",
+                events.any { json ->
+                    json.contains("\"seq\":4") &&
+                        json.contains("\"ok\":false") &&
+                        json.contains("invalid http(s) URL")
+                },
+            )
+        } finally {
+            host.submitOps(listOf(HostOp(seq = 99, generation = 4, op = "release")))
             shadowOf(Looper.getMainLooper()).idle()
         }
     }

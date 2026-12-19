@@ -5,6 +5,11 @@ import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import io.github.ethanffu.luminaplayer.R
 import io.github.ethanffu.luminaplayer.content.LibraryFolderRecord
 import io.github.ethanffu.luminaplayer.content.LibraryItemRecord
 import io.github.ethanffu.luminaplayer.content.LibraryMediaKind
@@ -81,6 +86,47 @@ class P2ScreensRobolectricTest {
         composeRule.runOnIdle {
             assertEquals("content://provider/doc/movie.mp4", openedUri)
         }
+    }
+
+    @Test
+    fun p1ResourceStringsFollowInAppLocaleImmediately() {
+        var locale by mutableStateOf(LuminaLocale.EN)
+        composeRule.setContent {
+            LuminaPlayerTheme(ThemeMode.DARK, AccentPalette.SKY, locale) {
+                Text(luminaResourceString(R.string.action_play))
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Play").assertExists()
+        composeRule.runOnIdle { locale = LuminaLocale.ZH_CN }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("播放").assertExists()
+    }
+
+    @Test
+    fun libraryFolderShowsLocalizedSourceKindInsteadOfWireToken() {
+        val content = P2ContentState(
+            folders = listOf(
+                LibraryFolderRecord(
+                    id = "f1",
+                    uri = "content://provider/tree/root",
+                    name = "Movies",
+                    sourceKind = LibrarySourceKind.SAF_TREE,
+                    addedUnixMs = 1,
+                )
+            ),
+        )
+        composeRule.setContent {
+            LuminaPlayerTheme(ThemeMode.DARK, AccentPalette.SKY, LuminaLocale.ZH_CN) {
+                P2LibraryScreen(
+                    uiState = PlayerUiState(content = content, locale = LuminaLocale.ZH_CN),
+                    actions = P2Actions(),
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("SAF 文档树 · content://provider/tree/root").assertExists()
+        composeRule.onNodeWithText("saf_tree · content://provider/tree/root").assertDoesNotExist()
     }
 
     @Test

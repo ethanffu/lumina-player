@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Lumina Player</string>
+
+    <!-- Media sources and picker -->
+    <string name="open_media">打开媒体</string>
+    <string name="add_to_queue">加入队列</string>
+    <string name="open_url">打开链接</string>
+    <string name="url_dialog_title">打开网络链接</string>
+    <string name="url_hint">https://example.com/media.mp4</string>
+    <string name="url_invalid">请输入 http:// 或 https:// 媒体或 HLS（.m3u8）链接</string>
+    <string name="action_open">打开</string>
+    <string name="action_cancel">取消</string>
+    <string name="resume_last_source">继续上次来源</string>
+    <string name="no_media">无媒体</string>
+    <string name="unknown_media">未知媒体</string>
+
+    <!-- Transport and playback controls -->
+    <string name="action_play">播放</string>
+    <string name="action_pause">暂停</string>
+    <string name="action_stop">停止</string>
+    <string name="action_previous">上一首</string>
+    <string name="action_next">下一首</string>
+    <string name="action_fullscreen">全屏</string>
+    <string name="action_exit_fullscreen">退出全屏</string>
+    <string name="action_mute">静音</string>
+    <string name="action_unmute">取消静音</string>
+    <string name="volume_label">音量 %1$d%%</string>
+    <string name="speed_label">速度</string>
+    <string name="speed_format">%1$s 倍</string>
+    <string name="position_format">%1$s / %2$s</string>
+    <string name="buffering">缓冲中</string>
+    <string name="buffering_percent">缓冲中 %1$d%%</string>
+
+    <!-- Status -->
+    <string name="status_idle">空闲</string>
+    <string name="status_loading">加载中</string>
+    <string name="status_playing">播放中</string>
+    <string name="status_paused">已暂停</string>
+    <string name="status_stopped">已停止</string>
+    <string name="status_unknown">未知</string>
+
+    <!-- Tracks and subtitles -->
+    <string name="section_tracks">轨道</string>
+    <string name="audio_track">音轨</string>
+    <string name="subtitle_track">字幕轨</string>
+    <string name="audio_track_selected">音轨：%1$s</string>
+    <string name="subtitle_track_selected">字幕轨：%1$s</string>
+    <string name="audio_track_auto">自动</string>
+    <string name="subtitles_off">关闭</string>
+    <string name="track_fallback">轨道 %1$d</string>
+    <string name="no_tracks">无可选轨道</string>
+    <string name="no_media_tracks">打开媒体后查看轨道</string>
+
+    <!-- Playlist queue -->
+    <string name="section_playlist">播放列表</string>
+    <string name="queue_empty">队列为空</string>
+    <string name="action_clear_queue">清空队列</string>
+    <string name="action_remove">移除</string>
+    <string name="playlist_count">%1$d 个项目</string>
+    <string name="playlist_count_one">1 个项目</string>
+    <string name="repeat_mode_format">循环：%1$s</string>
+    <string name="repeat_off">关闭</string>
+    <string name="repeat_one">单曲</string>
+    <string name="repeat_all">全部</string>
+    <string name="repeat_shuffle">随机</string>
+
+    <!-- Settings and bridge state -->
+    <string name="settings_saved_note">音量、速度和上次打开的来源会保存在此设备上。</string>
+    <string name="bridge_unavailable">原生桥接不可用</string>
+    <string name="bridge_initializing">正在初始化原生桥接</string>
+    <string name="bridge_version">桥接 %1$s</string>
+    <string name="close_message">关闭</string>
+</resources>
