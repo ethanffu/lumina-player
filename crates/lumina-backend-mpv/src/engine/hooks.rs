@@ -3,8 +3,8 @@
 //!
 //! The engine dispatch in [`super`] stays platform-neutral: it owns the
 //! render thread loop, capability reporting and command wiring, while
-//! platform modules provide renderer implementations and (on Unix today) the
-//! auxiliary PCM analysis worker. This module documents and types the exact
+//! platform modules provide renderer implementations and the auxiliary PCM
+//! analysis worker. This module documents and types the exact
 //! hook surface those modules must provide so platform work can land without
 //! editing shared capability logic.
 //!
@@ -58,25 +58,21 @@
 //! `set_paused`, `seek_absolute`, `seek_relative`, `set_speed`). The worker
 //! publishes `AnalysisFrame`s on the shared [`lumina_core::AudioAnalysisExchange`].
 //!
-//! `src/analysis.rs` currently compiles a FIFO-backed worker under `cfg(unix)`
-//! and a no-op `AnalysisControl` under `cfg(not(unix))`. To enable Windows:
+//! `src/analysis.rs` compiles a FIFO-backed worker under `cfg(unix)` (POSIX
+//! FIFO) and under `cfg(windows)` (byte-mode named pipe); remaining targets
+//! compile the inert no-op `AnalysisControl`. Both active implementations share
+//! the same `AnalysisControl` methods captured by [`PcmAnalysisHook`]. `load`
+//! receives the percent-encoded `file://` URL built by `local_path_mpv_url`
+//! (the main engine source is guaranteed to be a local audio-only path by
+//! `should_run_audio_analysis`), plus the current position/paused state.
 //!
-//! 1. Anchor adds a Windows worker inside `src/analysis.rs` (for example a
-//!    named-pipe/child-stdout/shared-memory implementation) behind the same
-//!    `AnalysisControl` methods captured by [`PcmAnalysisHook`], selecting it
-//!    with `#[cfg(target_os = "windows")]` while keeping the remaining-target
-//!    no-op fallback. `load` receives the percent-encoded `file://` URL built
-//!    by `local_path_mpv_url` (the main engine source is guaranteed to be a
-//!    local audio-only path by `should_run_audio_analysis`), plus the current
-//!    position/paused state.
-//! 2. Once that lands, flip [`pcm_analysis_backend_available`] to include
-//!    Windows (currently `cfg!(unix)` matches the no-op non-Unix stub) so
-//!    capability reporting advertises `BackendFeature::Visualizer` on GPU
-//!    renderers and [`EngineFeatureAvailability`](super::EngineFeatureAvailability)
-//!    stops treating it as unavailable.
-//!
-//! No other engine API change is required: the Windows analysis branch only
-//! needs to preserve the existing `AnalysisControl` surface.
+//! [`pcm_analysis_backend_available`] matches that compiled worker with
+//! `cfg!(any(unix, windows))`, so capability reporting advertises
+//! `BackendFeature::Visualizer` on GPU renderers wherever the worker is active
+//! and [`EngineFeatureAvailability`](super::EngineFeatureAvailability) treats
+//! it as unavailable only on remaining targets. Windows named-pipe runtime
+//! behavior is compile-checked in CI and remains UNVERIFIED beyond a Windows
+//! host.
 
 use crate::frame::FrameExchange;
 
@@ -198,9 +194,9 @@ impl EngineRenderer for crate::renderer_egl::EglRenderer<'_> {
 /// worker.
 ///
 /// `crate::analysis::AnalysisControl` implements this contract unchanged
-/// (Unix FIFO today, no-op stub on other targets). Any future platform
-/// backend behind `analysis.rs` must preserve the same lifecycle and parameter
-/// sanitization semantics.
+/// (POSIX FIFO on Unix, named pipe on Windows, no-op stub on remaining
+/// targets). Any future platform backend behind `analysis.rs` must preserve
+/// the same lifecycle and parameter sanitization semantics.
 pub trait PcmAnalysisHook {
     /// Start or restart decoding `path` at `start_secs` in the requested
     /// paused/playing state.
@@ -251,12 +247,12 @@ impl PcmAnalysisHook for crate::analysis::AnalysisControl {
 /// Whether the compiled auxiliary PCM analysis backend is functional on this
 /// target.
 ///
-/// `src/analysis.rs` (Anchor-owned) currently provides the worker on
-/// `cfg(unix)` only; non-Unix targets compile a no-op `AnalysisControl`. This
+/// `src/analysis.rs` (Anchor-owned) provides the worker on `cfg(unix)` and
+/// `cfg(windows)`; remaining targets compile a no-op `AnalysisControl`. This
 /// predicate is the single availability hook consumed by
 /// [`EngineFeatureAvailability`](super::EngineFeatureAvailability), so
 /// capability reporting never advertises `Visualizer` while the worker is a
-/// no-op. Update this predicate when the Windows analysis branch lands.
+/// no-op.
 pub const fn pcm_analysis_backend_available() -> bool {
-    cfg!(unix)
+    cfg!(any(unix, windows))
 }
