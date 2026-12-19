@@ -5,7 +5,14 @@ Status: current macOS status/verification refresh (2026-12-18, `main`
 the P1 acceptance matrix/manual runbook, the resolved lowercase macOS bundle
 identifier and local static/documentation consistency checks, and Item 127
 adds the P2 acceptance matrix/manual runbook, static P2 marker checks and
-pure Now Playing edge-case tests. Verify with
+pure Now Playing edge-case tests). Item 37 adds the Tiller-owned macOS
+VideoToolbox-copy + IOSurface/Metal EDR renderer module
+(`crates/lumina-backend-mpv/src/renderer_macos.rs`) and its host-runnable pure
+policy (`crates/lumina-platform/src/macos/render_policy.rs`), with the shared
+`lumina-backend-mpv` wiring requested from Chord/Compass through Helm; the
+native module is **not compiled by cargo on the Item 37 PR head** until that
+wiring lands, and all real-Mac HDR/EDR/VideoToolbox runtime behavior stays
+**UNVERIFIED**. Verify with
 `git fetch origin && git log --oneline -1 origin/main` in case `main` has
 advanced since this refresh). The Item 17 P2-gap branch adds menu bar
 `NSStatusItem`, macOS track-change notifications and native power actions in
@@ -55,10 +62,16 @@ macOS-owned Now Playing/media-key session and static P2 markers (see the P2
 matrix/runbook below; runtime remains unverified). The Item 17 branch adds
 menu bar `NSStatusItem`, macOS track-change notifications and native
 suspend/lock-screen/shutdown actions in Tiller-owned modules (runtime
-unverified; shared facade/power.rs wiring requested from Compass). Still
-absent: a macOS GPU renderer (SW + VideoToolbox-copy is the shipping
-baseline), and any signed/notarized release artifact or release-enabled
-workflow (only the manually dispatched unsigned skeleton exists). Interactive
+unverified; shared facade/power.rs wiring requested from Compass). Item 37
+adds the macOS GPU/HDR renderer implementation
+(`crates/lumina-backend-mpv/src/renderer_macos.rs`) and its pure policy/tests
+(`crates/lumina-platform/src/macos/render_policy.rs`); its module declaration,
+backend-manifest dependency and `engine/mod.rs` hook are requested from
+Chord/Compass via Helm and have not landed on this PR head, so cargo/CI on
+this branch still selects `SwRenderer` and does not compile
+`renderer_macos.rs`. Still absent/unchanged: any signed/notarized release
+artifact or release-enabled workflow (only the manually dispatched unsigned
+skeleton exists). Interactive
 macOS runtime behavior (GUI/GPU/Metal, VideoToolbox hardware decode, P1/P2
 manual flows including media keys, Apple Events/LaunchServices,
 playback/track/fullscreen/settings/playlist/subtitle/library/theme/i18n/Mini
@@ -70,10 +83,15 @@ Related paths:
 
 - `crates/lumina-platform/src/macos/**` — pure Rust decision modules
   (`now_playing.rs`, `idle_inhibit.rs`, `always_on_top.rs`, `open_file.rs`,
-  `menu_bar.rs`, `notifications.rs`, `power.rs`) and macOS-only native adapters
+  `menu_bar.rs`, `notifications.rs`, `power.rs`,
+  `render_policy.rs`) and macOS-only native adapters
   (`now_playing_native.rs`, `idle_inhibit_native.rs`,
   `always_on_top_native.rs`, `menu_bar_native.rs`,
   `notifications_native.rs`, `power_native.rs`), plus the module README.
+- `crates/lumina-backend-mpv/src/renderer_macos.rs` — Tiller-owned macOS
+  VideoToolbox-copy + IOSurface/Metal EDR renderer implementation (Item 37;
+  Apple-target type-checked via a local cross-target harness; not compiled by
+  cargo on the PR head until the shared wiring lands; runtime UNVERIFIED).
 - `crates/lumina-app/src/macos.rs` — GPUI `on_open_urls`/`on_reopen` startup
   hook plus menu bar `NSStatusItem` creation and notification-click sender
   registration.
@@ -172,14 +190,20 @@ Related paths:
   `rfd`, which selects native panels on macOS. `DialogLabels` and the file
   filters built from `MEDIA_EXTENSIONS`, `PLAYLIST_EXTENSIONS` and
   `SUBTITLE_EXTENSIONS` are platform-neutral.
-- **Renderer is still software-only on macOS.** `crates/lumina-backend-mpv/src/lib.rs`
-  gates `renderer_egl` to Linux desktop
+- **Renderer baseline is still software-only on `main`; Item 37 adds the
+  macOS Metal/EDR module behind a pending wiring request.**
+  `crates/lumina-backend-mpv/src/lib.rs` gates `renderer_egl` to Linux desktop
   (`cfg(all(target_os = "linux", not(target_env = "ohos")))`). On every other
-  target, including macOS, `engine/mod.rs` `create_renderer` selects
+  target, including macOS, `engine/mod.rs` `create_renderer` currently selects
   `SwRenderer` (`MPV_RENDER_API_TYPE_SW`) directly and `RendererKind::Software`
-  is reported. There is no `crates/lumina-backend-mpv/src/renderer_macos.rs`
-  on `main`; the Linux desktop path keeps EGL/OpenGL FBO + PBO readback with
-  `LUMINA_RENDERER=sw` forcing the software fallback.
+  is reported. Item 37 adds `crates/lumina-backend-mpv/src/renderer_macos.rs`
+  and `crates/lumina-platform/src/macos/render_policy.rs`; the shared
+  `pub mod renderer_macos;` declaration, macOS-target `lumina-platform`
+  dependency and `RendererKind::Metal`/`Renderer::Metal` hook in
+  `engine/mod.rs` are requested from Chord/Compass and are NOT present on this
+  PR head, so `renderer_macos.rs` is not in cargo/CI compilation until that
+  follow-up lands. The Linux desktop path keeps EGL/OpenGL FBO + PBO readback
+  with `LUMINA_RENDERER=sw` forcing the software fallback.
 - **Hardware decode contract is implemented.** `HwDecMode` in
   `crates/lumina-core/src/backend.rs` exposes `AutoSafe`, `VaApi`, `NvDec`,
   `Vulkan`, `VideoToolbox` and `Off`. `VideoToolbox` maps to libmpv
@@ -567,32 +591,232 @@ below describe the merged implementation and the remaining planned pieces.
   per the M2 research). No GPUI patch for v1; SDR BGRA8 first; 4K60 and
   HDR/10-bit and GPUI forks are out of v1 scope pending a later owner
   decision; CPU PBO readback is acceptable for the first macOS GPU renderer.
-- The `docs/ARCHITECTURE.md` roadmap currently lists macOS video presentation
-  as `CVPixelBuffer` -> `gpui::surface()` zero-copy; that is the long-term
-  direction only, superseded for v1 by the M2 decision above.
-- Planned Tiller-owned future module:
-  `crates/lumina-backend-mpv/src/renderer_macos.rs` does **not** exist yet.
-  If/when a macOS GPU renderer is approved, Compass would add the
-  `cfg(target_os = "macos")` module declaration and target dependencies in
-  `crates/lumina-backend-mpv/src/lib.rs`/`Cargo.toml`, plus a macOS
-  `RendererKind` variant/arms in `engine/mod.rs` while keeping `SwRenderer` as
-  the fallback. Exact CGL/OpenGL or Metal/CVPixelBuffer render API choice,
-  GPUI 0.3 surface integration, color management/HDR handling and frame
-  lifetime rules must be surveyed on a real Mac before implementation; keep
-  the `drop_image` invariant for any replaced GPU image.
-- Until that lands, the software `MPV_RENDER_API_TYPE_SW` path remains the
-  supported baseline. The current shared contracts (`FrameExchange`,
-  `VideoFrame`, `PixelFormat` in `crates/lumina-backend-mpv/src/frame.rs`,
-  with only `Bgra8`) are sufficient for the baseline; a future GPU path would
-  need a Compass-approved contract extension (for example an
-  IOSurface/Metal frame handle or a renderer-private bridge) rather than
-  changing `lumina-ui` ad hoc.
-- Verification split: Linux static/compile checks and pure-Rust tests cover
-  non-macOS code and macOS decision modules; macOS CI verifies compilation and
-  headless SW tests. Not verified by CI or Linux: GPU/CGL/Metal/PBO rendering,
-  VideoToolbox decode hardware behavior, HDR/color, resize/occlusion behavior,
-  GPU memory stability and performance; those require owner Mac hardware and
-  the deferred prototype, plus interactive GUI validation.
+- **Item 37 update (Tiller, implemented in owned files; runtime UNVERIFIED):**
+  `crates/lumina-backend-mpv/src/renderer_macos.rs` and the host-runnable pure
+  policy `crates/lumina-platform/src/macos/render_policy.rs` implement the
+  approved macOS GPU/HDR renderer path: libmpv `hwdec=videotoolbox-copy`
+  10-bit P010 decode negotiation, OpenGL-rendered IOSurface-backed FBO, and
+  IOSurface -> `MTLTexture` -> `CAMetalLayer` EDR presentation with HDR10/PQ
+  and HLG metadata. The shipping SW fallback stays the default until the
+  shared wiring lands and the native path is verified on a Mac. The
+  module/engine hook (Chord/Compass) is a routed follow-up request; on this
+  PR head cargo/CI does **not** compile `renderer_macos.rs` and continues to
+  select `SwRenderer` on macOS. The `docs/ARCHITECTURE.md` roadmap entry
+  `CVPixelBuffer` -> `gpui::surface()` zero-copy remains the long-term
+  direction only.
+
+#### Renderer architecture (`renderer_macos.rs`)
+
+- **libmpv decode path:** the renderer keeps libmpv as the decoder and
+  preserves the configured `hwdec` mode (`AutoSafe`/`auto-safe`,
+  `HwDecMode::VideoToolbox`/`videotoolbox-copy`, `Off`/`no`) as the fallback
+  baseline. When HDR negotiation selects the 10-bit P010 decode format
+  (`DecodeFormat::P010VideoRange`/`P010FullRange`) and the configured mode is
+  not `no`/`off`, it sets `hwdec=videotoolbox-copy`; SDR fallback restores the
+  configured value. P010/BGRA8 pixel-format selection and color/range parsing
+  are pure policy (`SourceColorInfo::from_mpv`, `choose_decode_format`,
+  `PixelFormatPlan`), not hardcoded in FFI glue.
+- **OpenGL/IOSurface target:** a CGL 3.2 Core offscreen context and libmpv's
+  OpenGL render API (`MPV_RENDER_API_TYPE_OPENGL`) render into an FBO whose
+  texture is backed by an IOSurface (`CGLTexImageIOSurface2D`). SDR uses a
+  `32BGRA` IOSurface (`BGRA8`/`MTLPixelFormatBGRA8Unorm`); HDR10/HLG uses a
+  `64RGBAHalf` IOSurface (`RGBA16Float`) so the EDR output carries the
+  negotiated HDR range. Pixel-format/color-space mapping lives in
+  `render_policy::pixel_format_plan`.
+- **IOSurface -> Metal EDR presentation:** the same IOSurface is wrapped as an
+  `MTLTexture` with
+  `newTextureWithDescriptor:iosurface:plane:` and blitted to a
+  `CAMetalLayer` drawable (`copyFromTexture:toTexture:` +
+  `presentDrawable:`). The layer is configured with
+  `setDevice:`, `setPixelFormat:`, `setFramebufferOnly:NO` (the blit encoder
+  writes the drawable texture; a framebuffer-only drawable only permits
+  render-target/attachment use), `setDrawableSize:`,
+  `setWantsExtendedDynamicRangeContent:`, `setColorspace:` and
+  `setEDRMetadata:`. HDR10 uses `kCGColorSpaceITUR_2100_PQ` and
+  `CAEDRMetadata.HDR10MetadataWithMinLuminance:maxLuminance:opticalOutputScale:`
+  (0.0 / 1000.0 / 1.0 default); HLG uses `kCGColorSpaceITUR_2100_HLG` and
+  `CAEDRMetadata.HLGMetadata`; SDR uses `kCGColorSpaceSRGB` and no EDR
+  metadata. The renderer owns an internal offscreen `CAMetalLayer` fallback;
+  `MacRenderer::attach_presentation_layer` binds a caller-owned UI layer for
+  on-screen EDR presentation and refreshes the display probe, while detaching
+  (null) clears the external pointer immediately and restores the owned
+  internal layer (the caller may release the layer after detaching).
+  **No GPUI layer wiring exists yet.** Without an attached external layer the
+  default path only configures the internal layer and wraps the IOSurface as
+  an `MTLTexture`; `present` returns before `nextDrawable`/blit/present, so the
+  IOSurface -> Metal blit handoff is **not** exercised offscreen. EDR
+  passthrough is also gated on an attached layer: until then negotiation stays
+  SDR/tone-mapped so the BGRA8 readback never receives clipped PQ/HLG data.
+- **mpv color options:** when the negotiated plan changes, the renderer sets
+  `target-prim`, `target-trc`, `tone-mapping`, `hdr-compute-peak` and
+  `target-colorspace-hint` (`bt.709`/`bt.709` for SDR; `bt.2020`/`pq` or
+  `hlg`/`hint=yes` for EDR passthrough) and logs debug negotiation output.
+  The user's configured `tone-mapping` operator is preserved for SDR fallback.
+- **UI frame contract:** each rendered frame is read back synchronously from
+  the FBO as RGBA8, swizzled to BGRA8 with opaque alpha and published as a
+  `VideoFrame::Bgra8` to the shared `FrameExchange`, so the current GPUI
+  canvas and headless tests continue to receive the existing frame contract.
+  Stale GL errors are cleared before the readback block and
+  `mpv_render_context_report_swap` runs after every readback attempt (including
+  errors), matching `renderer_egl`. Without an attached external layer the
+  negotiated plan stays SDR/tone-mapped, so this default BGRA8 readback is
+  never clipped PQ/HLG data; once an external layer is attached the EDR plan
+  is active and that layer is the presentation target, while the BGRA8
+  readback remains a compatibility feed for the existing canvas (it is not a
+  PQ/HLG-to-sRGB conversion). No new GPU image is published to GPUI, so the
+  `drop_image` invariant is unchanged; a future UI EDR integration should
+  attach the layer and extend the shared frame contract through
+  Compass/Prism rather than changing it ad hoc.
+- **Post-setup failure handling:** `MacRenderer::new` setup failures still
+  return a mapped error string for `SwRenderer` fallback. Once running,
+  recoverable EDR/layer/metadata failures (`RenderFallback::DowngradeToSdr`)
+  log once and renegotiate/recreate the target as SDR/tone-mapped; if the SDR
+  retry fails or an unrecoverable target-creation error occurs
+  (`IosurfaceCreateFailed`, `IosurfaceBindFailed`,
+  `MetalTextureFromIosurfaceFailed`, `UnsupportedPixelFormat`, ...), the
+  renderer records a fatal error logged once (`MacRenderer::fatal_error()`)
+  and stops publishing frames (`render` returns `Ok(())` after the triggering
+  error) instead of looping per-frame warnings. Frame render failures still
+  return a clean per-frame error; `resize` clamps dimensions to `2..=8192`
+  like `renderer_sw`/`renderer_egl` (0-size minimized/hidden updates clamp to
+  the minimum instead of failing).
+- **Renderer selection (pending shared wiring):** the requested Chord hook
+  adds `#[cfg(target_os = "macos")] pub mod renderer_macos;`, a macOS-target
+  `lumina-platform` dependency in `crates/lumina-backend-mpv/Cargo.toml`
+  (workspace crate, no new external crate/lockfile package),
+  `RendererKind::Metal` (`"Metal (IOSurface EDR)"`, `is_gpu() == true`), a
+  cfg-gated `Renderer::Metal(MacRenderer)` variant and a macOS arm in
+  `create_renderer`: `LUMINA_RENDERER=sw`/`force_software_renderer` uses
+  `SwRenderer`; otherwise `MacRenderer::new(...)` is tried and any setup
+  failure logs a warning and falls back to `SwRenderer`. Linux/Windows
+  behavior and the shared software renderer are unchanged. Exact request text
+  is recorded in the Item 37 PR description.
+
+#### HDR mode negotiation and configuration
+
+- **Preference:** `LUMINA_MACOS_HDR` selects the macOS HDR policy:
+  `auto` (default), `sdr`, `hdr10` (aliases `hdr`, `pq`), `hlg`, or `off`
+  (alias `disabled`), case-insensitive. Invalid values log a warning and fall
+  back to `auto`. `MacRendererOptions` also accepts explicit
+  `HdrPreference`, `allow_edr` and `tone_mapping` for embedding/tests.
+- **Pure policy:** `crates/lumina-platform/src/macos/render_policy.rs` holds
+  all platform-independent decisions and is unit-tested on Windows/Linux/macOS
+  hosts:
+  - `HdrPreference`, `parse_hdr_preference`, `hdr_preference_from_env_value`,
+    `SourceColorInfo::from_mpv` (`video-params/gamma`, `primaries`,
+    `pixelformat`, `colorlevels`), `SourcePixelFormat`, `TransferFunction`,
+    `ColorPrimaries`, `ColorRange`.
+  - `DisplayCapabilities` constructors and `supports_mode` for SDR / HDR10 /
+    HLG / EDR / Metal availability; `RendererImplementation` explicit
+    implementation state (`software_baseline` vs `native_metal_edr`).
+  - `negotiate_hdr` / `decide_tone_map_fallback` decision matrix:
+    `decide_tone_map_fallback` is the single source of truth used by
+    `negotiate_hdr` (verified by tests across all preferences/displays/sources).
+    SDR or unknown transfer stays SDR with no tone mapping; PQ maps to HDR10
+    and HLG maps to HLG when the native path, EDR, Metal, display support and
+    an attached presentation layer/EDR allowance exist; forced `hdr10`/`hlg`
+    can convert between PQ/HLG when the target display supports the requested
+    mode; forced `sdr`/`off` on an HDR source always returns `ToneMapToSdr`
+    with `ForcedSdr`/`HdrDisabled` (never `Passthrough`) and tone-maps using
+    the configured operator. Fallback to SDR tone mapping is selected with an
+    explicit `NegotiationReason` when the native renderer path is
+    unimplemented, EDR is disallowed, Metal is unavailable, the display lacks
+    EDR, or the requested HDR10/HLG mode is unsupported.
+  - `pixel_format_plan` / `choose_decode_format` / `output_color_space` /
+    `edr_metadata_for` / `MpvColorOptions` map P010 vs BGRA8 decode,
+    `32BGRA` vs `64RGBAHalf` IOSurface, Metal pixel formats
+    (`BGRA8Unorm`, `RGBA16Float`, `BGRA10_XR`, P010 plane formats), CG
+    colorspace names and `EdrMetadataMode`.
+  - `PresentationLayerState` pure attach/detach lifecycle (`attach_external`,
+    `detach` clears the external binding, `has_configured_layer`,
+    `should_use_edr`) backing the native presenter's owned-internal-layer
+    fallback.
+  - `RenderErrorCode`/`RenderStage`/`RenderFallback`/`map_render_error`,
+    `map_iosurface_status`, `map_corevideo_status`, `map_mpv_render_status`,
+    `sanitize_dimensions` map native failures into clean non-fatal messages and
+    fallback actions. `sanitize_dimensions` clamps 0/tiny to `2` and oversized
+    to `8192` (matching SW/EGL; it no longer rejects 0x0).
+- **EDR probe (native):** `probe_display_capabilities` checks
+  `MTLCreateSystemDefaultDevice()` and `CAEDRMetadata` availability/factories,
+  then queries `NSScreen.screens` for
+  `maximumPotentialExtendedDynamicRangeColorComponentValue` /
+  `maximumExtendedDynamicRangeColorComponentValue` and requires headroom
+  `> 1.0` before reporting EDR/HDR10/HLG support. SDR-only displays therefore
+  report `metal_without_edr()` and the policy selects the tone-map fallback.
+  The probe is refreshed when an external layer is attached. Calling AppKit
+  `NSScreen` from the render thread and real multi-display/headroom behavior
+  remain UNVERIFIED.
+
+#### Capability and `ParityFeature` reporting
+
+- `capability_report(implementation)` /
+  `macos_capability_report(implementation)` /
+  `macos_parity_capabilities(implementation)` take an explicit
+  `RendererImplementation` input and report honest flags (there is no
+  unconditional native declaration; callers pass the implementation actually
+  wired/active, e.g. `software_baseline()` until native wiring and EDR
+  presentation are active):
+  - `hdr` is true only when the native Metal/EDR path is implemented AND at
+    least one HDR output mode is implemented; `Hdr` is **never** derived from
+    `ToneMapping`.
+  - `ten_bit_decode` (VideoToolbox copy-back P010 implemented) and
+    `ten_bit_output` (native EDR/10-bit surface implemented) are reported
+    separately; `metal_gpu_path` and `edr_output` are separate flags.
+  - The software baseline reports `tone_mapping = true` but `hdr = false`,
+    `ten_bit_decode = false`, `ten_bit_output = false`; its parity set is
+    `[ToneMapping]`. The native implementation reports HDR10+HLG+EDR+Metal+
+    10-bit decode/output and parity `[ToneMapping, Hdr]`.
+- This PR adds the pure reporting API and tests; wiring
+  `macos_parity_capabilities(implementation)` into host/UI capability surfaces
+  (passing the real wired/runtime implementation state) is a later optional
+  Compass item. Shared parity docs (`docs/PARITY.md` etc.) are Beacon-owned; a
+  ready-to-paste status excerpt is in the Item 37 PR description for Beacon.
+
+#### Verification and UNVERIFIED runtime notes
+
+- **Host unit tests (verified locally on Windows and macOS/Linux CI):**
+  `cargo test -p lumina-platform --locked` runs the 20 pure
+  `macos::render_policy` tests covering negotiation, preference parsing,
+  source/format mapping, fallback matrix/forced-SDR regressions,
+  capability/parity honesty, presentation-layer lifecycle guards,
+  error/fallback mapping and dimension clamping. `cargo fmt --all -- --check`
+  and `cargo check --workspace --all-targets --locked` are run on the host.
+- **Apple-target type-check (repo-external harness):** because the shared
+  module declaration/manifest dependency has not landed, `renderer_macos.rs`
+  is type-checked against `x86_64-apple-darwin` with a temporary Cargo harness
+  using the real workspace `tracing 0.1.45`, `libmpv2 7.0.1`,
+  `libmpv2-sys 4.0.1` and real `render_policy.rs` (only the
+  `lumina-core`/`frame`/`platform` glue is shimmed), so real `tracing` macro
+  syntax and libmpv types are checked; no macOS binary is linked or run
+  locally.
+- **CI:** `macOS compile check` (cross-platform.yml) verifies the workspace
+  compile and headless SW tests on `macos-15`; on the Item 37 PR head it does
+  not compile `renderer_macos.rs` until the shared `pub mod renderer_macos;`,
+  `lumina-platform` manifest dependency and `engine/mod.rs` hook land via
+  Chord/Compass. Once wired, failures in `MacRenderer::new` fall back to
+  `SwRenderer`; frame errors map to clean warnings.
+- **UNVERIFIED on real macOS hardware (all need owner Mac validation):**
+  - Real VideoToolbox hardware decode with `hwdec=videotoolbox-copy`,
+    `auto-safe` and `videotoolbox-copy` 10-bit P010 output and observed
+    `hwdec-current` values.
+  - Actual 10-bit HDR output to an HDR display: PQ/HDR10 and HLG appearance,
+    brightness/color correctness, `CAMetalLayer` EDR presentation and
+    `CAEDRMetadata`/colorspace handling.
+  - IOSurface-backed OpenGL FBO -> `MTLTexture` -> Metal blit handoff,
+    `setFramebufferOnly:NO` drawable blit behavior,
+    `attach_presentation_layer`/detach lifecycle (external layer released after
+    detach must not be dereferenced), integration with a real GPUI/Metal view,
+    frame lifetime/synchronization and `waitUntilCompleted` performance.
+  - `probe_display_capabilities` `NSScreen` EDR/headroom detection on SDR,
+    HDR10 and HLG displays and multi-display setups (including AppKit calls on
+    the render thread), tone-map fallback quality, `LUMINA_MACOS_HDR`
+    overrides, SDR downgrade/fatal setup failure behavior, resize/fullscreen/
+    occlusion behavior, GPU memory stability and 4K60/performance.
+  - GL readback orientation/color parity with the SW renderer (SDR/tone-mapped
+    path before a layer is attached) and absence of black/corrupt frames on
+    Apple Silicon and Intel Macs.
+  - Until a real Mac run records evidence, none of the above may be reported
+    as passing; they remain **UNVERIFIED**.
 
 ## Packaging plan
 
@@ -849,9 +1073,9 @@ spctl --assess --type execute -v "$APP"
 | Area | Owner | Notes |
 | :--- | :--- | :--- |
 | `docs/MACOS.md`, `packaging/macos/**`, `assets/macos/**` | Tiller | Packaging/assets skeleton merged in PR #17; Item 104 refreshed `packaging/macos/**` and `docs/MACOS.md` and added the unsigned `release-macos.yml` skeleton. |
-| `crates/lumina-platform/src/macos/**` | Tiller | Pure decision modules merged in PR #20; native adapters merged in PR #27. Item 17 adds pure+native `menu_bar*`, `notifications*` and `power*` modules with host-runnable tests; `mod.rs` is Tiller-owned and already declares them. Self-contained; Compass wires shared `lib.rs`/`power.rs` calls. |
+| `crates/lumina-platform/src/macos/**` | Tiller | Pure decision modules merged in PR #20; native adapters merged in PR #27. Item 17 adds pure+native `menu_bar*`, `notifications*` and `power*` modules with host-runnable tests; Item 37 adds pure `render_policy.rs` + host tests and declares it in Tiller-owned `mod.rs`. Self-contained; Compass wires shared `lib.rs`/`power.rs` calls. |
 | `crates/lumina-platform/src/lib.rs`, `Cargo.toml`, shared `ipc.rs`/`power.rs`/`dialog.rs` | Compass | macOS target dependencies merged PR #23; PlatformBridge macOS fields/start/update/shutdown and always-on-top dispatch merged PR #30. Remaining Item 17 wiring request: macOS `update` menu bar call, `notify_track_change`/`shutdown` arms and `power.rs` native delegation (no new dependencies). |
-| `crates/lumina-backend-mpv/Cargo.toml`, `src/lib.rs`, `src/engine/**`, `src/frame.rs` | Compass | SW baseline active on macOS and `platform_hwdec_capabilities()` static reporting on main. Future `renderer_macos.rs` cfg arm/deps (not yet added) and libmpv build/link strategy remain; `src/renderer_macos.rs` (future) is Tiller-owned. |
+| `crates/lumina-backend-mpv/Cargo.toml`, `src/lib.rs`, `src/engine/**`, `src/frame.rs` | Compass | SW baseline active on macOS and `platform_hwdec_capabilities()` static reporting on main. Tiller-owned `src/renderer_macos.rs` (Item 37) is added on this branch; its cfg module declaration, macOS-target `lumina-platform` dependency, `RendererKind::Metal`/`Renderer::Metal` arms and `create_renderer` arm are a routed Chord/Compass follow-up request (not on this PR head), plus libmpv build/link strategy remains. |
 | `crates/lumina-app/src/main.rs`, `Cargo.toml` | Compass | macOS startup `mod macos`/`macos::install` wiring merged PR #30; `crates/lumina-app/src/macos.rs` (GPUI open/reopen hook) is Tiller-owned and merged PR #27. Item 17 app-shell wiring for the menu bar status item creation and notification sender registration lives in Tiller-owned `crates/lumina-app/src/macos.rs`; `main.rs`/app `Cargo.toml` need no changes. |
 | `crates/lumina-core/**` (`HwDecMode::VideoToolbox`, capability query, helper-binary lookup, path/URI fixes) | Compass | `VideoToolbox`, `HwDecCapabilities::hwdec_capabilities()`, PATH-independent helper lookup merged PR #23; UI/controller/config/snapshot capability filtering merged PR #46. Further shared changes requested via Helm. |
 | `crates/lumina-ui/**` | Compass | Shared UI; hwdec capability filtering merged PR #46; macOS-specific UX requests go through Helm/Compass. |
@@ -869,11 +1093,29 @@ Completed shared changes on `main`:
 
 Remaining shared change requests (for Helm/Compass):
 
-1. Add the `cfg(target_os = "macos")` arm for `renderer_macos` in
-   `crates/lumina-backend-mpv/src/lib.rs`/`engine/mod.rs` and macOS renderer
-   target dependencies only if a macOS GPU renderer (for example the deferred
-   CGL headless FBO + double-buffered PBO prototype) is approved and
-   implemented; SW baseline needs neither.
+1. **Item 37 macOS renderer wiring (routed to Chord/Compass as a follow-up
+   after the Item 37 PR merges, because adding the module before
+   `renderer_macos.rs` exists on `main` would fail CI):**
+   - `crates/lumina-backend-mpv/src/lib.rs`: add
+     `#[cfg(target_os = "macos")] pub mod renderer_macos;`.
+   - `crates/lumina-backend-mpv/Cargo.toml`: add macOS-target
+     `lumina-platform.workspace = true` (workspace crate path only; no new
+     external crate or `Cargo.lock` package).
+   - `crates/lumina-backend-mpv/src/engine/mod.rs`: add
+     `RendererKind::Metal` (`"Metal (IOSurface EDR)"`, `is_gpu() == true`),
+     cfg-gated `Renderer::Metal(MacRenderer)` import/variant/arms with the
+     existing lifetime parameter, narrow the non-Linux `Lifetime`/generic
+     fallback cfgs to exclude `target_os = "macos"`, and add the macOS arm in
+     `create_renderer` that calls
+     `unsafe { MacRenderer::new(mpv, width, height, make_render_notifier(...)) }`,
+     falling back to `SwRenderer` on error (or immediately when
+     `force_software_renderer`/`LUMINA_RENDERER=sw`). Exact request text is
+     preserved on item 37 and in the Item 37 PR description.
+   - Optional later Compass item: consume
+     `lumina_platform::macos::render_policy::macos_parity_capabilities(implementation)`
+     in host capability reporting with the real wired/runtime implementation
+     state. No `lumina-app` manifest or UI toggle change is required for the
+     renderer PR.
 2. Keep the current cross-platform macOS CI job green; any future extension of
    it (for example `lumina-app` tests or packaging smoke runs inside
    `cross-platform.yml`) still requires Helm/Compass approval. The unsigned
@@ -915,8 +1157,8 @@ current status is:
 | Level | Scope | How | Current status |
 | :--- | :--- | :--- | :--- |
 | (a) Linux static/parse checks | `packaging/macos/validate-static.sh`: `bash -n` on scripts; plists parsed via `python3`/`plistlib` with key/type assertions (and `plutil -lint` on macOS); document-type extensions checked against `crates/lumina-core/src/playlist.rs`; lowercase macOS bundle id checked in `Info.plist`/cask zap paths/`build-app.sh` and recorded in `docs/MACOS.md`/`packaging/macos/README.md`; P1/P2 acceptance matrix/runbook markers, all six `P1-1`..`P1-6` and `P2-1`..`P2-6` rows/sections with expected-result/evidence fields and P2 UNVERIFIED markers checked; cask template render/SHA checks; `release-macos.yml` action full-SHA/no-secrets/reference checks and YAML parse when PyYAML available; `build-app.sh` dummy assembly with rendered Info.plist assertions; pure-Rust macOS decision-module unit tests (`cargo test -p lumina-platform --locked`) via `#[cfg(any(target_os = "macos", test))]`, including P2 Now Playing publisher edge cases and Item 17 menu bar/notification/power pure tests | `packaging/macos/validate-static.sh` (documented in `packaging/macos/README.md`); release workflow also calls it; pure module tests run on Linux/Windows | **Verified on Linux** for the packaging skeleton, unsigned workflow static checks (Item 104/PR #71), bundle-id/P1/P2 documentation checks (Item 116/127) and pure macOS modules (see PR #17/#20/#23 validation evidence and Item 127 local results); Ruby is absent locally so rendered cask Ruby syntax is unverified; `shellcheck`/`plutil`/`lipo`/`hdiutil` are unavailable on Linux |
-| (b) GitHub macOS CI compile/unit/headless-SW | `cargo check/test` on macOS runner, including headless software-renderer playback tests for `lumina-platform` and `lumina-backend-mpv` plus macOS-target native adapter unit tests (`now_playing_native` dispatch/track-slot, idle/always-on-top, menu-bar command/label mapping, notification install/shutdown idempotence, power strategy mapping); `.github/workflows/release-macos.yml` is a manual `workflow_dispatch` unsigned packaging skeleton (not yet dispatched); no `lumina-app` tests or shared-workflow packaging smoke | `.github/workflows/cross-platform.yml` macOS job on `macos-15` (PR #14, extended by PR #32 `6b12114`): `cargo check --workspace --all-targets --locked`; Homebrew `mpv`/`ffmpeg`; `LUMINA_RENDERER=sw` + `LIBRARY_PATH`/`DYLD_FALLBACK_LIBRARY_PATH=$HOMEBREW_PREFIX/lib` running `cargo test -p lumina-platform --locked` and `cargo test -p lumina-backend-mpv --locked`. `.github/workflows/release-macos.yml` (Item 104/PR #71) statically validates packaging metadata then builds/uploads unsigned `.app` zip + DMG artifacts on `macos-15`; no secrets/signing/release publication | **Verified on macOS CI** (recorded at `main` `61864be`, `Cross-platform compile` run 50293649574 on 2026-12-18): the macOS compile check job passed including `Cargo test headless (macOS)`; `CI`, `Quality gates` and `OHOS compile` also passed for that push. At `d7af6df` (PR #104) `CI`, `Quality gates` and `OHOS compile` passed; its `Cross-platform compile` run was still in progress at refresh time (re-check the current head run). `lumina-app` tests, `build-app.sh`/`build-dmg.sh` smoke on macOS and GPU/Metal/VideoToolbox hardware behavior remain unverified on CI (`build-dmg.sh`/`sign-and-notarize.sh` were only syntax/help/refusal-checked on Linux). The unsigned `release-macos.yml` skeleton has not been dispatched on a macOS runner, so its packaging/DMG/artifact steps are unverified. Watch the headless suite for historical rotation-test flakiness (`e9a98bd`). |
-| (c) Owner manual checklist on real Mac | P1-1..P1-6 and P2-1..P2-6 acceptance runbooks (open file/URL, playback controls, audio/subtitle track selection, settings persistence, fullscreen, playlist; subtitles, library, history/playlists, theme/i18n, Mini Player, Now Playing/media-key session), GUI launch, SW rendering, menu bar Show/Hide/play/next/prev/quit (implemented module, runtime unverified), idle inhibition, always-on-top, Apple Event file open/single instance/LaunchServices, CLI IPC forwarding, notifications permission/delivery/click behavior, native suspend/lock-screen/shutdown actions, VideoToolbox decode, deferred CGL/PBO or zero-copy GPU rendering, and Gatekeeper launch of the notarized DMG | Owner hardware checklist and P1/P2 acceptance runbooks (see [P1 manual verification runbook](#p1-manual-verification-runbook-owner-mac-unverified), [P2 manual verification runbook](#p2-manual-verification-runbook-owner-mac-unverified) and [macOS verification checklist](#macos-verification-checklist) below) | **Unverified/deferred**: owner has no Mac hardware and signing credentials are held by the owner; all runtime checks await a Mac |
+| (b) GitHub macOS CI compile/unit/headless-SW | `cargo check/test` on macOS runner, including headless software-renderer playback tests for `lumina-platform` and `lumina-backend-mpv` plus macOS-target native adapter unit tests (`now_playing_native` dispatch/track-slot, idle/always-on-top, menu-bar command/label mapping, notification install/shutdown idempotence, power strategy mapping); Item 37 adds pure `macos::render_policy` tests that also run on Windows/Linux, while `renderer_macos.rs` is Apple-target harness type-checked only until Chord wiring lands; `.github/workflows/release-macos.yml` is a manual `workflow_dispatch` unsigned packaging skeleton (not yet dispatched); no `lumina-app` tests or shared-workflow packaging smoke | `.github/workflows/cross-platform.yml` macOS job on `macos-15` (PR #14, extended by PR #32 `6b12114`): `cargo check --workspace --all-targets --locked`; Homebrew `mpv`/`ffmpeg`; `LUMINA_RENDERER=sw` + `LIBRARY_PATH`/`DYLD_FALLBACK_LIBRARY_PATH=$HOMEBREW_PREFIX/lib` running `cargo test -p lumina-platform --locked` and `cargo test -p lumina-backend-mpv --locked`. `.github/workflows/release-macos.yml` (Item 104/PR #71) statically validates packaging metadata then builds/uploads unsigned `.app` zip + DMG artifacts on `macos-15`; no secrets/signing/release publication | **Verified on macOS CI** (recorded at `main` `61864be`, `Cross-platform compile` run 50293649574 on 2026-12-18): the macOS compile check job passed including `Cargo test headless (macOS)`; `CI`, `Quality gates` and `OHOS compile` also passed for that push. At `d7af6df` (PR #104) `CI`, `Quality gates` and `OHOS compile` passed; its `Cross-platform compile` run was still in progress at refresh time (re-check the current head run). `lumina-app` tests, `build-app.sh`/`build-dmg.sh` smoke on macOS and GPU/Metal/VideoToolbox hardware behavior remain unverified on CI (`build-dmg.sh`/`sign-and-notarize.sh` were only syntax/help/refusal-checked on Linux). The unsigned `release-macos.yml` skeleton has not been dispatched on a macOS runner, so its packaging/DMG/artifact steps are unverified. Watch the headless suite for historical rotation-test flakiness (`e9a98bd`). On the Item 37 PR head, `renderer_macos.rs` is not in the cargo module graph until the Chord wiring lands and its real-Mac HDR/EDR/VideoToolbox behavior is unverified. |
+| (c) Owner manual checklist on real Mac | P1-1..P1-6 and P2-1..P2-6 acceptance runbooks (open file/URL, playback controls, audio/subtitle track selection, settings persistence, fullscreen, playlist; subtitles, library, history/playlists, theme/i18n, Mini Player, Now Playing/media-key session), GUI launch, SW rendering, menu bar Show/Hide/play/next/prev/quit (implemented module, runtime unverified), idle inhibition, always-on-top, Apple Event file open/single instance/LaunchServices, CLI IPC forwarding, notifications permission/delivery/click behavior, native suspend/lock-screen/shutdown actions, VideoToolbox decode, Item 37 `renderer_macos.rs` HDR/EDR/Metal/IOSurface presentation and tone-map fallback (implemented module, runtime UNVERIFIED; shared wiring pending), deferred GPUI EDR layer/zero-copy GPU rendering, and Gatekeeper launch of the notarized DMG | Owner hardware checklist and P1/P2 acceptance runbooks (see [P1 manual verification runbook](#p1-manual-verification-runbook-owner-mac-unverified), [P2 manual verification runbook](#p2-manual-verification-runbook-owner-mac-unverified) and [macOS verification checklist](#macos-verification-checklist) below) | **Unverified/deferred**: owner has no Mac hardware and signing credentials are held by the owner; all runtime checks await a Mac |
 
 Explicitly unverified items: interactive macOS GUI/GPUI window creation and
 client titlebar behavior; all P1-1..P1-6 runtime acceptance flows (open
@@ -927,7 +1169,8 @@ library scanning/filtering/playback/persistence, history/playlists/M3U,
 theme/i18n switching and macOS system locale/appearance behavior, Mini Player
 controls/restore/fullscreen interaction, Control Center/Now Playing/media-key
 session updates and cleanup); `rfd` dialogs on macOS; VideoToolbox hardware decode and `hwdec-current` values;
-Metal/CGL/PBO GPU rendering (deferred) and GPU/color/HDR behavior; menu bar
+Item 37 `renderer_macos.rs` compilation on cargo until shared Chord wiring lands, real-Mac Metal/EDR rendering, IOSurface/Metal handoff, 10-bit P010 VideoToolbox-copy decode, `CAMetalLayer` EDR/PQ/HLG metadata and GPU/color/HDR behavior;
+menu bar
 `NSStatusItem` appearance/actions (Tiller module implemented, runtime
 unverified; shared update wiring pending); macOS notifications
 (`NSUserNotificationCenter` adapter implemented, runtime permission/delivery
@@ -1165,13 +1408,14 @@ and [P2 acceptance evidence log](#p2-acceptance-evidence-log-fill-on-a-real-mac)
 > at refresh time), and CI does not validate GPU/Metal/VideoToolbox
 > hardware behavior or interactive P1/P2 flows.
 >
-> **M2 decision:** keep SW + VideoToolbox-copy as the shipping macOS baseline.
-> CGL headless OpenGL FBO + double-buffered PBO readback is the next candidate
-> macOS GPU renderer but is deferred pending a real-Mac prototype; true
-> zero-copy (libmpv `CVPixelBuffer` -> `gpui::surface()`) is deferred. No GPUI
-> patch for v1; SDR BGRA8 first; 4K60 and HDR/10-bit and GPUI forks are out of
-> v1 scope pending a later owner decision; CPU PBO readback is acceptable for
-> the first macOS GPU renderer.
+> **M2 decision (baseline retained; Item 37 adds the Metal/EDR path):** keep
+> SW + VideoToolbox-copy as the shipping macOS baseline/fallback. Item 37
+> implements the Tiller-owned macOS GPU/HDR module
+> (`renderer_macos.rs` + pure `render_policy.rs`) with OpenGL/IOSurface ->
+> Metal EDR presentation, pending the Chord/Compass shared wiring and real-Mac
+> validation; true zero-copy (libmpv `CVPixelBuffer` -> `gpui::surface()`) and
+> GPUI fork/4K60 work remain deferred. Real-Mac runtime behavior for the new
+> renderer stays **UNVERIFIED**.
 
 - **Item 60** (Compass macOS dispatch wiring, PR #30) is **merged on `main`**
   (`cdd62c3`); runtime checks below still await a Mac.
@@ -1181,10 +1425,17 @@ and [P2 acceptance evidence log](#p2-acceptance-evidence-log-fill-on-a-real-mac)
 - **Item 104 / PR #71** packaging and unsigned release skeleton is **merged on
   `main`** (`10bbbdb`); **Item 116** adds the P1 acceptance matrix/runbook,
   lowercase macOS bundle id and static consistency checks in this refresh.
+- **Item 37** adds the Tiller-owned macOS GPU/HDR renderer implementation
+  (`crates/lumina-backend-mpv/src/renderer_macos.rs`) and host-tested policy
+  (`crates/lumina-platform/src/macos/render_policy.rs`); shared Chord/Compass
+  wiring (module declaration, target dependency, `RendererKind::Metal` arms)
+  is pending and the native module is not compiled by cargo on the PR head.
+  Real-Mac HDR/EDR/Metal/VideoToolbox runtime is UNVERIFIED.
 - **Planned / deferred** marks work with no implementation on `main` yet
-  (macOS GPU renderer, packaging/signing runtime); menu bar, notifications and
-  native power actions have Tiller-owned implementations on the Item 17 branch
-  (runtime UNVERIFIED; shared wiring requests pending).
+  (packaging/signing runtime; GPUI EDR layer integration and true zero-copy);
+  menu bar, notifications and native power actions have Tiller-owned
+  implementations on the Item 17 branch (runtime UNVERIFIED; shared wiring
+  requests pending).
 
 `HwDecMode::VideoToolbox` (`videotoolbox-copy` in libmpv), the static
 `PlaybackBackend::hwdec_capabilities()` query and the Item 61 UI
@@ -1231,12 +1482,27 @@ CI, but every interactive/hardware macOS runtime result below remains pending.
   macOS (`AutoSafe`, `VideoToolbox`, `Off` under v1 static reporting), and that
   an unsupported persisted config mode (for example `vaapi`, `nvdec`,
   `vulkan`) takes the agreed fallback and remains playable.
-- [ ] **[Deferred] CGL/GPU renderer prototype:** only after a real-Mac
-  prototype of CGL headless OpenGL FBO + double-buffered PBO readback is
-  approved and implemented, verify GPU rendering, resize/fullscreen,
-  audio/video sync, frame lifetime/`drop_image`, and performance; do not expect
-  a `renderer_macos.rs` module on `main` yet (CGL/PBO and zero-copy are
-  deferred per the M2 decision).
+- [ ] **[Item 37, runtime UNVERIFIED] macOS Metal/EDR renderer:** after the
+  Chord/Compass wiring lands and on a real Mac, verify `renderer_macos.rs`
+  compiles/links (OpenGL/IOSurface/Metal/QuartzCore frameworks), falls back to
+  `SwRenderer` when Metal/CGL setup fails, and `LUMINA_RENDERER=sw` still
+  forces software. Verify `LUMINA_MACOS_HDR=auto|sdr|hdr10|hlg|off` selects the
+  expected negotiation/log output, `hwdec=videotoolbox-copy` reports P010/
+  10-bit decode and `hwdec-current`, SDR/HDR10/HLG output appears correctly on
+  SDR and HDR displays (EDR metadata/colorspace), the `NSScreen` EDR/headroom
+  probe behaves on SDR/HDR/multi-display setups, tone-map fallback works when
+  EDR is unavailable or detached, post-setup failures downgrade to SDR or
+  enter fatal state without per-frame loops, attaching and detaching a layer
+  never dereferences a released pointer, `setFramebufferOnly:NO` blit
+  presentation has no black/corrupt frames or leaks, resize/fullscreen/
+  occlusion behaves, and readback BGRA8 frames match the SW renderer. Record evidence in the manual
+  evidence log; until then all of this is UNVERIFIED.
+- [ ] **[Deferred] GPUI EDR layer + true zero-copy:** attaching the Metal EDR
+  layer to the GPUI canvas and true zero-copy (`CVPixelBuffer` ->
+  `gpui::surface()`) remain deferred and require Compass/Prism contract and
+  UI changes; 4K60 remains a later owner decision. CGL/OpenGL FBO + PBO
+  prototype work is superseded by the Item 37 Metal/EDR implementation for
+  planning, but real-Mac performance/behavior is still unverified.
 
 > **v1 probe decision:** `hwdec_capabilities()` is static cfg reporting
 > (`[AutoSafe, VideoToolbox, Off]` on macOS) plus `AutoSafe` libmpv fallback; a
@@ -1429,9 +1695,13 @@ recording the evidence in the [P2 acceptance evidence log](#p2-acceptance-eviden
    after all bundled dylibs are signed with the same Team ID; App Sandbox is
    assumed permanently out of scope for a player that opens arbitrary paths and
    spawns helpers.
-5. **HDR / 4K60 later decision:** v1 is SDR BGRA8 with SW + VideoToolbox-copy;
-   whether/when to pursue 4K60, HDR/10-bit or a GPUI fork remains a later owner
-   decision (CGL/PBO GPU renderer prototype deferred pending Mac).
+5. **HDR / 4K60 later decision:** Item 37 implements the macOS Metal/EDR
+   renderer (`renderer_macos.rs` + pure `render_policy.rs`) with
+   VideoToolbox-copy 10-bit decode negotiation, PQ/HLG output and SDR
+   tone-map fallback; its shared wiring and real-Mac validation are pending and
+   all runtime behavior remains UNVERIFIED. Whether/when to pursue true
+   zero-copy, GPUI EDR layer wiring, 4K60 or a GPUI fork remains a later owner
+   decision.
 6. **Notifications:** the Item 17 branch implements lazy track notifications
    with legacy `NSUserNotificationCenter` (no new dependency); decide whether
    to migrate to `UNUserNotificationCenter` by adding `objc2-user-notifications`
@@ -1489,12 +1759,15 @@ recording the evidence in the [P2 acceptance evidence log](#p2-acceptance-eviden
 - **P2 — renderer and hardware decode (roadmap slice; distinct from the Item
   127 P2 acceptance matrix/runbook above):** `HwDecMode::VideoToolbox`, static
   capability reporting (PR #23) and UI/controller/config/snapshot capability
-  filtering (PR #46) are merged; SW + VideoToolbox-copy is the shipping
-  baseline. Remaining: verify the SW + `auto-safe`/`videotoolbox-copy` baseline
-  on real Mac hardware; prototype CGL headless OpenGL FBO + double-buffered PBO
-  readback only when a Mac is available and the owner approves moving beyond
-  the deferred state; keep true zero-copy, 4K60, HDR/10-bit and GPUI forks out
-  of v1; no `renderer_macos.rs` exists yet.
+  filtering (PR #46) are merged. Item 37 adds `renderer_macos.rs` (OpenGL FBO
+  + IOSurface -> Metal EDR, `videotoolbox-copy` 10-bit negotiation, HDR10/HLG
+  and SDR tone-map fallback) and pure `render_policy.rs` host tests; the
+  Chord/Compass macOS wiring request (module declaration, target dependency,
+  `RendererKind::Metal`/`create_renderer` hook) is pending, so cargo/CI on
+  the PR head still uses SW. Remaining: land the Chord wiring, run the real-Mac
+  HDR/EDR/VideoToolbox verification checklist, attach a UI `CAMetalLayer` for
+  on-screen EDR when approved, and keep true zero-copy/4K60/GPUI forks as
+  later owner decisions.
 - **P3 — bundle, sign and release:** packaging skeleton and unsigned
   `release-macos.yml` skeleton (Item 104/PR #71) exist; owner-approved defaults
   are min macOS `13.0`, arm64-first, pinned libmpv + non-system codec dylibs in
@@ -1523,9 +1796,13 @@ recording the evidence in the [P2 acceptance evidence log](#p2-acceptance-eviden
   `PlatformError`, Linux-only module gates and remaining non-Linux stubs.
 - `crates/lumina-platform/src/macos/` — pure decision modules
   (`now_playing.rs`, `idle_inhibit.rs`, `always_on_top.rs`, `open_file.rs`,
-  `menu_bar.rs`, `notifications.rs`, `power.rs`), native adapters
-  (`*_native.rs`, including `menu_bar_native.rs`, `notifications_native.rs`,
-  `power_native.rs`) and `README.md`.
+  `menu_bar.rs`, `notifications.rs`, `power.rs`, `render_policy.rs`), native
+  adapters (`*_native.rs`, including `menu_bar_native.rs`,
+  `notifications_native.rs`, `power_native.rs`) and `README.md`.
+- `crates/lumina-backend-mpv/src/renderer_macos.rs` — Item 37 macOS
+  VideoToolbox-copy + IOSurface/Metal EDR renderer (Apple-target harness
+  type-checked; not compiled by cargo on the Item 37 PR head until the shared
+  module/manifest/engine hook wiring lands; real-Mac runtime UNVERIFIED).
 - `crates/lumina-platform/src/ipc.rs` — shared `IpcRequest`, Unix socket
   transport and non-Unix stubs.
 - `crates/lumina-platform/src/power.rs` — `PowerAction` and non-Linux/Windows
@@ -1540,8 +1817,9 @@ recording the evidence in the [P2 acceptance evidence log](#p2-acceptance-eviden
 - `crates/lumina-core/src/process.rs`, `export.rs`, `stream.rs` —
   PATH-independent macOS helper lookup, `ffmpeg_path`/`ytdl_path` overrides.
 - `crates/lumina-backend-mpv/src/lib.rs`, `src/engine/mod.rs` — renderer
-  gating, software fallback and `platform_hwdec_capabilities()`; no
-  `renderer_macos.rs` on `main`.
+  gating, software fallback and `platform_hwdec_capabilities()`; shared
+  `renderer_macos` module declaration/dependency/`RendererKind::Metal` wiring
+  is requested from Chord/Compass and not present on the Item 37 PR head.
 - `crates/lumina-app/src/main.rs`, `Cargo.toml`,
   `crates/lumina-app/src/macos.rs` — startup wiring, IPC and GPUI
   open/reopen hooks.

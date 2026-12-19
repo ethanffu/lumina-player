@@ -216,6 +216,31 @@ fn media_info_sections(
         )
     };
     let enabled = |value: bool| t(if value { Key::On } else { Key::Off });
+    let supports = |feature: BackendFeature| {
+        capabilities::supports_feature_with_parity(&snapshot.capabilities, None, feature)
+    };
+    let mut video_rows = vec![
+        (t(Key::InfoVideoCodec), media_info_value(&stats.video_codec)),
+        (t(Key::InfoResolution), media_info_resolution(snapshot)),
+        (
+            t(Key::InfoPixelFormat),
+            media_info_value(&stats.pixel_format),
+        ),
+        (t(Key::InfoFps), fps),
+        (t(Key::InfoVideoBitrate), video_bitrate),
+        (t(Key::InfoColorHdr), media_info_color_hdr(snapshot)),
+        (t(Key::InfoHwDec), media_info_value(&hwdec)),
+        (t(Key::InfoRenderer), renderer),
+    ];
+    if supports(BackendFeature::Deband) {
+        video_rows.push((t(Key::InfoDeband), enabled(snapshot.deband)));
+    }
+    if supports(BackendFeature::Interpolation) {
+        video_rows.push((t(Key::InfoInterpolation), enabled(snapshot.interpolation)));
+    }
+    if supports(BackendFeature::GlslShaders) {
+        video_rows.push((t(Key::InfoShaders), shaders));
+    }
 
     vec![
         (
@@ -251,25 +276,7 @@ fn media_info_sections(
                 ),
             ],
         ),
-        (
-            t(Key::InfoVideo),
-            vec![
-                (t(Key::InfoVideoCodec), media_info_value(&stats.video_codec)),
-                (t(Key::InfoResolution), media_info_resolution(snapshot)),
-                (
-                    t(Key::InfoPixelFormat),
-                    media_info_value(&stats.pixel_format),
-                ),
-                (t(Key::InfoFps), fps),
-                (t(Key::InfoVideoBitrate), video_bitrate),
-                (t(Key::InfoColorHdr), media_info_color_hdr(snapshot)),
-                (t(Key::InfoHwDec), media_info_value(&hwdec)),
-                (t(Key::InfoRenderer), renderer),
-                (t(Key::InfoDeband), enabled(snapshot.deband)),
-                (t(Key::InfoInterpolation), enabled(snapshot.interpolation)),
-                (t(Key::InfoShaders), shaders),
-            ],
-        ),
+        (t(Key::InfoVideo), video_rows),
         (
             t(Key::InfoAudio),
             vec![
@@ -2970,6 +2977,38 @@ mod tests {
         assert!(zh.contains("[常规]"));
         assert!(zh.contains("[音频]"));
         assert!(zh.contains("1920×1080"));
+    }
+
+    #[test]
+    fn media_info_omits_unsupported_processing_rows() {
+        let mut snapshot = PlayerSnapshot {
+            title: "Example".into(),
+            deband: true,
+            interpolation: true,
+            active_shaders: vec!["/tmp/a.glsl".into()],
+            ..PlayerSnapshot::default()
+        };
+        snapshot.capabilities.features.retain(|feature| {
+            !matches!(
+                feature,
+                BackendFeature::Deband
+                    | BackendFeature::Interpolation
+                    | BackendFeature::GlslShaders
+            )
+        });
+        let report = format_media_info_plain(&snapshot, Locale::En);
+        assert!(report.contains("Example"), "report:\n{report}");
+        for hidden in [
+            "Debanding:",
+            "Motion interpolation:",
+            "GLSL shaders:",
+            "/tmp/a.glsl",
+        ] {
+            assert!(
+                !report.contains(hidden),
+                "unexpected {hidden:?} in:\n{report}"
+            );
+        }
     }
 
     #[test]

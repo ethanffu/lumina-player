@@ -38,6 +38,8 @@ pub mod visualizer;
 // --- Subtitle Study Tools ---
 pub mod sub_search;
 pub mod subtitles;
+#[cfg(windows)]
+mod windows_acl;
 
 pub use backend::{
     AUDIO_DELAY_STEP_SECS, AspectRatio, AudioChannelMix, AudioDeviceInfo, AudioEqPreset,

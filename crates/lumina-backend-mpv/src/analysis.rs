@@ -6,13 +6,20 @@
 //! the auxiliary decoder; the main playback audio output is never touched or
 //! blocked. If FIFO creation, libmpv initialization or decoding fails the
 //! worker simply idles and the [`AudioAnalysisExchange`] stays inactive.
+//!
+//! Unix targets use a POSIX FIFO (`mkfifo`). Windows targets use a byte-mode
+//! named pipe (`\\.\pipe\lumina-vis-...`) with the same pacing and command
+//! surface, exposed through [`crate::engine::PcmAnalysisHook`]. Remaining
+//! targets keep the inert no-op `AnalysisControl`. Windows named-pipe runtime
+//! behavior is compile-checked in CI but verified only on a Windows host.
 
-#[cfg(unix)]
+#[cfg(any(target_os = "windows", test))]
+fn windows_pipe_name(pid: u32, unique: u64) -> String {
+    format!(r"\\.\pipe\lumina-vis-{pid}-{unique}")
+}
+
+#[cfg(any(unix, windows))]
 mod imp {
-    use std::ffi::CString;
-    use std::path::PathBuf;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::thread::{self, JoinHandle};
     use std::time::{Duration, Instant};
 
@@ -26,9 +33,13 @@ mod imp {
     const TICK: Duration = Duration::from_millis(16);
     const MAX_CREDIT_FRAMES: f32 = SAMPLE_RATE as f32 / 4.0;
     const MAX_READ_BYTES: usize = 16 * 1024;
-    const PIPE_SIZE: i32 = 4096;
 
-    static FIFO_COUNTER: AtomicU64 = AtomicU64::new(0);
+    #[cfg(unix)]
+    use unix_fifo as fifo_impl;
+    #[cfg(windows)]
+    use windows_fifo as fifo_impl;
+
+    use fifo_impl::Fifo;
 
     pub(crate) enum AnalysisCommand {
         Load {
@@ -45,6 +56,11 @@ mod imp {
     }
 
     /// Handle used by the engine thread to steer the auxiliary analyzer.
+    ///
+    /// The inherent methods below mirror [`crate::engine::PcmAnalysisHook`],
+    /// which is implemented for this type in `engine/hooks.rs`; both the Unix
+    /// FIFO worker and the Windows named-pipe worker share this control
+    /// surface.
     pub(crate) struct AnalysisControl {
         tx: Sender<AnalysisCommand>,
         thread: Option<JoinHandle<()>>,
@@ -116,157 +132,8 @@ mod imp {
         }
     }
 
-    struct Fifo {
-        path: PathBuf,
-        fd: i32,
-    }
-
-    impl Fifo {
-        fn create() -> Result<Self, String> {
-            let unique = FIFO_COUNTER.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir()
-                .join(format!("lumina-vis-{}-{unique}.fifo", std::process::id()));
-            let _ = std::fs::remove_file(&path);
-            let c_path = CString::new(path.to_string_lossy().as_bytes())
-                .map_err(|_| "FIFO path contains NUL".to_string())?;
-            // SAFETY: valid NUL-terminated path string.
-            let result = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
-            if result != 0 {
-                return Err(std::io::Error::last_os_error().to_string());
-            }
-            // O_RDWR keeps a writer reference so the helper mpv never blocks on
-            // open and reads become EAGAIN instead of EOF. O_CLOEXEC prevents
-            // the descriptor leaking into child processes.
-            // SAFETY: valid path string and flags.
-            let fd = unsafe {
-                libc::open(
-                    c_path.as_ptr(),
-                    libc::O_RDWR | libc::O_NONBLOCK | libc::O_CLOEXEC,
-                )
-            };
-            if fd < 0 {
-                let err = std::io::Error::last_os_error().to_string();
-                let _ = std::fs::remove_file(&path);
-                return Err(err);
-            }
-            #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
-            {
-                // Small pipe buffer keeps visualizer latency low (~21 ms).
-                // SAFETY: valid fd and F_SETPIPE_SZ accepts an int.
-                unsafe {
-                    libc::fcntl(fd, libc::F_SETPIPE_SZ, PIPE_SIZE);
-                }
-            }
-            Ok(Self { path, fd })
-        }
-
-        fn path_string(&self) -> String {
-            self.path.to_string_lossy().into_owned()
-        }
-
-        fn read_available(&self, budget: usize, out: &mut Vec<u8>) -> usize {
-            if budget == 0 {
-                return 0;
-            }
-            let mut read_total = 0usize;
-            let mut scratch = [0u8; 4096];
-            while read_total < budget {
-                let want = (budget - read_total).min(scratch.len());
-                // SAFETY: valid fd, buffer pointer and length.
-                let n = unsafe {
-                    libc::read(self.fd, scratch.as_mut_ptr().cast::<libc::c_void>(), want)
-                };
-                if n > 0 {
-                    let n = n as usize;
-                    out.extend_from_slice(&scratch[..n]);
-                    read_total += n;
-                } else {
-                    // EOF, EAGAIN (aux decoder has not produced data yet) or
-                    // EINTR: stop this non-blocking read for the current tick.
-                    break;
-                }
-            }
-            read_total
-        }
-
-        fn drain(&self) {
-            let mut scratch = [0u8; 4096];
-            loop {
-                // SAFETY: valid fd, buffer pointer and length.
-                let n = unsafe {
-                    libc::read(
-                        self.fd,
-                        scratch.as_mut_ptr().cast::<libc::c_void>(),
-                        scratch.len(),
-                    )
-                };
-                if n <= 0 {
-                    break;
-                }
-            }
-        }
-
-        /// Run a synchronous auxiliary libmpv command while a helper thread
-        /// continuously drains the FIFO. The auxiliary decoder may be blocked
-        /// writing to a full FIFO; draining lets its core process the command
-        /// instead of deadlocking. Any buffered audio is discarded afterwards
-        /// by the caller as part of the control transition.
-        fn with_drain<R>(&self, command: impl FnOnce() -> R) -> R {
-            struct DrainGuard {
-                stop: Arc<AtomicBool>,
-                handle: Option<JoinHandle<()>>,
-            }
-
-            impl Drop for DrainGuard {
-                fn drop(&mut self) {
-                    self.stop.store(true, Ordering::Relaxed);
-                    if let Some(handle) = self.handle.take() {
-                        let _ = handle.join();
-                    }
-                }
-            }
-
-            let stop = Arc::new(AtomicBool::new(false));
-            let stop_drain = stop.clone();
-            let fd = self.fd;
-            let drainer = thread::spawn(move || {
-                let mut scratch = [0u8; 4096];
-                while !stop_drain.load(Ordering::Relaxed) {
-                    // SAFETY: valid fd, buffer pointer and length.
-                    let n = unsafe {
-                        libc::read(
-                            fd,
-                            scratch.as_mut_ptr().cast::<libc::c_void>(),
-                            scratch.len(),
-                        )
-                    };
-                    if n <= 0 {
-                        thread::sleep(Duration::from_micros(250));
-                    }
-                }
-            });
-            let guard = DrainGuard {
-                stop,
-                handle: Some(drainer),
-            };
-            let result = command();
-            drop(guard);
-            result
-        }
-    }
-
-    impl Drop for Fifo {
-        fn drop(&mut self) {
-            // SAFETY: fd opened by this struct.
-            unsafe {
-                libc::close(self.fd);
-            }
-            let _ = std::fs::remove_file(&self.path);
-        }
-    }
-
     struct AnalyzerSession {
-        // `mpv` must be destroyed while the FIFO reader is still open; the
+        // `mpv` must be destroyed while the pipe reader is still open; the
         // explicit Drop impl below uses `Fifo::with_drain` to do so.
         mpv: Option<Mpv>,
         fifo: Option<Fifo>,
@@ -402,6 +269,12 @@ mod imp {
                     self.stop(exchange);
                     if !self.ensure_backend() {
                         return;
+                    }
+                    // On Windows this re-arms the named-pipe listener before
+                    // libmpv opens `ao-pcm-file` for the new source. Unix uses
+                    // a persistent O_RDWR FIFO descriptor and does nothing.
+                    if let Some(fifo) = &self.fifo {
+                        fifo.prepare_for_load();
                     }
                     let start_arg = (start_secs > 0.05).then(|| format!("start=+{start_secs:.3}"));
                     let mut load_failed = false;
@@ -581,6 +454,631 @@ mod imp {
         }
     }
 
+    /// Unix FIFO transport: a named pipe created with `mkfifo` and held open
+    /// `O_RDWR | O_NONBLOCK` so libmpv can reopen it across loads without the
+    /// reader observing EOF, while reads drain only at playback pace.
+    #[cfg(unix)]
+    mod unix_fifo {
+        use std::ffi::CString;
+        use std::path::PathBuf;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+        use std::thread::{self, JoinHandle};
+        use std::time::Duration;
+
+        const PIPE_SIZE: i32 = 4096;
+
+        static FIFO_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+        pub(super) struct Fifo {
+            path: PathBuf,
+            fd: i32,
+        }
+
+        impl Fifo {
+            pub(super) fn create() -> Result<Self, String> {
+                let unique = FIFO_COUNTER.fetch_add(1, Ordering::Relaxed);
+                let path = std::env::temp_dir()
+                    .join(format!("lumina-vis-{}-{unique}.fifo", std::process::id()));
+                let _ = std::fs::remove_file(&path);
+                let c_path = CString::new(path.to_string_lossy().as_bytes())
+                    .map_err(|_| "FIFO path contains NUL".to_string())?;
+                // SAFETY: valid NUL-terminated path string.
+                let result = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
+                if result != 0 {
+                    return Err(std::io::Error::last_os_error().to_string());
+                }
+                // O_RDWR keeps a writer reference so the helper mpv never blocks on
+                // open and reads become EAGAIN instead of EOF. O_CLOEXEC prevents
+                // the descriptor leaking into child processes.
+                // SAFETY: valid path string and flags.
+                let fd = unsafe {
+                    libc::open(
+                        c_path.as_ptr(),
+                        libc::O_RDWR | libc::O_NONBLOCK | libc::O_CLOEXEC,
+                    )
+                };
+                if fd < 0 {
+                    let err = std::io::Error::last_os_error().to_string();
+                    let _ = std::fs::remove_file(&path);
+                    return Err(err);
+                }
+                #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+                {
+                    // Small pipe buffer keeps visualizer latency low (~21 ms).
+                    // SAFETY: valid fd and F_SETPIPE_SZ accepts an int.
+                    unsafe {
+                        libc::fcntl(fd, libc::F_SETPIPE_SZ, PIPE_SIZE);
+                    }
+                }
+                Ok(Self { path, fd })
+            }
+
+            pub(super) fn path_string(&self) -> String {
+                self.path.to_string_lossy().into_owned()
+            }
+
+            pub(super) fn prepare_for_load(&self) {}
+
+            pub(super) fn read_available(&self, budget: usize, out: &mut Vec<u8>) -> usize {
+                if budget == 0 {
+                    return 0;
+                }
+                let mut read_total = 0usize;
+                let mut scratch = [0u8; 4096];
+                while read_total < budget {
+                    let want = (budget - read_total).min(scratch.len());
+                    // SAFETY: valid fd, buffer pointer and length.
+                    let n = unsafe {
+                        libc::read(self.fd, scratch.as_mut_ptr().cast::<libc::c_void>(), want)
+                    };
+                    if n > 0 {
+                        let n = n as usize;
+                        out.extend_from_slice(&scratch[..n]);
+                        read_total += n;
+                    } else {
+                        // EOF, EAGAIN (aux decoder has not produced data yet) or
+                        // EINTR: stop this non-blocking read for the current tick.
+                        break;
+                    }
+                }
+                read_total
+            }
+
+            pub(super) fn drain(&self) {
+                let mut scratch = [0u8; 4096];
+                loop {
+                    // SAFETY: valid fd, buffer pointer and length.
+                    let n = unsafe {
+                        libc::read(
+                            self.fd,
+                            scratch.as_mut_ptr().cast::<libc::c_void>(),
+                            scratch.len(),
+                        )
+                    };
+                    if n <= 0 {
+                        break;
+                    }
+                }
+            }
+
+            /// Run a synchronous auxiliary libmpv command while a helper thread
+            /// continuously drains the FIFO. The auxiliary decoder may be blocked
+            /// writing to a full FIFO; draining lets its core process the command
+            /// instead of deadlocking. Any buffered audio is discarded afterwards
+            /// by the caller as part of the control transition.
+            pub(super) fn with_drain<R>(&self, command: impl FnOnce() -> R) -> R {
+                struct DrainGuard {
+                    stop: Arc<AtomicBool>,
+                    handle: Option<JoinHandle<()>>,
+                }
+
+                impl Drop for DrainGuard {
+                    fn drop(&mut self) {
+                        self.stop.store(true, Ordering::Relaxed);
+                        if let Some(handle) = self.handle.take() {
+                            let _ = handle.join();
+                        }
+                    }
+                }
+
+                let stop = Arc::new(AtomicBool::new(false));
+                let stop_drain = stop.clone();
+                let fd = self.fd;
+                let drainer = thread::spawn(move || {
+                    let mut scratch = [0u8; 4096];
+                    while !stop_drain.load(Ordering::Relaxed) {
+                        // SAFETY: valid fd, buffer pointer and length.
+                        let n = unsafe {
+                            libc::read(
+                                fd,
+                                scratch.as_mut_ptr().cast::<libc::c_void>(),
+                                scratch.len(),
+                            )
+                        };
+                        if n <= 0 {
+                            thread::sleep(Duration::from_micros(250));
+                        }
+                    }
+                });
+                let guard = DrainGuard {
+                    stop,
+                    handle: Some(drainer),
+                };
+                let result = command();
+                drop(guard);
+                result
+            }
+        }
+
+        impl Drop for Fifo {
+            fn drop(&mut self) {
+                // SAFETY: fd opened by this struct.
+                unsafe {
+                    libc::close(self.fd);
+                }
+                let _ = std::fs::remove_file(&self.path);
+            }
+        }
+    }
+
+    /// Windows named-pipe transport. libmpv's `ao=pcm` output is pointed at a
+    /// byte-mode `\\.\pipe\...` path created here as an overlapped server
+    /// instance; `PeekNamedPipe` plus bounded `ReadFile` calls drain available
+    /// PCM without blocking, and the pipe buffer back-pressures the auxiliary
+    /// decoder exactly like the Unix FIFO. Disconnects are detected and the
+    /// listener is re-armed for the next `loadfile` without tearing down the
+    /// worker.
+    #[cfg(windows)]
+    mod windows_fifo {
+        use std::ffi::{OsStr, c_void};
+        use std::os::windows::ffi::OsStrExt;
+        use std::ptr;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+        use std::thread::{self, JoinHandle};
+        use std::time::Duration;
+
+        use parking_lot::Mutex;
+
+        const PIPE_SIZE: u32 = 4096;
+        const PIPE_ACCESS_DUPLEX: u32 = 0x0000_0003;
+        const FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000;
+        const FILE_FLAG_FIRST_PIPE_INSTANCE: u32 = 0x0008_0000;
+        const PIPE_TYPE_BYTE: u32 = 0x0000_0000;
+        const PIPE_READMODE_BYTE: u32 = 0x0000_0000;
+        const PIPE_WAIT: u32 = 0x0000_0000;
+        const PIPE_REJECT_REMOTE_CLIENTS: u32 = 0x0000_0008;
+        const ERROR_IO_PENDING: i32 = 997;
+        const ERROR_IO_INCOMPLETE: i32 = 996;
+        const ERROR_PIPE_CONNECTED: i32 = 535;
+        const ERROR_BROKEN_PIPE: i32 = 109;
+        const ERROR_NO_DATA: i32 = 232;
+        const ERROR_PIPE_NOT_CONNECTED: i32 = 233;
+
+        static PIPE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+        fn last_error_code() -> i32 {
+            std::io::Error::last_os_error()
+                .raw_os_error()
+                .unwrap_or_default()
+        }
+
+        fn is_disconnect_error(code: i32) -> bool {
+            matches!(
+                code,
+                ERROR_BROKEN_PIPE | ERROR_NO_DATA | ERROR_PIPE_NOT_CONNECTED
+            )
+        }
+
+        #[repr(C)]
+        struct Overlapped {
+            internal: usize,
+            internal_high: usize,
+            offset: u32,
+            offset_high: u32,
+            h_event: isize,
+        }
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn CreateNamedPipeW(
+                lp_name: *const u16,
+                dw_open_mode: u32,
+                dw_pipe_mode: u32,
+                n_max_instances: u32,
+                n_out_buffer_size: u32,
+                n_in_buffer_size: u32,
+                n_default_time_out: u32,
+                lp_security_attributes: *mut c_void,
+            ) -> *mut c_void;
+            fn ConnectNamedPipe(h_named_pipe: *mut c_void, lp_overlapped: *mut Overlapped) -> i32;
+            fn DisconnectNamedPipe(h_named_pipe: *mut c_void) -> i32;
+            fn PeekNamedPipe(
+                h_named_pipe: *mut c_void,
+                lp_buffer: *mut c_void,
+                n_buffer_size: u32,
+                lp_bytes_read: *mut u32,
+                lp_total_bytes_avail: *mut u32,
+                lp_bytes_left_this_message: *mut u32,
+            ) -> i32;
+            fn ReadFile(
+                h_file: *mut c_void,
+                lp_buffer: *mut c_void,
+                n_number_of_bytes_to_read: u32,
+                lp_number_of_bytes_read: *mut u32,
+                lp_overlapped: *mut Overlapped,
+            ) -> i32;
+            fn GetOverlappedResult(
+                h_file: *mut c_void,
+                lp_overlapped: *mut Overlapped,
+                lp_number_of_bytes_transferred: *mut u32,
+                b_wait: i32,
+            ) -> i32;
+            fn CancelIoEx(h_file: *mut c_void, lp_overlapped: *mut Overlapped) -> i32;
+            fn CreateEventW(
+                lp_event_attributes: *mut c_void,
+                b_manual_reset: i32,
+                b_initial_state: i32,
+                lp_name: *const u16,
+            ) -> *mut c_void;
+            fn ResetEvent(h_event: *mut c_void) -> i32;
+            fn CloseHandle(h_object: *mut c_void) -> i32;
+        }
+
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum ConnectState {
+            Disconnected,
+            Pending,
+            Connected,
+        }
+
+        struct PipeInner {
+            handle: isize,
+            event: isize,
+            overlapped: Overlapped,
+            state: ConnectState,
+        }
+
+        impl PipeInner {
+            fn handle(&self) -> *mut c_void {
+                self.handle as *mut c_void
+            }
+
+            fn event(&self) -> *mut c_void {
+                self.event as *mut c_void
+            }
+
+            fn reset_overlapped(&mut self) {
+                self.overlapped = Overlapped {
+                    internal: 0,
+                    internal_high: 0,
+                    offset: 0,
+                    offset_high: 0,
+                    h_event: self.event,
+                };
+                // SAFETY: `event` is a valid auto/manual-reset event handle.
+                unsafe {
+                    ResetEvent(self.event());
+                }
+            }
+
+            fn start_connect(&mut self) {
+                self.reset_overlapped();
+                // SAFETY: valid pipe handle and initialized OVERLAPPED.
+                let ok = unsafe { ConnectNamedPipe(self.handle(), &mut self.overlapped) };
+                if ok != 0 {
+                    self.state = ConnectState::Connected;
+                    return;
+                }
+                let err = last_error_code();
+                if err == ERROR_IO_PENDING {
+                    self.state = ConnectState::Pending;
+                } else if err == ERROR_PIPE_CONNECTED {
+                    self.state = ConnectState::Connected;
+                } else {
+                    self.state = ConnectState::Disconnected;
+                }
+            }
+
+            fn disconnect_and_rearm(&mut self) {
+                // SAFETY: valid pipe handle. DisconnectNamedPipe detaches any
+                // closed client so the single instance can accept a new one.
+                unsafe {
+                    DisconnectNamedPipe(self.handle());
+                }
+                self.state = ConnectState::Disconnected;
+                self.start_connect();
+            }
+
+            fn poll_connect(&mut self) {
+                match self.state {
+                    ConnectState::Connected => {}
+                    ConnectState::Disconnected => self.start_connect(),
+                    ConnectState::Pending => {
+                        let mut transferred = 0u32;
+                        // SAFETY: valid pipe handle and OVERLAPPED from ConnectNamedPipe.
+                        let ok = unsafe {
+                            GetOverlappedResult(
+                                self.handle(),
+                                &mut self.overlapped,
+                                &mut transferred,
+                                0,
+                            )
+                        };
+                        if ok != 0 {
+                            self.state = ConnectState::Connected;
+                        } else if last_error_code() != ERROR_IO_INCOMPLETE {
+                            self.disconnect_and_rearm();
+                        }
+                    }
+                }
+            }
+
+            fn prepare_for_load(&mut self) {
+                match self.state {
+                    ConnectState::Pending => {}
+                    ConnectState::Connected => {
+                        // Detach the previous decoder's pipe client, if any,
+                        // and listen for the next `loadfile` open.
+                        self.disconnect_and_rearm();
+                    }
+                    ConnectState::Disconnected => self.start_connect(),
+                }
+            }
+
+            fn drain_into(&mut self, budget: usize, out: &mut Vec<u8>) -> usize {
+                if budget == 0 {
+                    return 0;
+                }
+                self.poll_connect();
+                if self.state != ConnectState::Connected {
+                    return 0;
+                }
+                let mut read_total = 0usize;
+                let mut scratch = [0u8; 4096];
+                while read_total < budget {
+                    let mut available = 0u32;
+                    // SAFETY: valid pipe handle; zero-sized query with no buffer.
+                    let peek_ok = unsafe {
+                        PeekNamedPipe(
+                            self.handle(),
+                            ptr::null_mut(),
+                            0,
+                            ptr::null_mut(),
+                            &mut available,
+                            ptr::null_mut(),
+                        )
+                    };
+                    if peek_ok == 0 {
+                        let err = last_error_code();
+                        if is_disconnect_error(err) {
+                            self.disconnect_and_rearm();
+                        }
+                        break;
+                    }
+                    if available == 0 {
+                        break;
+                    }
+                    let want = (budget - read_total)
+                        .min(scratch.len())
+                        .min(available as usize);
+                    self.reset_overlapped();
+                    // SAFETY: valid pipe handle, scratch buffer and OVERLAPPED.
+                    let read_ok = unsafe {
+                        ReadFile(
+                            self.handle(),
+                            scratch.as_mut_ptr().cast::<c_void>(),
+                            want as u32,
+                            ptr::null_mut(),
+                            &mut self.overlapped,
+                        )
+                    };
+                    let mut transferred = 0u32;
+                    let ok = if read_ok != 0 {
+                        // SAFETY: overlapped read completed synchronously;
+                        // Query the byte count recorded in OVERLAPPED.
+                        unsafe {
+                            GetOverlappedResult(
+                                self.handle(),
+                                &mut self.overlapped,
+                                &mut transferred,
+                                0,
+                            )
+                        }
+                    } else {
+                        let err = last_error_code();
+                        if err != ERROR_IO_PENDING {
+                            if is_disconnect_error(err) {
+                                self.disconnect_and_rearm();
+                            }
+                            break;
+                        }
+                        // SAFETY: overlapped read is pending; wait for completion.
+                        unsafe {
+                            GetOverlappedResult(
+                                self.handle(),
+                                &mut self.overlapped,
+                                &mut transferred,
+                                1,
+                            )
+                        }
+                    };
+                    if ok == 0 {
+                        let err = last_error_code();
+                        if is_disconnect_error(err) {
+                            self.disconnect_and_rearm();
+                        }
+                        break;
+                    }
+                    if transferred == 0 {
+                        break;
+                    }
+                    let n = transferred as usize;
+                    out.extend_from_slice(&scratch[..n]);
+                    read_total += n;
+                }
+                read_total
+            }
+        }
+
+        impl Drop for PipeInner {
+            fn drop(&mut self) {
+                // SAFETY: cancel any pending overlapped connect and wait for
+                // its completion before releasing the OVERLAPPED storage.
+                unsafe {
+                    if self.state == ConnectState::Pending {
+                        CancelIoEx(self.handle(), &mut self.overlapped);
+                        let mut transferred = 0u32;
+                        GetOverlappedResult(
+                            self.handle(),
+                            &mut self.overlapped,
+                            &mut transferred,
+                            1,
+                        );
+                    }
+                    CloseHandle(self.handle());
+                    CloseHandle(self.event());
+                }
+            }
+        }
+
+        struct Pipe {
+            inner: Mutex<PipeInner>,
+        }
+
+        impl Pipe {
+            fn read_available(&self, budget: usize, out: &mut Vec<u8>) -> usize {
+                self.inner.lock().drain_into(budget, out)
+            }
+
+            fn prepare_for_load(&self) {
+                self.inner.lock().prepare_for_load();
+            }
+        }
+
+        pub(super) struct Fifo {
+            pipe: Arc<Pipe>,
+            name: String,
+        }
+
+        impl Fifo {
+            pub(super) fn create() -> Result<Self, String> {
+                let unique = PIPE_COUNTER.fetch_add(1, Ordering::Relaxed);
+                let name = super::super::windows_pipe_name(std::process::id(), unique);
+                let wide: Vec<u16> = OsStr::new(&name)
+                    .encode_wide()
+                    .chain(std::iter::once(0))
+                    .collect();
+                // SAFETY: valid NUL-terminated UTF-16 name and null security attrs.
+                let raw_handle = unsafe {
+                    CreateNamedPipeW(
+                        wide.as_ptr(),
+                        PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                        PIPE_TYPE_BYTE
+                            | PIPE_READMODE_BYTE
+                            | PIPE_WAIT
+                            | PIPE_REJECT_REMOTE_CLIENTS,
+                        1,
+                        PIPE_SIZE,
+                        PIPE_SIZE,
+                        0,
+                        ptr::null_mut(),
+                    )
+                };
+                if raw_handle.is_null() || raw_handle as isize == -1 {
+                    return Err(std::io::Error::last_os_error().to_string());
+                }
+                // SAFETY: unnamed manual-reset event, initially non-signaled.
+                let raw_event = unsafe { CreateEventW(ptr::null_mut(), 1, 0, ptr::null()) };
+                if raw_event.is_null() {
+                    let err = std::io::Error::last_os_error().to_string();
+                    // SAFETY: handle created above.
+                    unsafe {
+                        CloseHandle(raw_handle);
+                    }
+                    return Err(err);
+                }
+                let inner = PipeInner {
+                    handle: raw_handle as isize,
+                    event: raw_event as isize,
+                    overlapped: Overlapped {
+                        internal: 0,
+                        internal_high: 0,
+                        offset: 0,
+                        offset_high: 0,
+                        h_event: raw_event as isize,
+                    },
+                    state: ConnectState::Disconnected,
+                };
+                Ok(Self {
+                    pipe: Arc::new(Pipe {
+                        inner: Mutex::new(inner),
+                    }),
+                    name,
+                })
+            }
+
+            pub(super) fn path_string(&self) -> String {
+                self.name.clone()
+            }
+
+            pub(super) fn prepare_for_load(&self) {
+                self.pipe.prepare_for_load();
+            }
+
+            pub(super) fn read_available(&self, budget: usize, out: &mut Vec<u8>) -> usize {
+                self.pipe.read_available(budget, out)
+            }
+
+            pub(super) fn drain(&self) {
+                let mut sink = Vec::new();
+                loop {
+                    sink.clear();
+                    if self.pipe.read_available(PIPE_SIZE as usize, &mut sink) == 0 {
+                        break;
+                    }
+                }
+            }
+
+            pub(super) fn with_drain<R>(&self, command: impl FnOnce() -> R) -> R {
+                struct DrainGuard {
+                    stop: Arc<AtomicBool>,
+                    handle: Option<JoinHandle<()>>,
+                }
+
+                impl Drop for DrainGuard {
+                    fn drop(&mut self) {
+                        self.stop.store(true, Ordering::Relaxed);
+                        if let Some(handle) = self.handle.take() {
+                            let _ = handle.join();
+                        }
+                    }
+                }
+
+                let stop = Arc::new(AtomicBool::new(false));
+                let stop_drain = stop.clone();
+                let pipe = Arc::clone(&self.pipe);
+                let drainer = thread::spawn(move || {
+                    let mut sink = Vec::with_capacity(PIPE_SIZE as usize);
+                    while !stop_drain.load(Ordering::Relaxed) {
+                        sink.clear();
+                        if pipe.read_available(PIPE_SIZE as usize, &mut sink) == 0 {
+                            thread::sleep(Duration::from_micros(250));
+                        }
+                    }
+                });
+                let guard = DrainGuard {
+                    stop,
+                    handle: Some(drainer),
+                };
+                let result = command();
+                drop(guard);
+                result
+            }
+        }
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -602,10 +1100,137 @@ mod imp {
             assert!(result.is_err());
             drop(fifo);
         }
+
+        #[test]
+        fn pcm_analysis_hook_surface_sanitizes_commands() {
+            use crate::engine::PcmAnalysisHook;
+
+            fn assert_hook<T: PcmAnalysisHook>() {}
+            assert_hook::<AnalysisControl>();
+
+            let (control, commands) = AnalysisControl::recording();
+            PcmAnalysisHook::load(&control, "file:///music/track%201.flac", -2.0, false);
+            match commands.try_recv().expect("sanitized load command") {
+                AnalysisCommand::Load {
+                    path,
+                    start_secs,
+                    paused,
+                } => {
+                    assert_eq!(path, "file:///music/track%201.flac");
+                    assert_eq!(start_secs, 0.0);
+                    assert!(!paused);
+                }
+                _ => panic!("expected Load"),
+            }
+
+            PcmAnalysisHook::load(&control, "file:///music/track.flac", f64::NAN, true);
+            match commands.try_recv().expect("NaN load command") {
+                AnalysisCommand::Load {
+                    start_secs, paused, ..
+                } => {
+                    assert_eq!(start_secs, 0.0);
+                    assert!(paused);
+                }
+                _ => panic!("expected Load"),
+            }
+
+            PcmAnalysisHook::set_paused(&control, true);
+            assert!(matches!(
+                commands.try_recv().expect("pause command"),
+                AnalysisCommand::SetPaused(true)
+            ));
+
+            PcmAnalysisHook::seek_absolute(&control, f64::NAN);
+            assert!(commands.try_recv().is_err());
+            PcmAnalysisHook::seek_absolute(&control, -3.5);
+            match commands.try_recv().expect("absolute seek command") {
+                AnalysisCommand::SeekAbsolute(seconds) => assert_eq!(seconds, 0.0),
+                _ => panic!("expected SeekAbsolute"),
+            }
+
+            PcmAnalysisHook::seek_relative(&control, f64::INFINITY);
+            assert!(commands.try_recv().is_err());
+            PcmAnalysisHook::seek_relative(&control, -1.25);
+            match commands.try_recv().expect("relative seek command") {
+                AnalysisCommand::SeekRelative(delta) => assert!((delta + 1.25).abs() < 1e-9),
+                _ => panic!("expected SeekRelative"),
+            }
+
+            PcmAnalysisHook::set_speed(&control, f64::NAN);
+            PcmAnalysisHook::set_speed(&control, 0.0);
+            PcmAnalysisHook::set_speed(&control, -1.0);
+            assert!(commands.try_recv().is_err());
+            PcmAnalysisHook::set_speed(&control, 1.5);
+            match commands.try_recv().expect("speed command") {
+                AnalysisCommand::SetSpeed(speed) => assert!((speed - 1.5).abs() < 1e-9),
+                _ => panic!("expected SetSpeed"),
+            }
+
+            PcmAnalysisHook::stop(&control);
+            assert!(matches!(
+                commands.try_recv().expect("stop command"),
+                AnalysisCommand::Stop
+            ));
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn windows_named_pipe_delivers_pcm_and_rearms_across_loads() {
+            use std::fs::OpenOptions;
+            use std::io::Write;
+
+            let fifo = Fifo::create().expect("create named pipe");
+            assert!(fifo.path_string().starts_with(r"\\.\pipe\lumina-vis-"));
+            fifo.prepare_for_load();
+
+            for round in 0..2u8 {
+                let path = fifo.path_string();
+                let payload: Vec<u8> = (0..64u8).map(|value| value ^ round).collect();
+                let expected = payload.clone();
+                let writer = thread::spawn(move || {
+                    let mut file = OpenOptions::new()
+                        .write(true)
+                        .open(&path)
+                        .expect("open named pipe client");
+                    file.write_all(&payload).expect("write PCM to named pipe");
+                });
+
+                let mut collected = Vec::new();
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while collected.len() < expected.len() && Instant::now() < deadline {
+                    let before = collected.len();
+                    let read = fifo.read_available(4096, &mut collected);
+                    assert_eq!(read, collected.len() - before);
+                    if read == 0 {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                }
+                writer.join().expect("join named pipe writer");
+                assert_eq!(collected, expected, "round {round} PCM bytes");
+
+                // Re-arm the single pipe instance for the next decoder open.
+                fifo.prepare_for_load();
+                assert_eq!(fifo.read_available(4096, &mut Vec::new()), 0);
+            }
+        }
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(all(test, any(unix, windows)))]
+mod platform_tests {
+    use super::windows_pipe_name;
+
+    #[test]
+    fn windows_pipe_name_is_namespaced_and_unique() {
+        let first = windows_pipe_name(4242, 0);
+        let second = windows_pipe_name(4242, 1);
+        assert_eq!(first, r"\\.\pipe\lumina-vis-4242-0");
+        assert_ne!(first, second);
+        assert!(first.starts_with(r"\\.\pipe\lumina-vis-"));
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 mod imp {
     use lumina_core::AudioAnalysisExchange;
 

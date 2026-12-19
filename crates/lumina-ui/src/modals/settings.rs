@@ -25,9 +25,13 @@ pub(crate) fn render_settings(
     let playback_capabilities = snapshot.capabilities.clone();
     let supports_audio_devices =
         capabilities::supports_feature(&playback_capabilities, BackendFeature::AudioDevices);
+    let effective_parity = capabilities::effective_parity_capabilities(&playback_capabilities);
     let some_capabilities_unavailable = BackendFeature::ALL
         .iter()
-        .any(|feature| !playback_capabilities.supports(*feature));
+        .any(|feature| !playback_capabilities.supports(*feature))
+        || lumina_core::ParityFeature::ALL
+            .iter()
+            .any(|feature| !capabilities::supports_parity_feature(&effective_parity, *feature));
     let palette = palette(cx, &view.controller.config().appearance);
     let tabs = SETTINGS_TABS
         .into_iter()
@@ -93,7 +97,9 @@ pub(crate) fn render_settings(
         SettingsTab::Appearance => {
             render_appearance_tab(modal, locale, palette, &playback_capabilities, cx)
         }
-        SettingsTab::Shortcuts => render_shortcuts_tab(modal, locale, palette, cx),
+        SettingsTab::Shortcuts => {
+            render_shortcuts_tab(modal, locale, palette, &playback_capabilities, cx)
+        }
         SettingsTab::Stats => render_stats_tab(view, modal, locale, palette, cx),
     };
 

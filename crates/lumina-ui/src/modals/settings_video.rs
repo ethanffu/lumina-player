@@ -25,18 +25,36 @@ pub(crate) fn render_video_tab(
     playback_capabilities: &PlaybackCapabilities,
     cx: &mut Context<PlayerView>,
 ) -> AnyElement {
-    let deinterlace_supported =
-        capabilities::supports_feature(playback_capabilities, BackendFeature::Deinterlace);
-    let tone_mapping_supported =
-        capabilities::supports_feature(playback_capabilities, BackendFeature::ToneMapping);
-    let deband_supported =
-        capabilities::supports_feature(playback_capabilities, BackendFeature::Deband);
-    let interpolation_supported =
-        capabilities::supports_feature(playback_capabilities, BackendFeature::Interpolation);
-    let shaders_supported =
-        capabilities::supports_feature(playback_capabilities, BackendFeature::GlslShaders);
-    let screenshots_supported =
-        capabilities::supports_feature(playback_capabilities, BackendFeature::Screenshot);
+    let deinterlace_supported = capabilities::supports_feature_with_parity(
+        playback_capabilities,
+        None,
+        BackendFeature::Deinterlace,
+    );
+    let tone_mapping_supported = capabilities::supports_feature_with_parity(
+        playback_capabilities,
+        None,
+        BackendFeature::ToneMapping,
+    );
+    let deband_supported = capabilities::supports_feature_with_parity(
+        playback_capabilities,
+        None,
+        BackendFeature::Deband,
+    );
+    let interpolation_supported = capabilities::supports_feature_with_parity(
+        playback_capabilities,
+        None,
+        BackendFeature::Interpolation,
+    );
+    let shaders_supported = capabilities::supports_feature_with_parity(
+        playback_capabilities,
+        None,
+        BackendFeature::GlslShaders,
+    );
+    let screenshots_supported = capabilities::supports_feature_with_parity(
+        playback_capabilities,
+        None,
+        BackendFeature::Screenshot,
+    );
     let selected_hwdec = hwdec_capabilities.resolve(settings.hwdec);
     let hwdec_modes = available_hwdec_modes(hwdec_capabilities)
         .into_iter()
@@ -383,7 +401,10 @@ pub(crate) fn render_video_tab(
             )
         })
         .when(!deinterlace_supported, |el| {
-            el.child(capability_hint(locale, Key::CapabilityBackendUnsupported))
+            el.child(capability_hint(
+                locale,
+                capabilities::degrade_key_for_feature(BackendFeature::Deinterlace),
+            ))
         })
         .child(section_label(i18n::translate(locale, Key::HdrToneMapping)))
         .when(tone_mapping_supported, |el| {
@@ -397,7 +418,10 @@ pub(crate) fn render_video_tab(
             )
         })
         .when(!tone_mapping_supported, |el| {
-            el.child(capability_hint(locale, Key::CapabilityBackendUnsupported))
+            el.child(capability_hint(
+                locale,
+                capabilities::degrade_key_for_feature(BackendFeature::ToneMapping),
+            ))
         })
         .child(section_label(i18n::translate(locale, Key::Debanding)))
         .when(deband_supported, |el| {
@@ -440,7 +464,10 @@ pub(crate) fn render_video_tab(
             )
         })
         .when(!deband_supported, |el| {
-            el.child(capability_hint(locale, Key::CapabilityBackendUnsupported))
+            el.child(capability_hint(
+                locale,
+                capabilities::degrade_key_for_feature(BackendFeature::Deband),
+            ))
         })
         .child(section_label(i18n::translate(
             locale,
@@ -486,7 +513,10 @@ pub(crate) fn render_video_tab(
             )
         })
         .when(!interpolation_supported, |el| {
-            el.child(capability_hint(locale, Key::CapabilityBackendUnsupported))
+            el.child(capability_hint(
+                locale,
+                capabilities::degrade_key_for_feature(BackendFeature::Interpolation),
+            ))
         })
         .child(
             div()
@@ -686,7 +716,10 @@ pub(crate) fn render_video_tab(
             )
         })
         .when(!shaders_supported, |el| {
-            el.child(capability_hint(locale, Key::CapabilityBackendUnsupported))
+            el.child(capability_hint(
+                locale,
+                capabilities::degrade_key_for_feature(BackendFeature::GlslShaders),
+            ))
         })
         .child(section_label(i18n::translate(
             locale,
@@ -762,7 +795,10 @@ pub(crate) fn render_video_tab(
             )
         })
         .when(!screenshots_supported, |el| {
-            el.child(capability_hint(locale, Key::CapabilityBackendUnsupported))
+            el.child(capability_hint(
+                locale,
+                capabilities::degrade_key_for_feature(BackendFeature::Screenshot),
+            ))
         })
         .into_any_element()
 }
@@ -784,5 +820,38 @@ mod tests {
 
         let empty = lumina_core::HwDecCapabilities::default();
         assert_eq!(available_hwdec_modes(&empty), HwDecMode::ALL.to_vec());
+    }
+
+    #[test]
+    fn video_tab_uses_feature_specific_degrade_notices_for_sw_renderer() {
+        let desktop = PlaybackCapabilities::default();
+        let features = [
+            BackendFeature::Deinterlace,
+            BackendFeature::ToneMapping,
+            BackendFeature::Deband,
+            BackendFeature::Interpolation,
+            BackendFeature::GlslShaders,
+        ];
+        assert!(capabilities::degrade_keys_for_missing_features(&desktop, &features).is_empty());
+
+        let mut sw = PlaybackCapabilities::default();
+        sw.features.retain(|feature| {
+            !matches!(
+                feature,
+                BackendFeature::ToneMapping
+                    | BackendFeature::Deband
+                    | BackendFeature::Interpolation
+                    | BackendFeature::GlslShaders
+            )
+        });
+        assert_eq!(
+            capabilities::degrade_keys_for_missing_features(&sw, &features),
+            vec![
+                Key::CapabilityBackendUnsupported,
+                Key::ExemptDebandUnavailable,
+                Key::ExemptInterpolationUnavailable,
+                Key::ExemptShadersUnavailable,
+            ]
+        );
     }
 }

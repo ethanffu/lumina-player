@@ -760,7 +760,7 @@ impl AudioConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Language {
-    /// Follow the desktop locale environment variables.
+    /// Follow the Windows user UI language or desktop locale environment variables.
     #[default]
     System,
     En,
@@ -770,16 +770,66 @@ pub enum Language {
 impl Language {
     pub const ALL: [Language; 3] = [Language::System, Language::En, Language::ZhCn];
 
-    /// Resolve `System` from the process environment, otherwise return `self`.
+    /// Resolve `System` from the Windows user UI language, or from the process
+    /// POSIX locale environment variables on other platforms, otherwise return
+    /// `self`.
     pub fn resolve_locale(self) -> Language {
         match self {
-            Self::System => Self::resolve_from_env(
-                std::env::var("LC_ALL").ok().as_deref(),
-                std::env::var("LC_MESSAGES").ok().as_deref(),
-                std::env::var("LANG").ok().as_deref(),
-            ),
+            Self::System => Self::resolve_system_locale(),
             other => other,
         }
+    }
+
+    fn resolve_system_locale() -> Language {
+        let lc_all = std::env::var("LC_ALL").ok();
+        let lc_messages = std::env::var("LC_MESSAGES").ok();
+        let lang = std::env::var("LANG").ok();
+        #[cfg(windows)]
+        {
+            // Keep POSIX-style env vars as an explicit override when set, and
+            // otherwise ask Windows for the real user UI language.
+            let env_override = [lc_all.as_deref(), lc_messages.as_deref(), lang.as_deref()]
+                .into_iter()
+                .flatten()
+                .map(str::trim)
+                .any(|value| !value.is_empty());
+            if !env_override {
+                return Self::resolve_windows_ui_locale();
+            }
+        }
+        Self::resolve_from_env(lc_all.as_deref(), lc_messages.as_deref(), lang.as_deref())
+    }
+
+    /// Probe the Windows user UI language via `GetUserDefaultUILanguage`.
+    /// `GetUserDefaultLocaleName` reports the regional-format locale (for
+    /// example `zh-CN` on an English-UI system), so it is only a fallback when
+    /// the UI language id is unavailable.
+    #[cfg(windows)]
+    fn resolve_windows_ui_locale() -> Language {
+        use windows_sys::Win32::Globalization::{
+            GetUserDefaultLocaleName, GetUserDefaultUILanguage,
+        };
+
+        // SAFETY: `GetUserDefaultUILanguage` has no preconditions.
+        let lang_id = unsafe { GetUserDefaultUILanguage() };
+        if lang_id != 0 {
+            return Self::resolve_from_ui_language_id(lang_id);
+        }
+
+        // Fallback only: `LOCALE_NAME_MAX_LENGTH` is 85 (including NUL); a
+        // slightly larger fixed buffer avoids requesting an extra windows-sys
+        // feature for the constant.
+        let mut buffer = [0u16; 128];
+        // SAFETY: `buffer` is valid for `buffer.len()` UTF-16 code units.
+        let len = unsafe { GetUserDefaultLocaleName(buffer.as_mut_ptr(), buffer.len() as i32) };
+        if len > 0 {
+            let len = (len as usize).saturating_sub(1).min(buffer.len());
+            let name = String::from_utf16_lossy(&buffer[..len]);
+            if !name.trim().is_empty() {
+                return Self::resolve_from_locale_name(Some(&name));
+            }
+        }
+        Language::En
     }
 
     /// Testable POSIX-style locale resolution (`LC_ALL` > `LC_MESSAGES` > `LANG`).
@@ -793,9 +843,29 @@ impl Language {
             .flatten()
             .map(str::trim)
             .find(|value| !value.is_empty());
-        match value {
+        Self::resolve_from_locale_name(value)
+    }
+
+    /// Map a BCP-47/POSIX locale name (such as `zh-CN` or `zh_CN.UTF-8`) to a
+    /// supported UI language; Chinese locales map to [`Language::ZhCn`], all
+    /// other or missing values map to [`Language::En`].
+    pub fn resolve_from_locale_name(locale_name: Option<&str>) -> Language {
+        match locale_name.map(str::trim).filter(|value| !value.is_empty()) {
             Some(value) if value.to_ascii_lowercase().starts_with("zh") => Language::ZhCn,
             _ => Language::En,
+        }
+    }
+
+    /// Map a Windows `LANGID` (`GetUserDefaultUILanguage`) to a supported UI
+    /// language. The low 10 bits hold the primary language id; `0x04` is
+    /// Chinese (`LANG_CHINESE`) across all Chinese sub-languages.
+    pub fn resolve_from_ui_language_id(lang_id: u16) -> Language {
+        const PRIMARY_LANGUAGE_MASK: u16 = 0x03ff;
+        const LANG_CHINESE: u16 = 0x04;
+        if lang_id & PRIMARY_LANGUAGE_MASK == LANG_CHINESE {
+            Language::ZhCn
+        } else {
+            Language::En
         }
     }
 }
@@ -1758,22 +1828,34 @@ fn resolve_config_write_target(path: &Path) -> Result<PathBuf, CoreError> {
 }
 
 fn open_config_temp_file(candidate: &Path) -> std::io::Result<std::fs::File> {
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
+    #[cfg(windows)]
     {
-        // Create the temp file owner-only before any bytes (including API keys,
-        // proxy credentials and Authorization headers) are written to it.
-        options.mode(0o600);
+        // Create the temp file with an explicit owner-only DACL before any
+        // bytes (including API keys, proxy credentials and Authorization
+        // headers) are written to it. Volumes without ACL support fall back to
+        // inherited permissions with a warning (see `windows_acl`).
+        crate::windows_acl::create_owner_only_file(candidate)
     }
-    let file = options.open(candidate)?;
-    #[cfg(unix)]
-    if let Err(err) = file.set_permissions(std::fs::Permissions::from_mode(0o600)) {
-        drop(file);
-        let _ = std::fs::remove_file(candidate);
-        return Err(err);
+    #[cfg(not(windows))]
+    {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            // Create the temp file owner-only before any bytes (including API
+            // keys, proxy credentials and Authorization headers) are written
+            // to it.
+            options.mode(0o600);
+        }
+        let file = options.open(candidate)?;
+        #[cfg(unix)]
+        if let Err(err) = file.set_permissions(std::fs::Permissions::from_mode(0o600)) {
+            drop(file);
+            let _ = std::fs::remove_file(candidate);
+            return Err(err);
+        }
+        Ok(file)
     }
-    Ok(file)
 }
 
 fn write_config_atomic(path: &Path, bytes: &[u8]) -> Result<(), CoreError> {
@@ -2706,6 +2788,48 @@ mod tests {
         assert_eq!(Language::resolve_from_env(None, None, None), Language::En);
         assert_eq!(Language::En.resolve_locale(), Language::En);
         assert_eq!(Language::ZhCn.resolve_locale(), Language::ZhCn);
+    }
+
+    #[test]
+    fn windows_locale_probe_helpers_map_locale_names_and_langids() {
+        assert_eq!(
+            Language::resolve_from_locale_name(Some("zh-CN")),
+            Language::ZhCn
+        );
+        assert_eq!(
+            Language::resolve_from_locale_name(Some("zh-Hans-CN")),
+            Language::ZhCn
+        );
+        assert_eq!(
+            Language::resolve_from_locale_name(Some("ZH_TW")),
+            Language::ZhCn
+        );
+        assert_eq!(
+            Language::resolve_from_locale_name(Some("en-US")),
+            Language::En
+        );
+        assert_eq!(
+            Language::resolve_from_locale_name(Some("ja-JP")),
+            Language::En
+        );
+        assert_eq!(Language::resolve_from_locale_name(Some("  ")), Language::En);
+        assert_eq!(Language::resolve_from_locale_name(None), Language::En);
+
+        // zh-CN, zh-TW, zh-HK and zh-SG all share primary language id 0x04.
+        for lang_id in [0x0804, 0x0404, 0x0c04, 0x1004] {
+            assert_eq!(
+                Language::resolve_from_ui_language_id(lang_id),
+                Language::ZhCn,
+                "LANGID 0x{lang_id:04x}"
+            );
+        }
+        for lang_id in [0x0409, 0x0411, 0x0407, 0x0000] {
+            assert_eq!(
+                Language::resolve_from_ui_language_id(lang_id),
+                Language::En,
+                "LANGID 0x{lang_id:04x}"
+            );
+        }
     }
 
     #[test]
@@ -3794,6 +3918,36 @@ mod tests {
         );
         drop(file);
         std::fs::remove_file(&temp).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_config_files_and_temp_files_have_owner_only_dacl() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let config = Config {
+            volume: 42.0,
+            ..Config::default()
+        };
+        config.save_to(&path).unwrap();
+        assert!(
+            crate::windows_acl::is_owner_only_dacl(&path),
+            "new config file must have an owner-only DACL"
+        );
+
+        let temp = dir.path().join(".config.tmp");
+        let file = open_config_temp_file(&temp).unwrap();
+        assert!(
+            crate::windows_acl::is_owner_only_dacl(&temp),
+            "temp config file must have an owner-only DACL before writing"
+        );
+        drop(file);
+        std::fs::remove_file(&temp).unwrap();
+
+        // Replacing an existing config keeps the owner-only DACL.
+        config.save_to(&path).unwrap();
+        assert!(crate::windows_acl::is_owner_only_dacl(&path));
+        assert_eq!(Config::load_from(&path).unwrap().volume, 42.0);
     }
 
     #[cfg(unix)]

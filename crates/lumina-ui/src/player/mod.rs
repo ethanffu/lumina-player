@@ -1440,6 +1440,7 @@ impl Render for PlayerView {
             }))
             .on_action(cx.listener(|this, _: &CycleSubtitle, _, cx| {
                 if !this.supports_feature(BackendFeature::SubtitleTrackSelection) {
+                    this.show_feature_unavailable(BackendFeature::SubtitleTrackSelection, cx);
                     return;
                 }
                 let events = this.controller.cycle_subtitle_track();
@@ -1447,6 +1448,7 @@ impl Render for PlayerView {
             }))
             .on_action(cx.listener(|this, _: &CycleSecondarySubtitle, _, cx| {
                 if !this.supports_feature(BackendFeature::SecondarySubtitle) {
+                    this.show_feature_unavailable(BackendFeature::SecondarySubtitle, cx);
                     return;
                 }
                 let events = this.controller.cycle_secondary_subtitle_track();
@@ -1454,6 +1456,7 @@ impl Render for PlayerView {
             }))
             .on_action(cx.listener(|this, _: &CycleAudio, _, cx| {
                 if !this.supports_feature(BackendFeature::AudioTrackSelection) {
+                    this.show_feature_unavailable(BackendFeature::AudioTrackSelection, cx);
                     return;
                 }
                 let events = this.controller.cycle_audio_track();
@@ -1461,6 +1464,7 @@ impl Render for PlayerView {
             }))
             .on_action(cx.listener(|this, _: &SubtitleDelayDown, _, cx| {
                 if !this.supports_feature(BackendFeature::SubtitleDelay) {
+                    this.show_feature_unavailable(BackendFeature::SubtitleDelay, cx);
                     return;
                 }
                 let step = this.controller.config().subtitles.delay_step;
@@ -1469,6 +1473,7 @@ impl Render for PlayerView {
             }))
             .on_action(cx.listener(|this, _: &SubtitleDelayUp, _, cx| {
                 if !this.supports_feature(BackendFeature::SubtitleDelay) {
+                    this.show_feature_unavailable(BackendFeature::SubtitleDelay, cx);
                     return;
                 }
                 let step = this.controller.config().subtitles.delay_step;
@@ -1476,9 +1481,6 @@ impl Render for PlayerView {
                 this.apply_and_show(events, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleStats, _, cx| {
-                if !this.supports_feature(BackendFeature::Stats) {
-                    return;
-                }
                 this.action_toggle_stats(cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
@@ -1503,6 +1505,7 @@ impl Render for PlayerView {
             }))
             .on_action(cx.listener(|this, _: &ChapterPrev, _, cx| {
                 if !this.supports_feature(BackendFeature::Chapters) {
+                    this.show_feature_unavailable(BackendFeature::Chapters, cx);
                     return;
                 }
                 let events = this.controller.previous_chapter();
@@ -1510,6 +1513,7 @@ impl Render for PlayerView {
             }))
             .on_action(cx.listener(|this, _: &ChapterNext, _, cx| {
                 if !this.supports_feature(BackendFeature::Chapters) {
+                    this.show_feature_unavailable(BackendFeature::Chapters, cx);
                     return;
                 }
                 let events = this.controller.next_chapter();
@@ -1517,6 +1521,7 @@ impl Render for PlayerView {
             }))
             .on_action(cx.listener(|this, _: &AbLoop, _, cx| {
                 if !this.supports_feature(BackendFeature::AbLoop) {
+                    this.show_feature_unavailable(BackendFeature::AbLoop, cx);
                     return;
                 }
                 let events = this.controller.cycle_ab_loop();
@@ -1524,6 +1529,7 @@ impl Render for PlayerView {
             }))
             .on_action(cx.listener(|this, _: &AbLoopClear, _, cx| {
                 if !this.supports_feature(BackendFeature::AbLoop) {
+                    this.show_feature_unavailable(BackendFeature::AbLoop, cx);
                     return;
                 }
                 let events = this.controller.clear_ab_loop();
@@ -1531,6 +1537,7 @@ impl Render for PlayerView {
             }))
             .on_action(cx.listener(|this, _: &Screenshot, _, cx| {
                 if !this.supports_feature(BackendFeature::Screenshot) {
+                    this.show_feature_unavailable(BackendFeature::Screenshot, cx);
                     return;
                 }
                 let events = this.controller.take_screenshot(ScreenshotMode::Subtitles);
@@ -1538,6 +1545,7 @@ impl Render for PlayerView {
             }))
             .on_action(cx.listener(|this, _: &ScreenshotVideo, _, cx| {
                 if !this.supports_feature(BackendFeature::Screenshot) {
+                    this.show_feature_unavailable(BackendFeature::Screenshot, cx);
                     return;
                 }
                 let events = this.controller.take_screenshot(ScreenshotMode::Video);
@@ -1545,6 +1553,7 @@ impl Render for PlayerView {
             }))
             .on_action(cx.listener(|this, _: &FrameStepForward, _, cx| {
                 if !this.supports_feature(BackendFeature::FrameStep) {
+                    this.show_feature_unavailable(BackendFeature::FrameStep, cx);
                     return;
                 }
                 let events = this.controller.frame_step_forward();
@@ -1552,6 +1561,7 @@ impl Render for PlayerView {
             }))
             .on_action(cx.listener(|this, _: &FrameStepBackward, _, cx| {
                 if !this.supports_feature(BackendFeature::FrameStep) {
+                    this.show_feature_unavailable(BackendFeature::FrameStep, cx);
                     return;
                 }
                 let events = this.controller.frame_step_backward();
@@ -1559,6 +1569,7 @@ impl Render for PlayerView {
             }))
             .on_action(cx.listener(|this, _: &AudioDelayDown, _, cx| {
                 if !this.supports_feature(BackendFeature::AudioDelay) {
+                    this.show_feature_unavailable(BackendFeature::AudioDelay, cx);
                     return;
                 }
                 let events = this
@@ -1568,6 +1579,7 @@ impl Render for PlayerView {
             }))
             .on_action(cx.listener(|this, _: &AudioDelayUp, _, cx| {
                 if !this.supports_feature(BackendFeature::AudioDelay) {
+                    this.show_feature_unavailable(BackendFeature::AudioDelay, cx);
                     return;
                 }
                 let events = this
@@ -1577,6 +1589,7 @@ impl Render for PlayerView {
             }))
             .on_action(cx.listener(|this, _: &RotateVideo, _, cx| {
                 if !this.supports_feature(BackendFeature::VideoTransform) {
+                    this.show_feature_unavailable(BackendFeature::VideoTransform, cx);
                     return;
                 }
                 let events = this.controller.rotate_video();
@@ -1607,6 +1620,7 @@ impl Render for PlayerView {
             }))
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| {
                 if !this.supports_feature(BackendFeature::VideoTransform) {
+                    this.show_feature_unavailable(BackendFeature::VideoTransform, cx);
                     return;
                 }
                 let events = this.controller.adjust_video_zoom(VIDEO_ZOOM_STEP);
@@ -1614,6 +1628,7 @@ impl Render for PlayerView {
             }))
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| {
                 if !this.supports_feature(BackendFeature::VideoTransform) {
+                    this.show_feature_unavailable(BackendFeature::VideoTransform, cx);
                     return;
                 }
                 let events = this.controller.adjust_video_zoom(-VIDEO_ZOOM_STEP);
@@ -1621,6 +1636,7 @@ impl Render for PlayerView {
             }))
             .on_action(cx.listener(|this, _: &ZoomReset, _, cx| {
                 if !this.supports_feature(BackendFeature::VideoTransform) {
+                    this.show_feature_unavailable(BackendFeature::VideoTransform, cx);
                     return;
                 }
                 let events = this.controller.reset_video_zoom();
@@ -1628,6 +1644,7 @@ impl Render for PlayerView {
             }))
             .on_action(cx.listener(|this, _: &CycleDeinterlace, _, cx| {
                 if !this.supports_feature(BackendFeature::Deinterlace) {
+                    this.show_feature_unavailable(BackendFeature::Deinterlace, cx);
                     return;
                 }
                 let events = this.controller.cycle_deinterlace();
@@ -1635,6 +1652,7 @@ impl Render for PlayerView {
             }))
             .on_action(cx.listener(|this, _: &SubtitleScaleUp, _, cx| {
                 if !this.supports_feature(BackendFeature::SubtitleStyle) {
+                    this.show_feature_unavailable(BackendFeature::SubtitleStyle, cx);
                     return;
                 }
                 let events = this.controller.adjust_subtitle_scale(0.1);
@@ -1642,6 +1660,7 @@ impl Render for PlayerView {
             }))
             .on_action(cx.listener(|this, _: &SubtitleScaleDown, _, cx| {
                 if !this.supports_feature(BackendFeature::SubtitleStyle) {
+                    this.show_feature_unavailable(BackendFeature::SubtitleStyle, cx);
                     return;
                 }
                 let events = this.controller.adjust_subtitle_scale(-0.1);
@@ -1652,6 +1671,7 @@ impl Render for PlayerView {
             }))
             .on_action(cx.listener(|this, _: &ToggleSubVisibility, _, cx| {
                 if !this.supports_feature(BackendFeature::SubtitleVisibility) {
+                    this.show_feature_unavailable(BackendFeature::SubtitleVisibility, cx);
                     return;
                 }
                 let events = this.controller.toggle_subtitle_visibility();
@@ -1659,6 +1679,7 @@ impl Render for PlayerView {
             }))
             .on_action(cx.listener(|this, _: &SubSeekPrev, _, cx| {
                 if !this.supports_feature(BackendFeature::SubtitleCueSeek) {
+                    this.show_feature_unavailable(BackendFeature::SubtitleCueSeek, cx);
                     return;
                 }
                 let events = this.controller.seek_prev_subtitle();
@@ -1666,6 +1687,7 @@ impl Render for PlayerView {
             }))
             .on_action(cx.listener(|this, _: &SubSeekNext, _, cx| {
                 if !this.supports_feature(BackendFeature::SubtitleCueSeek) {
+                    this.show_feature_unavailable(BackendFeature::SubtitleCueSeek, cx);
                     return;
                 }
                 let events = this.controller.seek_next_subtitle();
@@ -1673,6 +1695,7 @@ impl Render for PlayerView {
             }))
             .on_action(cx.listener(|this, _: &ToggleDeband, _, cx| {
                 if !this.supports_feature(BackendFeature::Deband) {
+                    this.show_feature_unavailable(BackendFeature::Deband, cx);
                     return;
                 }
                 let events = this.controller.toggle_deband();
@@ -1683,6 +1706,7 @@ impl Render for PlayerView {
             }))
             .on_action(cx.listener(|this, _: &SkipChapter, _, cx| {
                 if !this.supports_feature(BackendFeature::Chapters) {
+                    this.show_feature_unavailable(BackendFeature::Chapters, cx);
                     return;
                 }
                 let events = this.controller.skip_active_chapter();
@@ -1698,6 +1722,7 @@ impl Render for PlayerView {
             // --- Subtitle Study Tools ---
             .on_action(cx.listener(|this, _: &ToggleSentenceRepeat, _, cx| {
                 if !this.supports_feature(BackendFeature::ActiveSubtitleCue) {
+                    this.show_feature_unavailable(BackendFeature::ActiveSubtitleCue, cx);
                     return;
                 }
                 let events = this.controller.toggle_sentence_repeat();
@@ -1706,6 +1731,7 @@ impl Render for PlayerView {
             // --- Video Crop, Export & Danmaku ---
             .on_action(cx.listener(|this, _: &CycleVideoCrop, _, cx| {
                 if !this.supports_feature(BackendFeature::VideoCrop) {
+                    this.show_feature_unavailable(BackendFeature::VideoCrop, cx);
                     return;
                 }
                 let events = this.controller.cycle_video_crop();
