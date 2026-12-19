@@ -3,11 +3,13 @@
 This directory contains the self-contained, pure-Rust decision/mapping layer for
 macOS platform integration, plus the macOS-only native adapters that implement
 the Objective-C/AppKit/IOKit/MediaPlayer calls on top of it. The pure modules
-use only `std` (no `crate::` imports, no Objective-C/AppKit/IOKit/MediaPlayer
-FFI) so they compile and are unit-tested on Linux/Windows. The `*_native`
-modules and their `#[cfg(target_os = "macos")]` declarations in `mod.rs` keep
-Linux/test builds free of `objc2*` dependencies; native code is compiled when
-Compass wires the target-gated macOS dependencies into `lumina-platform`.
+use only `std` (and, for `render_policy.rs`, the pure parity/tone-mapping data
+from `lumina_core`; no `crate::` imports, no Objective-C/AppKit/IOKit/
+MediaPlayer FFI) so they compile and are unit-tested on Linux/Windows. The
+`*_native` modules and their `#[cfg(target_os = "macos")]` declarations in
+`mod.rs` keep Linux/test builds free of `objc2*` dependencies; native code is
+compiled when Compass wires the target-gated macOS dependencies into
+`lumina-platform`.
 
 ## Module API overview
 
@@ -20,6 +22,7 @@ Compass wires the target-gated macOS dependencies into `lumina-platform`.
 | `menu_bar.rs` | Menu bar `NSStatusItem` model, labels/tooltip formatting, ordered menu entries, tag and command mapping, status symbol selection | `MenuBarState`, `MenuLabels`, `MenuCommand`, `MenuBarAction`, `build_menu_entries`, `state_from_shared`, `action_for_menu_id`, `status_image_symbol`, `format_tooltip` |
 | `notifications.rs` | Track-change notification payload formatter, lazy environment setup and duplicate/present state machine, delegate activation decisions | `TrackNotification`, `format_track_notification`, `format_track_notification_with_fallback`, `NotificationState::{decide_setup, decide, shutdown}`, `NotificationAction`, `NotificationDelegateState`, `NotificationActivation` |
 | `power.rs` | Native power-action strategy selection (`Suspend`/`Shutdown`/`LockScreen`), AppleScript sources and clean error/kern-return mapping | `MacPowerAction`, `PowerStrategy`, `applescript_source`, `map_call_result`, `map_kern_return`, `format_power_error` |
+| `render_policy.rs` | macOS VideoToolbox-copy/Metal EDR HDR negotiation, tone-map/SDR fallback matrix, P010/BGRA pixel-format and colorspace mapping, honest capability/`ParityFeature` reporting, and native error/fallback mapping (Item 37; host-runnable) | `HdrPreference`, `parse_hdr_preference`, `SourceColorInfo`, `DisplayCapabilities`, `RendererImplementation`, `HdrNegotiationInput`, `negotiate_hdr`, `ToneMapDecision`, `PixelFormatPlan`, `capability_report`, `macos_parity_capabilities`, `RenderErrorCode`, `map_render_error` |
 
 | `now_playing_native.rs` (macOS only) | MediaPlayer.framework publish/clear + remote-command registration | `NowPlayingBridge`, `RemoteCommandRegistration`, `build_now_playing_info`, `publish_now_playing`, `clear_now_playing`, `artwork_from_path`, `artwork_path_for_url` |
 | `idle_inhibit_native.rs` (macOS only) | IOKit `IOPMAssertion` acquire/release around `IdleInhibitorState` | `IdleInhibitAdapter::{new, apply, retry, shutdown, status, is_active, is_failed, is_shut_down, assertion_id}`, `input_for_snapshot` |
@@ -184,25 +187,22 @@ pub fn current_level() -> Option<WindowLevel>;
   `PlatformCommand::Raise`; surface `OpenRouteOutcome::Rejected` instead of
   forwarding `--hwdec`/`--software-render` to an existing instance.
 
-## Linux standalone test command
+## Host test command
 
-The modules can be compiled/tested without `lib.rs`/Cargo wiring on Linux:
+The pure macOS modules are compiled and unit-tested on Windows/Linux/macOS via
+Cargo (`crates/lumina-platform/src/lib.rs` gates `pub mod macos` on
+`#[cfg(any(target_os = "macos", test))]`):
 
 ```bash
-tmp_dir="$(mktemp -d)"
-cat > "$tmp_dir/macos_platform_harness.rs" <<EOF
-#[path = "$PWD/crates/lumina-platform/src/macos/mod.rs"]
-mod macos;
-EOF
-rustc --edition 2021 --test "$tmp_dir/macos_platform_harness.rs" \
-    -o "$tmp_dir/macos_platform_harness"
-"$tmp_dir/macos_platform_harness"
-rm -rf "$tmp_dir"
+cargo test -p lumina-platform --locked
 ```
 
-On Linux the `#[cfg(target_os = "macos")]` native modules are skipped by this
-harness, so it exercises the pure-module tests (including the Item 17 menu
-bar/notification/power tests) with no `objc2` deps.
+This runs all pure-module tests including the Item 17 menu bar/notification/
+power tests and the Item 37 `macos::render_policy` tests. The older standalone
+`rustc` mod harness no longer covers `render_policy.rs` directly because it
+uses `lumina_core::{ParityCapabilities, ParityFeature, ToneMappingMode}`; use
+Cargo tests instead. On non-macOS hosts the `#[cfg(target_os = "macos")]`
+native adapters are skipped.
 
 Formatting check:
 
@@ -216,6 +216,7 @@ rustfmt --edition 2024 --check \
   crates/lumina-platform/src/macos/menu_bar.rs \
   crates/lumina-platform/src/macos/notifications.rs \
   crates/lumina-platform/src/macos/power.rs \
+  crates/lumina-platform/src/macos/render_policy.rs \
   crates/lumina-platform/src/macos/now_playing_native.rs \
   crates/lumina-platform/src/macos/idle_inhibit_native.rs \
   crates/lumina-platform/src/macos/always_on_top_native.rs \
@@ -500,35 +501,34 @@ Notes:
   #[cfg(target_os = "macos")]
   pub mod renderer_macos;
   ```
-  (`renderer_macos.rs` is Tiller-owned future work, not part of this PR.)
-- In `crates/lumina-backend-mpv/src/engine/mod.rs`:
-  - add a macOS `RendererKind` variant (for example `Metal` with label
-    `"Metal (CVPixelBuffer)"`, `is_gpu() == true`) when `renderer_macos` lands;
-  - add `#[cfg(target_os = "macos")] Metal(MacRenderer<'a>)` to `Renderer<'a>`
-    and its `kind`/`resize`/render/discard/flush match arms;
-  - add a `#[cfg(target_os = "macos")]` arm to `create_renderer` selecting
-    `renderer_macos::MacRenderer` with `SwRenderer` fallback as needed; narrow
-    the current generic fallback and `Lifetime` cfg to exclude macOS so cfg
-    arms remain exhaustive;
-  - keep the existing software `MPV_RENDER_API_TYPE_SW` path as the baseline
-    until the Metal/CVPixelBuffer renderer is verified on a Mac.
-- Target-gated future macOS renderer dependencies (requested, not added; in
-  `crates/lumina-backend-mpv/Cargo.toml`):
+  (`renderer_macos.rs` is Tiller-owned Item 37 work: implemented on this
+  branch but not compiled by cargo until this declaration and the manifest
+  dependency below land through Chord/Compass as a follow-up.)
+- Add the macOS-target workspace dependency in
+  `crates/lumina-backend-mpv/Cargo.toml` (no new external crate/lockfile
+  package):
   ```toml
   [target.'cfg(target_os = "macos")'.dependencies]
-  objc2.workspace = true
-  objc2-foundation = { workspace = true, features = ["NSData", "NSString"] }
-  objc2-app-kit = { workspace = true, features = ["NSView", "NSWindow"] }
-  objc2-core-foundation = { workspace = true, features = ["CFDictionary", "CFString"] }
-  objc2-core-graphics = "0.3.2"
-  objc2-core-video = "0.3.2"
-  objc2-metal = "0.3.2"
-  objc2-io-surface = "0.3.2"
-  block2.workspace = true
+  lumina-platform.workspace = true
   ```
-  (add `objc2-core-graphics`/`objc2-core-video`/`objc2-metal`/`objc2-io-surface`
-  to `[workspace.dependencies]` at the same versions; these are already in
-  `Cargo.lock` transitively via `rfd`/GPUI).
+- In `crates/lumina-backend-mpv/src/engine/mod.rs`:
+  - add `RendererKind::Metal` with label `"Metal (IOSurface EDR)"` and
+    `is_gpu() == true` for `EglPbo | Metal`;
+  - add `#[cfg(target_os = "macos")] Metal(MacRenderer<'a>)` (existing
+    lifetime) to `Renderer<'a>` and its `kind`/`resize`/`render`/
+    `flush_pending`/`has_pending`/`discard_pending`/`update` match arms;
+  - add a `#[cfg(target_os = "macos")]` arm to `create_renderer` selecting
+    `renderer_macos::MacRenderer::new` with `SwRenderer` fallback as needed;
+    narrow the current generic fallback and `Lifetime` cfg to exclude macOS so
+    cfg arms remain exhaustive; keep `LUMINA_RENDERER=sw`/
+    `force_software_renderer` forcing `SwRenderer`;
+  - keep the existing software `MPV_RENDER_API_TYPE_SW` path as the baseline
+    until the Metal/EDR renderer is verified on a Mac.
+- `renderer_macos.rs` uses direct Objective-C runtime/framework FFI
+  (`objc_msgSend`, Metal, QuartzCore, CoreGraphics, CoreFoundation, IOSurface,
+  OpenGL/CGL) and `libmpv2-sys`; it needs **no new external crate** beyond the
+  workspace `lumina-platform` dependency above (the old objc2-core-graphics/
+  metal/io-surface dependency list is superseded by this direct FFI design).
 - **libmpv link plan**: `libmpv2-sys` 4.0.1's `build.rs` unconditionally emits
   `cargo:rustc-link-lib=mpv` and uses pregenerated bindings, with no
   pkg-config probe. On a macOS dev/CI host, install `libmpv` (for example
