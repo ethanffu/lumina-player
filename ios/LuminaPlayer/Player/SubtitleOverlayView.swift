@@ -40,25 +40,38 @@ struct SubtitleOverlayView: View {
     }
 
     @ViewBuilder
+    private func baseText(
+        fontSize: CGFloat,
+        textColor: Color,
+        italic: Bool
+    ) -> some View {
+        let text = Text(verbatim: cue.text)
+            .font(.system(size: fontSize, weight: style.bold ? .bold : .regular))
+            .foregroundColor(textColor)
+            .multilineTextAlignment(.center)
+        if italic {
+            text.italic()
+        } else {
+            text
+        }
+    }
+
+    @ViewBuilder
     private func subtitleText(fontSize: CGFloat, style: SubtitleStyle) -> some View {
         let textColor = Color(subtitleRGB: style.textColorRgb)
         let outlineColor = Color(subtitleRGB: style.outlineColorRgb)
         let background = Color(subtitleRGB: style.backgroundColorRgb)
             .opacity(style.backgroundOpacityPercent / 100.0)
-        let base = Text(verbatim: cue.text)
-            .font(.system(size: fontSize, weight: style.bold ? .bold : .regular))
-            .foregroundColor(textColor)
-            .multilineTextAlignment(.center)
-        let styled = style.italic ? base.italic() : base
         Group {
             if style.outlineEnabled {
-                styled
+                baseText(fontSize: fontSize, textColor: textColor, italic: style.italic)
                     .shadow(color: outlineColor, radius: 0, x: 1.2, y: 0)
                     .shadow(color: outlineColor, radius: 0, x: -1.2, y: 0)
                     .shadow(color: outlineColor, radius: 0, x: 0, y: 1.2)
                     .shadow(color: outlineColor, radius: 0, x: 0, y: -1.2)
             } else {
-                styled.shadow(color: .black.opacity(0.85), radius: 2, x: 0, y: 1)
+                baseText(fontSize: fontSize, textColor: textColor, italic: style.italic)
+                    .shadow(color: .black.opacity(0.85), radius: 2, x: 0, y: 1)
             }
         }
         .lineLimit(nil)
