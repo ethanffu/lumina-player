@@ -44,6 +44,8 @@ use parking_lot::Mutex;
 use crate::frame::FrameExchange;
 #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 use crate::renderer_egl::EglRenderer;
+#[cfg(target_os = "macos")]
+use crate::renderer_macos::MacRenderer;
 use crate::renderer_sw::SwRenderer;
 
 pub use capabilities::{
@@ -108,14 +110,18 @@ const IDLE_HEARTBEAT: Duration = Duration::from_millis(50);
 /// Capability reporting keys off [`RendererKind::is_gpu`] rather than platform
 /// names: [`RendererKind::Software`] omits GPU-only backend features from
 /// [`MpvBackend::capabilities`] and marks them unavailable in
-/// [`MpvBackend::capability_report`]. Future platform GPU renderers (for
-/// example the planned Windows `renderer_windows.rs`) add a variant whose
-/// [`RendererKind::is_gpu`] returns `true`; the software fallback remains
+/// [`MpvBackend::capability_report`]. Platform GPU renderers (Linux desktop
+/// EGL/PBO, macOS Metal/IOSurface EDR, and future renderers such as the
+/// planned Windows `renderer_windows.rs`) return `true` from
+/// [`RendererKind::is_gpu`]; the software fallback remains
 /// [`RendererKind::Software`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RendererKind {
     /// Headless EGL + OpenGL FBO with asynchronous double-buffered PBO readback.
     EglPbo,
+    /// VideoToolbox-copy + IOSurface-backed FBO presented through Metal with
+    /// optional EDR/HDR output.
+    Metal,
     /// `MPV_RENDER_API_TYPE_SW` software fallback.
     Software,
 }
@@ -125,6 +131,7 @@ impl RendererKind {
     pub fn label(self) -> &'static str {
         match self {
             Self::EglPbo => "EGL/OpenGL (FBO + double PBO)",
+            Self::Metal => "Metal (IOSurface EDR)",
             Self::Software => "Software (libmpv SW)",
         }
     }
@@ -135,7 +142,7 @@ impl RendererKind {
     /// platform GPU renderer must return `true` here so GPU-only features are
     /// advertised again without touching shared capability logic.
     pub fn is_gpu(self) -> bool {
-        matches!(self, Self::EglPbo)
+        matches!(self, Self::EglPbo | Self::Metal)
     }
 }
 
@@ -156,7 +163,8 @@ pub struct EngineConfig {
     pub advanced: AdvancedConfig,
     /// Initial offscreen render target size in physical pixels.
     pub initial_viewport: (u32, u32),
-    /// Skip EGL and use the software renderer (tests / `LUMINA_RENDERER=sw`).
+    /// Skip the platform GPU renderer (EGL/Metal) and use the software
+    /// renderer (tests / `LUMINA_RENDERER=sw`).
     pub force_software_renderer: bool,
     /// Whether the audio-only visualizer needs the auxiliary PCM decoder.
     pub visualizer_enabled: bool,
@@ -474,12 +482,19 @@ impl Drop for MpvBackend {
 // Renderer dispatch
 // ---------------------------------------------------------------------------
 
+#[allow(clippy::large_enum_variant)]
 enum Renderer<'a> {
     #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     Gpu(EglRenderer<'a>),
+    #[cfg(target_os = "macos")]
+    Metal(MacRenderer<'a>),
     Sw(SwRenderer),
-    // Keeps `'a` used when the EGL renderer variant is compiled out.
-    #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
+    // Keeps `'a` used when neither platform GPU renderer variant is compiled
+    // in.
+    #[cfg(all(
+        not(target_os = "macos"),
+        not(all(target_os = "linux", not(target_env = "ohos")))
+    ))]
     #[allow(dead_code)]
     Lifetime(std::marker::PhantomData<&'a ()>),
 }
@@ -489,9 +504,14 @@ impl Renderer<'_> {
         match self {
             #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
             Self::Gpu(_) => RendererKind::EglPbo,
+            #[cfg(target_os = "macos")]
+            Self::Metal(_) => RendererKind::Metal,
             Self::Sw(_) => RendererKind::Software,
-            #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
-            Self::Lifetime(_) => unreachable!("EGL renderer variant is unavailable on this target"),
+            #[cfg(all(
+                not(target_os = "macos"),
+                not(all(target_os = "linux", not(target_env = "ohos")))
+            ))]
+            Self::Lifetime(_) => unreachable!("GPU renderer variant is unavailable on this target"),
         }
     }
 
@@ -499,9 +519,14 @@ impl Renderer<'_> {
         match self {
             #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
             Self::Gpu(renderer) => renderer.resize(width, height),
+            #[cfg(target_os = "macos")]
+            Self::Metal(renderer) => renderer.resize(width, height),
             Self::Sw(renderer) => renderer.resize(width, height),
-            #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
-            Self::Lifetime(_) => unreachable!("EGL renderer variant is unavailable on this target"),
+            #[cfg(all(
+                not(target_os = "macos"),
+                not(all(target_os = "linux", not(target_env = "ohos")))
+            ))]
+            Self::Lifetime(_) => unreachable!("GPU renderer variant is unavailable on this target"),
         }
     }
 
@@ -513,9 +538,14 @@ impl Renderer<'_> {
         match self {
             #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
             Self::Gpu(renderer) => renderer.render(frames, notify),
+            #[cfg(target_os = "macos")]
+            Self::Metal(renderer) => renderer.render(frames, notify),
             Self::Sw(renderer) => renderer.render(frames, notify),
-            #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
-            Self::Lifetime(_) => unreachable!("EGL renderer variant is unavailable on this target"),
+            #[cfg(all(
+                not(target_os = "macos"),
+                not(all(target_os = "linux", not(target_env = "ohos")))
+            ))]
+            Self::Lifetime(_) => unreachable!("GPU renderer variant is unavailable on this target"),
         }
     }
 
@@ -527,9 +557,14 @@ impl Renderer<'_> {
         match self {
             #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
             Self::Gpu(renderer) => renderer.flush_pending(frames, notify),
+            #[cfg(target_os = "macos")]
+            Self::Metal(renderer) => renderer.flush_pending(frames, notify),
             Self::Sw(renderer) => renderer.flush_pending(frames, notify),
-            #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
-            Self::Lifetime(_) => unreachable!("EGL renderer variant is unavailable on this target"),
+            #[cfg(all(
+                not(target_os = "macos"),
+                not(all(target_os = "linux", not(target_env = "ohos")))
+            ))]
+            Self::Lifetime(_) => unreachable!("GPU renderer variant is unavailable on this target"),
         }
     }
 
@@ -537,9 +572,14 @@ impl Renderer<'_> {
         match self {
             #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
             Self::Gpu(renderer) => renderer.has_pending(),
+            #[cfg(target_os = "macos")]
+            Self::Metal(renderer) => renderer.has_pending(),
             Self::Sw(renderer) => renderer.has_pending(),
-            #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
-            Self::Lifetime(_) => unreachable!("EGL renderer variant is unavailable on this target"),
+            #[cfg(all(
+                not(target_os = "macos"),
+                not(all(target_os = "linux", not(target_env = "ohos")))
+            ))]
+            Self::Lifetime(_) => unreachable!("GPU renderer variant is unavailable on this target"),
         }
     }
 
@@ -547,9 +587,14 @@ impl Renderer<'_> {
         match self {
             #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
             Self::Gpu(renderer) => renderer.discard_pending(),
+            #[cfg(target_os = "macos")]
+            Self::Metal(renderer) => renderer.discard_pending(),
             Self::Sw(renderer) => renderer.discard_pending(),
-            #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
-            Self::Lifetime(_) => unreachable!("EGL renderer variant is unavailable on this target"),
+            #[cfg(all(
+                not(target_os = "macos"),
+                not(all(target_os = "linux", not(target_env = "ohos")))
+            ))]
+            Self::Lifetime(_) => unreachable!("GPU renderer variant is unavailable on this target"),
         }
     }
 
@@ -557,9 +602,34 @@ impl Renderer<'_> {
         match self {
             #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
             Self::Gpu(renderer) => renderer.update(),
+            #[cfg(target_os = "macos")]
+            Self::Metal(renderer) => renderer.update(),
             Self::Sw(renderer) => renderer.update(),
-            #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
-            Self::Lifetime(_) => unreachable!("EGL renderer variant is unavailable on this target"),
+            #[cfg(all(
+                not(target_os = "macos"),
+                not(all(target_os = "linux", not(target_env = "ohos")))
+            ))]
+            Self::Lifetime(_) => unreachable!("GPU renderer variant is unavailable on this target"),
+        }
+    }
+
+    /// Fatal renderer error that disabled frame output, if any.
+    ///
+    /// Only the macOS Metal renderer can enter this state after setup; the
+    /// other renderers always return `None`, so their error handling is
+    /// unchanged.
+    fn fatal_error(&self) -> Option<String> {
+        match self {
+            #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+            Self::Gpu(_) => None,
+            #[cfg(target_os = "macos")]
+            Self::Metal(renderer) => renderer.fatal_error().map(str::to_owned),
+            Self::Sw(_) => None,
+            #[cfg(all(
+                not(target_os = "macos"),
+                not(all(target_os = "linux", not(target_env = "ohos")))
+            ))]
+            Self::Lifetime(_) => None,
         }
     }
 }
@@ -1430,6 +1500,34 @@ fn compute_engine_timeout(
     }
 }
 
+/// Surfaces a renderer's fatal error state through the existing warning log
+/// and [`PlaybackEvent::Warning`] event at most once, preventing repeated
+/// per-frame error spam after the renderer has disabled frame output.
+#[derive(Debug, Default)]
+struct FatalErrorReporter {
+    reported: bool,
+}
+
+impl FatalErrorReporter {
+    /// Report `fatal` if present and not yet reported; returns true when this
+    /// call emitted the warning event.
+    fn report(&mut self, fatal: Option<&str>, event_hub: &EventHub<PlaybackEvent>) -> bool {
+        let Some(message) = fatal else {
+            return false;
+        };
+        if self.reported {
+            return false;
+        }
+        self.reported = true;
+        tracing::error!(
+            error = %message,
+            "renderer entered a fatal error state; frame output disabled"
+        );
+        event_hub.publish(&PlaybackEvent::Warning(format!("render error: {message}")));
+        true
+    }
+}
+
 /// Events consumed by the dedicated render thread.
 ///
 /// The render thread is the only thread that calls the libmpv render API, so
@@ -1539,17 +1637,18 @@ fn make_render_notifier(
     }
 }
 
-/// Try the headless EGL/OpenGL path first on Linux desktop, falling back to
-/// the libmpv software renderer when EGL is unavailable or forced off. Other
-/// targets (including HarmonyOS) use the software renderer directly.
+/// Try the platform GPU renderer first (headless EGL/OpenGL on Linux desktop,
+/// Metal/IOSurface EDR on macOS), falling back to the libmpv software renderer
+/// when setup is unavailable or forced off. Other targets (including
+/// HarmonyOS) use the software renderer directly.
 ///
 /// Platform GPU renderers plug into this dispatch by implementing
 /// [`hooks::EngineRenderer`] and returning a GPU [`RendererKind`] from
 /// [`hooks::EngineRenderer::renderer_kind`]; see [`hooks`] for the expected
-/// constructor signature, per-frame semantics and the planned Windows
-/// `renderer_windows.rs` wiring. Until such a renderer is wired, Windows (and
-/// every non-Linux target) uses [`SwRenderer`], and capability reporting omits
-/// the GPU-only shader/tone-mapping features plus the live visualizer.
+/// constructor signature and per-frame semantics. Until the planned Windows
+/// `renderer_windows.rs` is wired, Windows uses [`SwRenderer`], and capability
+/// reporting omits the GPU-only shader/tone-mapping features plus the live
+/// visualizer.
 fn create_renderer<'a>(
     mpv: &'a Mpv,
     config: &EngineConfig,
@@ -1603,7 +1702,58 @@ fn create_renderer<'a>(
             }
         }
     }
-    #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
+    #[cfg(target_os = "macos")]
+    {
+        if config.force_software_renderer {
+            tracing::info!("LUMINA_RENDERER=sw: using libmpv software renderer");
+            // SAFETY: `mpv` is borrowed for `'a` and the caller drops the
+            // renderer before `mpv`.
+            return unsafe {
+                SwRenderer::new(
+                    mpv,
+                    width,
+                    height,
+                    make_render_notifier(update_flag, wake_tx),
+                )
+            }
+            .map(Renderer::Sw);
+        }
+        match unsafe {
+            MacRenderer::new(
+                mpv,
+                width,
+                height,
+                make_render_notifier(update_flag.clone(), wake_tx.clone()),
+            )
+        } {
+            Ok(gpu) => Ok(Renderer::Metal(gpu)),
+            Err(gpu_error) => {
+                tracing::warn!(
+                    %gpu_error,
+                    "Metal/IOSurface unavailable; falling back to software renderer"
+                );
+                // SAFETY: same lifetime argument as above.
+                unsafe {
+                    SwRenderer::new(
+                        mpv,
+                        width,
+                        height,
+                        make_render_notifier(update_flag, wake_tx),
+                    )
+                }
+                .map(Renderer::Sw)
+                .map_err(|sw_error| {
+                    format!(
+                        "no usable video renderer: Metal/IOSurface failed ({gpu_error}); software fallback failed ({sw_error})"
+                    )
+                })
+            }
+        }
+    }
+    #[cfg(all(
+        not(target_os = "macos"),
+        not(all(target_os = "linux", not(target_env = "ohos")))
+    ))]
     {
         let _ = config.force_software_renderer;
         tracing::debug!(
@@ -1675,6 +1825,7 @@ fn render_thread(
     let mut pending_since: Option<Instant> = None;
     let mut pending_frame_update = false;
     let mut force_redraw = false;
+    let mut fatal_reporter = FatalErrorReporter::default();
 
     'render: loop {
         while let Ok(event) = event_rx.try_recv() {
@@ -1728,8 +1879,16 @@ fn render_thread(
                 tracing::debug!(force_redraw, "rendering frame");
                 force_redraw = false;
                 if let Err(err) = renderer.render(&frames, &mut notify_frame) {
-                    tracing::warn!(%err, "frame render failed");
-                    event_hub.publish(&PlaybackEvent::Warning(format!("render error: {err}")));
+                    match renderer.fatal_error() {
+                        Some(fatal) => {
+                            fatal_reporter.report(Some(&fatal), &event_hub);
+                        }
+                        None => {
+                            tracing::warn!(%err, "frame render failed");
+                            event_hub
+                                .publish(&PlaybackEvent::Warning(format!("render error: {err}")));
+                        }
+                    }
                 }
                 pending_since = if renderer.has_pending() {
                     Some(Instant::now())
@@ -1753,6 +1912,10 @@ fn render_thread(
         } else {
             pending_since = None;
         }
+
+        // Catch a fatal state entered outside the main render path (for
+        // example `CaptureFrame`) and keep it reported at most once.
+        fatal_reporter.report(renderer.fatal_error().as_deref(), &event_hub);
 
         let timeout = compute_engine_timeout(
             force_redraw,
