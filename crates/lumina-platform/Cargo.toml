@@ -62,6 +62,8 @@ raw-window-handle.workspace = true
 x11rb.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
+notify.workspace = true
+parking_lot.workspace = true
 raw-window-handle.workspace = true
 objc2.workspace = true
 block2.workspace = true

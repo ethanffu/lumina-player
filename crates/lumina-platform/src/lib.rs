@@ -773,9 +773,11 @@ impl PlatformBridge {
         let _ = (title, artist, album, now_playing_fallback, art_url);
     }
 
-    /// True when a StatusNotifierWatcher tray host is currently present.
-    /// Reads a cached atomic flag updated off the UI thread so window-close
-    /// handling never blocks on D-Bus.
+    /// True when a tray/menu bar host is currently available: a
+    /// StatusNotifierWatcher on Linux, the notification-area tray on Windows,
+    /// or the installed `NSStatusItem` menu bar on macOS. Linux reads a cached
+    /// atomic flag updated off the UI thread so window-close handling never
+    /// blocks on D-Bus.
     pub fn tray_watcher_active(&self) -> bool {
         #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
         {
@@ -789,8 +791,13 @@ impl PlatformBridge {
                 .as_ref()
                 .is_some_and(windows::tray::TrayService::is_watcher_active)
         }
+        #[cfg(target_os = "macos")]
+        {
+            macos::menu_bar_native::is_installed()
+        }
         #[cfg(all(
             not(all(target_os = "linux", not(target_env = "ohos"))),
+            not(target_os = "macos"),
             not(target_os = "windows")
         ))]
         {
