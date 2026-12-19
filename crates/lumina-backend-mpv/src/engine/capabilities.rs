@@ -82,8 +82,12 @@
 use std::fmt;
 
 use lumina_core::{
-    BackendFeature, ParityCapabilities, ParityFeature, PlaybackCapabilities, PlaybackCommand,
+    BackendFeature, HwDecCapabilities, ParityCapabilities, ParityFeature, PlaybackCapabilities,
+    PlaybackCommand,
 };
+
+use super::RendererKind;
+use super::hooks::pcm_analysis_backend_available;
 
 /// Canonical P2/P3 parity tier for a contract feature.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -798,6 +802,14 @@ pub enum UnavailabilityReason {
     /// Only valid when the feature carries the same [`OwnerExemption`] in
     /// [`FEATURE_CONTRACTS`].
     OwnerApprovedExemption(OwnerExemption),
+    /// The active renderer/engine configuration does not provide the feature.
+    /// For example, the shared software renderer omits GPU shader,
+    /// tone-mapping, deband and interpolation features, and a target without a
+    /// functional PCM analysis worker cannot advertise the live visualizer.
+    /// This is a runtime capability limitation, never a platform-shaped
+    /// exemption, and becomes supported automatically when a GPU renderer or
+    /// analysis backend is wired in.
+    RendererLimitation,
 }
 
 /// Explicit report entry for one contract feature.
@@ -889,6 +901,90 @@ impl fmt::Display for CapabilityContractError {
 
 impl std::error::Error for CapabilityContractError {}
 
+/// Runtime feature availability derived from the active renderer and compiled
+/// auxiliary backends.
+///
+/// Capability reporting consumes this profile instead of inspecting platform
+/// names: renderers that cannot provide a feature (for example the shared
+/// [`RendererKind::Software`] renderer for GPU shader/tone-mapping features)
+/// omit it from [`PlaybackCapabilities`] and mark the corresponding contract
+/// entries unavailable with [`UnavailabilityReason::RendererLimitation`]. A
+/// future platform GPU renderer only needs to report `is_gpu() == true`; the
+/// feature set then expands without touching shared capability logic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EngineFeatureAvailability {
+    /// True when frames are GPU-composited (EGL/PBO or a future platform GPU
+    /// renderer) rather than produced by the shared software renderer.
+    pub gpu_compositing: bool,
+    /// True when the compiled auxiliary PCM analysis worker is functional on
+    /// this target.
+    pub pcm_analysis: bool,
+}
+
+impl EngineFeatureAvailability {
+    /// Build a profile from explicit renderer/analysis availability.
+    pub const fn new(gpu_compositing: bool, pcm_analysis: bool) -> Self {
+        Self {
+            gpu_compositing,
+            pcm_analysis,
+        }
+    }
+
+    /// Profile for `renderer` plus the compiled PCM analysis backend.
+    pub fn for_renderer(renderer: RendererKind) -> Self {
+        Self {
+            gpu_compositing: renderer.is_gpu(),
+            pcm_analysis: pcm_analysis_backend_available(),
+        }
+    }
+
+    /// True when shared playback `feature` is available on this profile.
+    ///
+    /// GPU shader/tone-mapping features require GPU compositing; the live
+    /// visualizer additionally requires the compiled PCM analysis worker (the
+    /// shared software renderer never advertises it).
+    pub fn supports_backend_feature(self, feature: BackendFeature) -> bool {
+        match feature {
+            BackendFeature::GlslShaders
+            | BackendFeature::Deband
+            | BackendFeature::Interpolation
+            | BackendFeature::ToneMapping => self.gpu_compositing,
+            BackendFeature::Visualizer => self.gpu_compositing && self.pcm_analysis,
+            _ => true,
+        }
+    }
+
+    /// True when contract `feature` is available on this profile.
+    pub fn supports_contract_feature(self, feature: ContractFeature) -> bool {
+        match feature {
+            ContractFeature::Core(core) => self.supports_backend_feature(core),
+            ContractFeature::Parity(_) | ContractFeature::Extension(_) => true,
+        }
+    }
+
+    /// Unavailability reason for contract `feature`, when unsupported.
+    pub fn unavailable_reason(self, feature: ContractFeature) -> Option<UnavailabilityReason> {
+        (!self.supports_contract_feature(feature))
+            .then_some(UnavailabilityReason::RendererLimitation)
+    }
+
+    /// Shared playback capabilities for this profile, omitting unsupported
+    /// backend features while preserving the supplied hwdec modes and ranges.
+    pub fn playback_capabilities(self, hwdec: HwDecCapabilities) -> PlaybackCapabilities {
+        let mut capabilities = PlaybackCapabilities::desktop_full(hwdec);
+        capabilities
+            .features
+            .retain(|feature| self.supports_backend_feature(*feature));
+        capabilities
+    }
+
+    /// Contract report for this profile; unsupported features are declared
+    /// unavailable with [`UnavailabilityReason::RendererLimitation`].
+    pub fn capability_report(self) -> CapabilityReport {
+        CapabilityReport::for_availability(self)
+    }
+}
+
 /// Explicit P2/P3 capability report constructed by a backend.
 ///
 /// A conforming report declares every feature in [`FEATURE_CONTRACTS`] exactly
@@ -917,13 +1013,30 @@ impl CapabilityReport {
         }
     }
 
-    /// Complete desktop-reference report where every contract feature is
-    /// supported, matching the libmpv backend.
+    /// Complete desktop GPU-reference report where every contract feature is
+    /// supported, matching the libmpv backend with a GPU renderer and an
+    /// available PCM analysis backend. Equivalent to
+    /// `EngineFeatureAvailability::new(true, true).capability_report()`.
     pub fn full_supported() -> Self {
+        Self::for_availability(EngineFeatureAvailability::new(true, true))
+    }
+
+    /// Contract report for a runtime feature availability profile.
+    ///
+    /// Features unavailable on the active renderer/backend are declared with
+    /// [`UnavailabilityReason::RendererLimitation`] instead of being dropped
+    /// from the report, so consumers can disable, hide or explain them through
+    /// capability negotiation.
+    pub fn for_availability(availability: EngineFeatureAvailability) -> Self {
         Self {
             declarations: FEATURE_CONTRACTS
                 .iter()
-                .map(|entry| CapabilityDeclaration::supported(entry.feature))
+                .map(
+                    |entry| match availability.unavailable_reason(entry.feature) {
+                        Some(reason) => CapabilityDeclaration::unavailable(entry.feature, reason),
+                        None => CapabilityDeclaration::supported(entry.feature),
+                    },
+                )
                 .collect(),
         }
     }
@@ -1367,6 +1480,145 @@ mod tests {
         let report = crate::engine::MpvBackend::contract_capability_report();
         assert_eq!(report, CapabilityReport::full_supported());
         assert_eq!(report.validate(), Ok(()));
+    }
+
+    #[test]
+    fn full_supported_matches_gpu_profile_with_analysis() {
+        let profile = EngineFeatureAvailability::new(true, true);
+        assert_eq!(
+            profile.capability_report(),
+            CapabilityReport::full_supported()
+        );
+        assert_eq!(
+            CapabilityReport::for_availability(profile),
+            CapabilityReport::full_supported()
+        );
+    }
+
+    #[test]
+    fn software_renderer_capabilities_omit_gpu_and_visualizer_features() {
+        let hwdec = HwDecCapabilities {
+            modes: vec![HwDecMode::AutoSafe, HwDecMode::Off],
+        };
+        let availability = EngineFeatureAvailability::new(false, true);
+        let playback = availability.playback_capabilities(hwdec.clone());
+        for feature in [
+            BackendFeature::Visualizer,
+            BackendFeature::GlslShaders,
+            BackendFeature::ToneMapping,
+            BackendFeature::Deband,
+            BackendFeature::Interpolation,
+        ] {
+            assert!(
+                !playback.supports(feature),
+                "{feature} must be omitted on the software renderer"
+            );
+        }
+        for feature in [
+            BackendFeature::SubtitleStyle,
+            BackendFeature::AudioEqualizer,
+            BackendFeature::VideoTransform,
+            BackendFeature::VideoCrop,
+            BackendFeature::Deinterlace,
+            BackendFeature::VideoAdjustments,
+        ] {
+            assert!(
+                playback.supports(feature),
+                "{feature} should remain available on the software renderer"
+            );
+        }
+        assert_eq!(playback.hwdec, hwdec);
+
+        let report = availability.capability_report();
+        assert_eq!(report.validate(), Ok(()));
+        for feature in [
+            ContractFeature::Core(BackendFeature::Visualizer),
+            ContractFeature::Core(BackendFeature::GlslShaders),
+            ContractFeature::Core(BackendFeature::ToneMapping),
+            ContractFeature::Core(BackendFeature::Deband),
+            ContractFeature::Core(BackendFeature::Interpolation),
+        ] {
+            assert!(!report.supports(feature), "{feature}");
+            assert_eq!(
+                report.unavailable_reason(feature),
+                Some(UnavailabilityReason::RendererLimitation),
+                "{feature}"
+            );
+        }
+        for feature in [
+            ContractFeature::Core(BackendFeature::VideoTransform),
+            ContractFeature::Core(BackendFeature::SubtitleStyle),
+            ContractFeature::Core(BackendFeature::AudioEqualizer),
+            ContractFeature::Parity(ParityFeature::SeekThumbnails),
+        ] {
+            assert!(report.supports(feature), "{feature}");
+        }
+
+        // Consuming the lumina_core parity projection drops tone mapping and
+        // stays consistent with the contract report projection.
+        let parity = playback.parity_capabilities();
+        assert!(!parity.supports(ParityFeature::ToneMapping));
+        assert!(!parity.supports(ParityFeature::Hdr));
+        assert!(parity.supports(ParityFeature::ColorManagement));
+        assert!(parity.supports(ParityFeature::VideoTransform));
+        let report_parity = report.parity_capabilities(&playback);
+        assert!(!report_parity.supports(ParityFeature::ToneMapping));
+        assert!(!report_parity.supports(ParityFeature::Hdr));
+    }
+
+    #[test]
+    fn software_renderer_gating_is_independent_of_pcm_analysis_and_target() {
+        let without_analysis = EngineFeatureAvailability::new(false, false);
+        let with_analysis = EngineFeatureAvailability::new(false, true);
+        assert_eq!(
+            without_analysis.capability_report(),
+            with_analysis.capability_report(),
+            "software renderer omits Visualizer regardless of analysis availability"
+        );
+        let playback = with_analysis.playback_capabilities(HwDecCapabilities::default());
+        assert!(!playback.supports(BackendFeature::Visualizer));
+
+        let report = crate::engine::MpvBackend::contract_capability_report_for_renderer(
+            RendererKind::Software,
+        );
+        assert_eq!(report.validate(), Ok(()));
+        assert_eq!(report, with_analysis.capability_report());
+        assert_eq!(
+            report.unavailable_reason(ContractFeature::Core(BackendFeature::ToneMapping)),
+            Some(UnavailabilityReason::RendererLimitation)
+        );
+
+        let gpu = EngineFeatureAvailability::for_renderer(RendererKind::EglPbo);
+        assert!(gpu.gpu_compositing);
+        assert_eq!(gpu.pcm_analysis, pcm_analysis_backend_available());
+        assert_eq!(
+            crate::engine::MpvBackend::contract_capability_report_for_renderer(
+                RendererKind::EglPbo
+            ),
+            gpu.capability_report()
+        );
+    }
+
+    #[test]
+    fn gpu_renderer_without_pcm_analysis_omits_only_visualizer() {
+        let availability = EngineFeatureAvailability::new(true, false);
+        let playback = availability.playback_capabilities(HwDecCapabilities::default());
+        assert!(!playback.supports(BackendFeature::Visualizer));
+        for feature in [
+            BackendFeature::GlslShaders,
+            BackendFeature::ToneMapping,
+            BackendFeature::Deband,
+            BackendFeature::Interpolation,
+        ] {
+            assert!(playback.supports(feature), "{feature}");
+        }
+        let report = availability.capability_report();
+        assert_eq!(report.validate(), Ok(()));
+        assert_eq!(
+            report.unavailable_reason(ContractFeature::Core(BackendFeature::Visualizer)),
+            Some(UnavailabilityReason::RendererLimitation)
+        );
+        assert!(report.supports(ContractFeature::Core(BackendFeature::ToneMapping)));
     }
 
     #[test]

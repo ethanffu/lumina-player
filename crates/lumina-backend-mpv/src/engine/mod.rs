@@ -14,6 +14,7 @@ pub mod capabilities;
 mod commands;
 mod events;
 mod filters;
+pub mod hooks;
 
 #[cfg(test)]
 mod tests;
@@ -31,9 +32,10 @@ use libmpv2_sys as sys;
 use lumina_core::{
     AdvancedConfig, AudioChannelMix, AudioConfig, AudioDeviceInfo, AudioEqualizer,
     AudioNormalization, ChapterInfo, Config, CoreError, DeinterlaceMode, HwDecCapabilities,
-    HwDecMode, MediaStats, NetworkConfig, PlaybackBackend, PlaybackCommand, PlaybackEvent,
-    SubtitleConfig, ToneMappingMode, TrackInfo, VideoAdjustments, VideoConfig, VideoCropMode,
-    VideoTransform, VisualizerMode, clamp_speed, clamp_volume, sanitize_extra_mpv_options,
+    HwDecMode, MediaStats, NetworkConfig, ParityCapabilities, PlaybackBackend, PlaybackCommand,
+    PlaybackEvent, SubtitleConfig, ToneMappingMode, TrackInfo, VideoAdjustments, VideoConfig,
+    VideoCropMode, VideoTransform, VisualizerMode, clamp_speed, clamp_volume,
+    sanitize_extra_mpv_options,
 };
 // --- Audio Visuals, Tags & Groups ---
 use lumina_core::{AudioAnalysisExchange, MediaSource};
@@ -47,9 +49,9 @@ use crate::renderer_sw::SwRenderer;
 pub use capabilities::{
     CapabilityContractError, CapabilityDeclaration, CapabilityGroup, CapabilityReport,
     CapabilityStatus, CommandDegrade, ContractFeature, DegradePolicy, EngineCapability,
-    FEATURE_CONTRACTS, FeatureContract, OwnerExemption, ParityTier, UnavailabilityReason,
-    command_warn_key, contract_entry, degrade_for_command, degrade_policy_for_feature,
-    exemption_for_feature,
+    EngineFeatureAvailability, FEATURE_CONTRACTS, FeatureContract, OwnerExemption, ParityTier,
+    UnavailabilityReason, command_warn_key, contract_entry, degrade_for_command,
+    degrade_policy_for_feature, exemption_for_feature,
 };
 use commands::handle_command;
 use events::{
@@ -66,6 +68,7 @@ pub use filters::{
     build_audio_norm_filter, build_gapless_option, build_replaygain_options,
     build_software_rotate_filter, build_video_crop_filter, encode_bgra_frame,
 };
+pub use hooks::{EngineRenderer, PcmAnalysisHook, pcm_analysis_backend_available};
 
 const OBS_PAUSE: u64 = 1;
 const OBS_TIME_POS: u64 = 2;
@@ -101,6 +104,14 @@ const PBO_FLUSH_TIMEOUT: Duration = Duration::from_millis(4);
 const IDLE_HEARTBEAT: Duration = Duration::from_millis(50);
 
 /// Which rendering path the engine selected.
+///
+/// Capability reporting keys off [`RendererKind::is_gpu`] rather than platform
+/// names: [`RendererKind::Software`] omits GPU-only backend features from
+/// [`MpvBackend::capabilities`] and marks them unavailable in
+/// [`MpvBackend::capability_report`]. Future platform GPU renderers (for
+/// example the planned Windows `renderer_windows.rs`) add a variant whose
+/// [`RendererKind::is_gpu`] returns `true`; the software fallback remains
+/// [`RendererKind::Software`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RendererKind {
     /// Headless EGL + OpenGL FBO with asynchronous double-buffered PBO readback.
@@ -119,6 +130,10 @@ impl RendererKind {
     }
 
     /// True when hardware decoding and GPU compositing feed the frames.
+    ///
+    /// This is the single renderer-kind check used by capability gating; a
+    /// platform GPU renderer must return `true` here so GPU-only features are
+    /// advertised again without touching shared capability logic.
     pub fn is_gpu(self) -> bool {
         matches!(self, Self::EglPbo)
     }
@@ -334,15 +349,44 @@ impl MpvBackend {
         self.renderer_kind
     }
 
-    /// Canonical P2/P3 capability report for the libmpv desktop reference.
+    /// Canonical P2/P3 capability report for the libmpv desktop GPU reference.
     ///
-    /// libmpv supports every feature in [`FEATURE_CONTRACTS`], including the
-    /// desktop implementations of features that are owner-approved mobile
-    /// exemptions. Other backends construct their own [`CapabilityReport`]
-    /// from their actual feature declarations instead of keying behavior on a
+    /// The desktop GPU reference supports every feature in [`FEATURE_CONTRACTS`],
+    /// including the desktop implementations of features that are owner-approved
+    /// mobile exemptions. It is equivalent to [`CapabilityReport::full_supported`]
+    /// and to [`Self::contract_capability_report_for_renderer`] for a GPU
+    /// renderer with an available PCM analysis backend. Live backend instances
+    /// must use [`Self::capability_report`], which accounts for the active
+    /// renderer and compiled auxiliary backends instead of keying behavior on a
     /// platform name.
     pub fn contract_capability_report() -> CapabilityReport {
         CapabilityReport::full_supported()
+    }
+
+    /// Canonical P2/P3 contract report for a specific renderer kind.
+    ///
+    /// [`RendererKind::Software`] marks GPU-only features (`GlslShaders`,
+    /// `Deband`, `Interpolation`, `ToneMapping`) and `Visualizer` unavailable
+    /// with [`UnavailabilityReason::RendererLimitation`]; GPU renderers report
+    /// them supported when the compiled PCM analysis backend is available.
+    pub fn contract_capability_report_for_renderer(kind: RendererKind) -> CapabilityReport {
+        CapabilityReport::for_availability(EngineFeatureAvailability::for_renderer(kind))
+    }
+
+    /// Contract report for this live backend instance.
+    pub fn capability_report(&self) -> CapabilityReport {
+        Self::contract_capability_report_for_renderer(self.renderer_kind)
+    }
+
+    /// Host-facing P2/P3 parity flags for this live backend instance, derived
+    /// from [`Self::capabilities`] and [`Self::capability_report`].
+    ///
+    /// On the shared software renderer this omits GPU-dependent flags such as
+    /// [`lumina_core::ParityFeature::ToneMapping`]; the report and playback
+    /// capability projections stay consistent.
+    pub fn parity_capabilities(&self) -> ParityCapabilities {
+        self.capability_report()
+            .parity_capabilities(&self.capabilities())
     }
 
     /// Subscribe to [`PlaybackEvent`]s (same as the trait method).
@@ -369,7 +413,13 @@ impl MpvBackend {
 ///
 /// No runtime probe is performed yet: `AutoSafe` lets libmpv fall back to
 /// software when no GPU decoder is usable, and explicit modes reflect the
-/// decoder families available on each platform.
+/// decoder families available on each platform. Windows reports only
+/// `AutoSafe` and `Off` because `lumina_core::HwDecMode` has no dedicated
+/// D3D11VA variant yet (a planned Compass-owned shared-contract addition);
+/// the backend must not advertise a mode it cannot name in the shared
+/// contract. Once `HwDecMode::D3d11va` (with `as_mpv_value() == "d3d11va-copy"`
+/// and the matching canonical string/badge/alias) lands, add it to the
+/// Windows arm and its unit tests.
 fn platform_hwdec_capabilities() -> HwDecCapabilities {
     let mut modes = vec![HwDecMode::AutoSafe];
     #[cfg(target_os = "macos")]
@@ -409,7 +459,8 @@ impl PlaybackBackend for MpvBackend {
     }
 
     fn capabilities(&self) -> lumina_core::PlaybackCapabilities {
-        lumina_core::PlaybackCapabilities::desktop_full(self.hwdec_capabilities())
+        EngineFeatureAvailability::for_renderer(self.renderer_kind)
+            .playback_capabilities(self.hwdec_capabilities())
     }
 }
 
@@ -813,6 +864,7 @@ fn set_buffering(
     }
 }
 
+#[cfg(any(all(target_os = "linux", not(target_env = "ohos")), test))]
 const CJK_FALLBACK_FONTS: [&str; 6] = [
     "Noto Sans CJK SC",
     "Noto Sans CJK TC",
@@ -822,6 +874,29 @@ const CJK_FALLBACK_FONTS: [&str; 6] = [
     "Droid Sans Fallback",
 ];
 
+/// CJK and system fallback families shipped with standard Windows
+/// installations (plus common user-installed Noto/Source Han families),
+/// checked in order by the GDI font probe. Kept separate from the Linux list
+/// so the pure resolver can be unit-tested on every host.
+#[cfg(any(target_os = "windows", test))]
+const WINDOWS_CJK_FALLBACK_FONTS: [&str; 14] = [
+    "Microsoft YaHei",
+    "Microsoft YaHei UI",
+    "DengXian",
+    "SimHei",
+    "SimSun",
+    "NSimSun",
+    "Microsoft JhengHei",
+    "Yu Gothic UI",
+    "Meiryo",
+    "Malgun Gothic",
+    "Noto Sans CJK SC",
+    "Noto Sans CJK TC",
+    "Noto Sans CJK JP",
+    "Source Han Sans SC",
+];
+
+#[cfg(any(all(target_os = "linux", not(target_env = "ohos")), test))]
 fn first_font_family(output: &[u8]) -> Option<String> {
     let text = String::from_utf8_lossy(output);
     text.lines().find_map(|line| {
@@ -832,8 +907,33 @@ fn first_font_family(output: &[u8]) -> Option<String> {
     })
 }
 
+#[cfg(any(all(target_os = "linux", not(target_env = "ohos")), test))]
 fn resolve_subtitle_font(
     preferred: &str,
+    font_available: impl FnMut(&str) -> bool,
+    cjk_font: impl FnOnce() -> Option<String>,
+    system_font: impl FnOnce() -> Option<String>,
+) -> String {
+    resolve_subtitle_font_with(
+        preferred,
+        &CJK_FALLBACK_FONTS,
+        font_available,
+        cjk_font,
+        system_font,
+    )
+}
+
+#[cfg_attr(
+    not(any(
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "windows",
+        test
+    )),
+    allow(dead_code)
+)]
+fn resolve_subtitle_font_with(
+    preferred: &str,
+    fallback_fonts: &[&str],
     mut font_available: impl FnMut(&str) -> bool,
     cjk_font: impl FnOnce() -> Option<String>,
     system_font: impl FnOnce() -> Option<String>,
@@ -845,9 +945,9 @@ fn resolve_subtitle_font(
     if let Some(family) = cjk_font().filter(|family| !family.trim().is_empty()) {
         return family.trim().to_string();
     }
-    for fallback in CJK_FALLBACK_FONTS {
+    for fallback in fallback_fonts {
         if font_available(fallback) {
-            return fallback.to_string();
+            return (*fallback).to_string();
         }
     }
     if let Some(family) = system_font().filter(|family| !family.trim().is_empty()) {
@@ -868,23 +968,38 @@ fn subtitle_font_cache() -> &'static Mutex<HashMap<String, String>> {
 
 /// Choose a subtitle font that exists on the system, preferring the user's
 /// configured font and falling back to an installed CJK font (or, on minimal
-/// environments without CJK fonts, any installed system font via fontconfig)
-/// so subtitles render reliably. Results are cached per preferred font so
-/// live style updates do not fork fontconfig probes repeatedly.
+/// environments without CJK fonts, any installed system font) so subtitles
+/// render reliably. Results are cached per preferred font so live style
+/// updates do not repeat expensive font probes.
+///
+/// * Linux desktop probes fontconfig (`fc-match`/`fc-list`), preserving the
+///   existing behavior.
+/// * Windows enumerates installed font families through GDI
+///   (`EnumFontFamiliesExW`) and resolves the preferred family, then the first
+///   installed family from the ordered Windows CJK fallback list (or any
+///   Chinese-capable GDI family), then a system UI font
+///   (`Segoe UI`/`Arial`/first installed family).
+/// * Other targets (macOS and mobile shells without a font database wired
+///   here) pass the trimmed preferred family through to libmpv unchanged.
 pub fn detect_subtitle_font(preferred: &str) -> String {
-    if !cfg!(all(target_os = "linux", not(target_env = "ohos"))) {
+    let probes_fonts = cfg!(any(
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "windows"
+    ));
+    if !probes_fonts {
         return preferred.trim().to_string();
     }
     let key = preferred.to_string();
     if let Some(resolved) = subtitle_font_cache().lock().get(&key).cloned() {
         return resolved;
     }
-    let resolved = detect_subtitle_font_uncached(preferred);
+    let resolved = probe_subtitle_font(preferred);
     subtitle_font_cache().lock().insert(key, resolved.clone());
     resolved
 }
 
-fn detect_subtitle_font_uncached(preferred: &str) -> String {
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+fn probe_subtitle_font(preferred: &str) -> String {
     let font_available = |font: &str| -> bool {
         if font.is_empty() {
             return false;
@@ -933,6 +1048,203 @@ fn detect_subtitle_font_uncached(preferred: &str) -> String {
             })
     };
     resolve_subtitle_font(preferred, font_available, cjk_font, system_font)
+}
+
+#[cfg(target_os = "windows")]
+fn probe_subtitle_font(preferred: &str) -> String {
+    windows_font_probe::probe_subtitle_font(preferred)
+}
+
+#[cfg(not(any(
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_os = "windows"
+)))]
+fn probe_subtitle_font(preferred: &str) -> String {
+    preferred.trim().to_string()
+}
+
+/// Minimal GDI font enumeration for Windows subtitle fallback.
+///
+/// Uses the std-only `user32`/`gdi32` system libraries instead of adding a
+/// platform crate dependency. The probe is cached per preferred font by
+/// [`detect_subtitle_font`] and enumerates installed families once per
+/// process.
+#[cfg(target_os = "windows")]
+mod windows_font_probe {
+    use std::collections::HashSet;
+    use std::ffi::c_void;
+    use std::ptr;
+    use std::sync::OnceLock;
+
+    use super::{WINDOWS_CJK_FALLBACK_FONTS, resolve_subtitle_font_with};
+
+    const DEFAULT_CHARSET: u8 = 1;
+    const GB2312_CHARSET: u8 = 134;
+    const CHINESEBIG5_CHARSET: u8 = 136;
+
+    /// `LOGFONTW` from `wingdi.h` (92 bytes on both 32-bit and 64-bit Windows).
+    #[repr(C)]
+    struct LogFontW {
+        height: i32,
+        width: i32,
+        escapement: i32,
+        orientation: i32,
+        weight: i32,
+        italic: u8,
+        underline: u8,
+        strike_out: u8,
+        char_set: u8,
+        out_precision: u8,
+        clip_precision: u8,
+        quality: u8,
+        pitch_and_family: u8,
+        face_name: [u16; 32],
+    }
+
+    impl LogFontW {
+        fn for_charset(charset: u8) -> Self {
+            Self {
+                height: 0,
+                width: 0,
+                escapement: 0,
+                orientation: 0,
+                weight: 0,
+                italic: 0,
+                underline: 0,
+                strike_out: 0,
+                char_set: charset,
+                out_precision: 0,
+                clip_precision: 0,
+                quality: 0,
+                pitch_and_family: 0,
+                face_name: [0; 32],
+            }
+        }
+    }
+
+    type FontEnumProc =
+        unsafe extern "system" fn(*const LogFontW, *const c_void, u32, isize) -> i32;
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        #[link_name = "GetDC"]
+        fn get_dc(hwnd: *mut c_void) -> *mut c_void;
+        #[link_name = "ReleaseDC"]
+        fn release_dc(hwnd: *mut c_void, hdc: *mut c_void) -> i32;
+    }
+
+    #[link(name = "gdi32")]
+    unsafe extern "system" {
+        #[link_name = "EnumFontFamiliesExW"]
+        fn enum_font_families_ex_w(
+            hdc: *mut c_void,
+            logfont: *mut LogFontW,
+            callback: FontEnumProc,
+            lparam: isize,
+            flags: u32,
+        ) -> i32;
+    }
+
+    unsafe extern "system" fn collect_font_family(
+        logfont: *const LogFontW,
+        _text_metric: *const c_void,
+        _font_type: u32,
+        lparam: isize,
+    ) -> i32 {
+        if logfont.is_null() || lparam == 0 {
+            return 1;
+        }
+        // SAFETY: GDI supplies a valid LOGFONTW pointer for the duration of
+        // the callback and `lparam` is the Vec<String> passed below.
+        let logfont = unsafe { &*logfont };
+        // SAFETY: `lparam` points to the live `families` vector owned by
+        // `enumerate_font_families`; callbacks run synchronously inside
+        // `EnumFontFamiliesExW` on this same thread.
+        let families = unsafe { &mut *(lparam as *mut Vec<String>) };
+        let len = logfont
+            .face_name
+            .iter()
+            .position(|unit| *unit == 0)
+            .unwrap_or(logfont.face_name.len());
+        if len > 0 {
+            let family = String::from_utf16_lossy(&logfont.face_name[..len]);
+            if !family.trim().is_empty() {
+                families.push(family);
+            }
+        }
+        1
+    }
+
+    fn enumerate_font_families(charset: u8) -> Vec<String> {
+        let mut families = Vec::new();
+        // SAFETY: `GetDC(NULL)` returns a screen DC or null; a non-null DC is
+        // released before returning and the callback only appends to the
+        // stack-owned `families` vector during the call.
+        unsafe {
+            let hdc = get_dc(ptr::null_mut());
+            if hdc.is_null() {
+                return families;
+            }
+            let mut logfont = LogFontW::for_charset(charset);
+            enum_font_families_ex_w(
+                hdc,
+                &mut logfont,
+                collect_font_family,
+                (&mut families as *mut Vec<String>) as isize,
+                0,
+            );
+            release_dc(ptr::null_mut(), hdc);
+        }
+        families
+    }
+
+    fn installed_font_families() -> &'static HashSet<String> {
+        static INSTALLED: OnceLock<HashSet<String>> = OnceLock::new();
+        INSTALLED.get_or_init(|| {
+            enumerate_font_families(DEFAULT_CHARSET)
+                .into_iter()
+                .map(|family| family.trim().to_lowercase())
+                .filter(|family| !family.is_empty())
+                .collect()
+        })
+    }
+
+    fn chinese_capable_font_family() -> Option<String> {
+        for charset in [GB2312_CHARSET, CHINESEBIG5_CHARSET] {
+            if let Some(family) = enumerate_font_families(charset)
+                .into_iter()
+                .find(|family| !family.trim().is_empty())
+            {
+                return Some(family.trim().to_string());
+            }
+        }
+        None
+    }
+
+    pub(super) fn probe_subtitle_font(preferred: &str) -> String {
+        let installed = installed_font_families();
+        let ordered_cjk_fallback = || {
+            WINDOWS_CJK_FALLBACK_FONTS
+                .iter()
+                .find(|family| installed.contains(&family.to_lowercase()))
+                .map(|family| (*family).to_string())
+                .or_else(chinese_capable_font_family)
+        };
+        let system_font = || {
+            ["Segoe UI", "Arial"]
+                .into_iter()
+                .find(|family| installed.contains(&family.to_lowercase()))
+                .map(str::to_string)
+                .or_else(|| installed.iter().min().cloned())
+        };
+        resolve_subtitle_font_with(
+            preferred,
+            &WINDOWS_CJK_FALLBACK_FONTS,
+            |family| installed.contains(&family.trim().to_lowercase()),
+            ordered_cjk_fallback,
+            system_font,
+        )
+    }
 }
 
 fn configure_mpv(
@@ -1230,6 +1542,14 @@ fn make_render_notifier(
 /// Try the headless EGL/OpenGL path first on Linux desktop, falling back to
 /// the libmpv software renderer when EGL is unavailable or forced off. Other
 /// targets (including HarmonyOS) use the software renderer directly.
+///
+/// Platform GPU renderers plug into this dispatch by implementing
+/// [`hooks::EngineRenderer`] and returning a GPU [`RendererKind`] from
+/// [`hooks::EngineRenderer::renderer_kind`]; see [`hooks`] for the expected
+/// constructor signature, per-frame semantics and the planned Windows
+/// `renderer_windows.rs` wiring. Until such a renderer is wired, Windows (and
+/// every non-Linux target) uses [`SwRenderer`], and capability reporting omits
+/// the GPU-only shader/tone-mapping features plus the live visualizer.
 fn create_renderer<'a>(
     mpv: &'a Mpv,
     config: &EngineConfig,
