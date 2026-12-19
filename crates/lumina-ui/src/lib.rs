@@ -37,6 +37,7 @@ pub mod player;
 pub mod sidebar;
 pub mod stats_overlay;
 pub mod theme;
+pub mod theme_tokens;
 // --- Subtitle Study Tools ---
 pub mod transcript_panel;
 pub mod video_canvas;

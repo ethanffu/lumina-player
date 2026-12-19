@@ -1,0 +1,1322 @@
+# schema: lumina-ui.i18n-catalog.v1
+# format: tab-separated columns: id, category, en, zh_cn (comment lines start with #)
+# id is the stable Key variant name; category is common, p2, p3 or exemption.
+# escaping: backslash escapes \\, \t, \n and \r in copy fields.
+AppName	common	Lumina Player	Lumina Player
+Cancel	common	Cancel	取消
+Save	common	Save	保存
+Create	common	Create	创建
+Rename	common	Rename	重命名
+Reset	common	Reset	重置
+Cycle	common	Cycle	循环
+Clear	common	Clear	清除
+Play	common	Play	播放
+Pause	common	Pause	暂停
+PlayNow	common	Play Now	立即播放
+Enqueue	common	Enqueue	加入队列
+PlayAll	common	Play All	全部播放
+Previous	common	Previous	上一首
+Next	common	Next	下一首
+Prev	common	Prev	上一项
+Off	common	Off	关闭
+Video	common	Video	视频
+Audio	common	Audio	音频
+All	common	All	全部
+Search	common	Search	搜索
+Close	common	Close	关闭
+Favorite	common	Favorite	收藏
+Unfavorite	common	Unfavorite	取消收藏
+AddToFavorites	common	Add to Favorites	添加到收藏
+RemoveFromFavorites	common	Remove Favorite	取消收藏
+Add	common	Add	添加
+Refresh	common	Refresh	刷新
+Center	common	Center	居中
+Rescan	common	Rescan	重新扫描
+Scanning	common	Scanning…	正在扫描…
+ChooseFolder	common	Choose Folder…	选择文件夹…
+Default	common	Default	默认
+Format	common	Format	格式
+Unknown	common	Unknown	未知
+UnknownArtist	common	Unknown Artist	未知艺术家
+Empty	common	Empty	空
+Playlist	common	Playlist	播放列表
+Library	common	Library	媒体库
+Favorites	common	Favorites	收藏
+Saved	common	Saved	已保存
+History	common	History	历史
+Queue	common	Queue	队列
+HwBadgeSoftware	common	SW	软解
+HwBadge	common	HW {0}	硬解 {0}
+WelcomeOpenFile	common	Open File	打开文件
+WelcomeOpenFolder	common	Open Folder	打开文件夹
+WelcomeOpenUrl	common	Open URL	打开链接
+WelcomeTagline	common	A fast, native media player. Open a file or drop media anywhere in this window.	快速、原生的媒体播放器。打开文件或将媒体拖入窗口任意位置。
+WelcomeLastSession	common	Last session: {0} — press Space to continue	上次会话：{0} — 按空格键继续
+LoadingMedia	common	Loading {0}…	正在加载 {0}…
+PreparingPlayback	common	Preparing playback	正在准备播放
+Buffering	common	Buffering…	缓冲中…
+BufferingPercent	common	Buffering… {0}%	缓冲中… {0}%
+LyricsLoaded	common	Lyrics loaded: {0}	歌词已加载：{0}
+NoLyricsIn	common	No lyrics found in {0}	在 {0} 中未找到歌词
+NoLyricsAvailable	common	No lyrics available	暂无歌词
+LyricsShown	common	Lyrics shown	已显示歌词
+LyricsHidden	common	Lyrics hidden	已隐藏歌词
+PlaylistExported	common	Playlist exported	播放列表已导出
+ExportFailed	common	Export failed: {0}	导出失败：{0}
+OpenMediaBeforeSubtitles	common	Open a media file before loading subtitles	请先打开媒体文件再加载字幕
+AlwaysOnTopOn	common	Always on top: on	窗口置顶：开
+AlwaysOnTopOff	common	Always on top: off	窗口置顶：关
+WaylandPinHint	common	Wayland: use window menu or compositor rule to pin	Wayland：请使用窗口菜单或合成器规则置顶
+AlwaysOnTopUnavailable	common	Always on top unavailable: {0}	无法置顶：{0}
+ResolvingPlaylist	common	Resolving playlist…	正在解析播放列表…
+PlaylistResolved	common	Loaded {0} playlist items	已加载 {0} 个播放列表条目
+PlaylistResolvedEnqueued	common	Enqueued {0} playlist items	已加入队列 {0} 个播放列表条目
+PlaylistResolveFailed	common	Failed to resolve playlist: {0}	解析播放列表失败：{0}
+FolderScanFinished	common	Library scan finished: {0} items	媒体库扫描完成：{0} 个项目
+FolderScanFailed	common	Library scan failed: {0}	媒体库扫描失败：{0}
+FolderAddedScanning	common	Added folder, scanning…	已添加文件夹，正在扫描…
+MiniPlayerEntered	common	Mini Player	迷你播放器
+MiniPlayerExited	common	Exited Mini Player	已退出迷你播放器
+NewWindowTitle	common	{0} — Lumina Player	{0} — Lumina Player
+Seek	common	Seek	跳转
+Volume	common	Volume	音量
+PlaybackSpeed	common	Playback Speed	播放速度
+AudioTrack	common	Audio Track	音轨
+AudioOutputDevice	common	Output Device	输出设备
+AudioDeviceAuto	common	System Default (Auto)	系统默认（自动）
+AudioNormalization	common	Loudness Normalization	响度归一化
+AudioNormDynamic	common	Dynamic	动态
+AudioNormEbuR128	common	EBU R128	EBU R128
+AudioDelay	common	Audio Delay	音频延迟
+AudioEqualizer	common	Audio Equalizer	音频均衡器
+Enable	common	Enable	启用
+ResetEqualizer	common	Reset Equalizer	重置均衡器
+PrimarySubtitle	common	Primary Subtitle	主字幕
+SecondarySubtitle	common	Secondary Subtitle (Bilingual)	次字幕（双语）
+SubtitleDelay	common	Subtitle Delay	字幕延迟
+SubtitleScale	common	Subtitle Scale	字幕缩放
+SubtitlePosition	common	Subtitle Position	字幕位置
+LoadExternalSubtitle	common	Load External Subtitle…	加载外部字幕…
+Chapters	common	Chapters	章节
+NoChapters	common	No chapters in this media	此媒体没有章节
+Bookmarks	common	Bookmarks	书签
+AddBookmarkAtCurrent	common	+ Add at current time	+ 在当前位置添加
+NoBookmarks	common	No bookmarks in this media yet	此媒体还没有书签
+BookmarkAt	common	Bookmark at {0}	{0} 处的书签
+ExportBookmarks	common	Export Bookmarks	导出书签
+ExportBookmarksAnki	common	Export Bookmarks as Anki TSV	导出书签为 Anki TSV
+ExportBookmarksCsv	common	Export Bookmarks as CSV	导出书签为 CSV
+ExportBookmarksMarkdown	common	Export Bookmarks as Markdown	导出书签为 Markdown
+BookmarkExported	common	Bookmarks exported: {0}	书签已导出：{0}
+NoBookmarksToExport	common	No bookmarks to export	没有可导出的书签
+Geometry	common	Geometry	几何变换
+Rotate	common	Rotate	旋转
+Flip	common	Flip	翻转
+FlipH	common	Flip H	水平翻转
+FlipV	common	Flip V	垂直翻转
+AspectRatio	common	Aspect Ratio	宽高比
+Zoom	common	Zoom	缩放
+Pan	common	Pan	平移
+ResetGeometry	common	Reset Geometry	重置几何
+Processing	common	Processing	画面处理
+Deinterlace	common	Deinterlace	反交错
+DeinterlaceAuto	common	Auto	自动
+DeinterlaceOn	common	On	开启
+HdrToneMapping	common	HDR Tone Mapping	HDR 色调映射
+ToneMappingAuto	common	Auto	自动
+ToneMappingClip	common	Clip	裁剪
+ToneMappingHable	common	Hable	Hable
+ToneMappingReinhard	common	Reinhard	Reinhard
+ToneMappingBt2390	common	BT.2390	BT.2390
+ToneMappingSpline	common	Spline	Spline
+SleepTimer	common	Sleep Timer	睡眠定时
+SleepTimerEof	common	End of File	本集结束
+SleepTimerEofShort	common	EOF	本集
+SleepTimerAction	common	When Timer Ends	定时结束时
+SleepTimerPause	common	Pause Playback	暂停播放
+SleepTimerQuit	common	Quit App	退出应用
+SleepTimerExtend15	common	+15m	+15 分钟
+SleepTimerRemaining	common	Remaining: {0}	剩余：{0}
+SleepTimerEndOfFileActive	common	Stops at end of current file	当前文件结束时触发
+SleepTimerPresetMin	common	{0}m	{0} 分钟
+Color	common	Color	色彩
+Brightness	common	Brightness	亮度
+Contrast	common	Contrast	对比度
+Saturation	common	Saturation	饱和度
+Gamma	common	Gamma	伽马
+Hue	common	Hue	色相
+ResetColor	common	Reset Color	重置色彩
+PlaybackTools	common	Playback Tools	播放工具
+ABLoopState	common	A-B Loop · {0}	A-B 循环 · {0}
+FrameStep	common	Frame Step	逐帧
+BackOneFrame	common	-1 Frame	-1 帧
+ForwardOneFrame	common	+1 Frame	+1 帧
+Screenshot	common	Screenshot	截图
+WithSubs	common	With Subs	含字幕
+VideoOnly	common	Video Only	仅视频
+HardwareDecoding	common	Hardware Decoding	硬件解码
+AutoSafe	common	Auto (safe)	自动（安全）
+VaApi	common	VA-API	VA-API
+NvDec	common	NVDEC	NVDEC
+VulkanVideo	common	Vulkan Video	Vulkan 视频
+VideoToolbox	common	VideoToolbox	VideoToolbox
+Software	common	Software	软件解码
+RepeatOff	common	Repeat Off	不循环
+RepeatAll	common	Repeat All	列表循环
+RepeatOne	common	Repeat One	单曲循环
+Shuffle	common	Shuffle	随机播放
+EqFlat	common	Flat	平直
+EqBassBoost	common	Bass Boost	低音增强
+EqVocal	common	Vocal	人声
+EqTreble	common	Treble	高音
+EqCinema	common	Cinema	影院
+EqRock	common	Rock	摇滚
+EqCustom	common	Custom	自定义
+AudioDelayUnit	common	{0} Hz	{0} Hz
+AbStateOff	common	Off	关闭
+TrackNumberPrefix	common	#{0} {1}	#{0} {1}
+TrackFallback	common	Track {0}	曲目 {0}
+TrackExternalSuffix	common	{0} (external)	{0}（外部）
+ChapterPosition	common	{0} / {1}	{0} / {1}
+ChapterUnknownPosition	common	– / {0}	– / {0}
+ChapterFallback	common	Chapter {0}	章节 {0}
+CtxTransport	common	Transport	播放控制
+CtxOpen	common	Open	打开
+CtxMarkersCapture	common	Markers & Capture	标记与捕获
+CtxMenus	common	Menus	菜单
+CtxWindowApp	common	Window & App	窗口与应用
+CtxPreviousItem	common	Previous Item	上一项
+CtxNextItem	common	Next Item	下一项
+CtxOpenFile	common	Open File…	打开文件…
+CtxOpenFolder	common	Open Folder…	打开文件夹…
+CtxOpenUrl	common	Open URL…	打开链接…
+CtxLoadLyrics	common	Load Lyrics (.lrc)…	加载歌词（.lrc）…
+CtxAddBookmark	common	Add Bookmark Here	在此添加书签
+CtxBookmarks	common	Bookmarks…	书签…
+CtxScreenshotSubs	common	Screenshot (with subtitles)	截图（含字幕）
+CtxScreenshotVideo	common	Screenshot (video only)	截图（仅视频）
+CtxSpeed	common	Speed…	速度…
+CtxAudio	common	Audio Track & EQ…	音轨与均衡器…
+CtxVideo	common	Video & Color…	视频与色彩…
+CtxSubtitles	common	Subtitles…	字幕…
+CtxChapters	common	Chapters…	章节…
+CtxSleepTimer	common	Sleep Timer…	睡眠定时…
+CtxAlwaysOnTop	common	Always on Top	窗口置顶
+CtxFullscreen	common	Fullscreen	全屏
+CtxMediaInfo	common	Media Info…	媒体信息…
+CtxPlaylistSidebar	common	Playlist Sidebar	播放列表侧栏
+CtxSettings	common	Settings…	设置…
+CtxGlobalSearch	common	Search…	全局搜索…
+CtxMiniPlayer	common	Mini Player	迷你播放器
+CtxExitMiniPlayer	common	Exit Mini Player	退出迷你播放器
+StatsTitle	common	Playback Diagnostics	播放诊断
+StatsVideo	common	Video	视频
+StatsAudio	common	Audio	音频
+StatsPlayback	common	Playback	播放
+StatsCodec	common	Codec	编解码器
+StatsResolution	common	Resolution	分辨率
+StatsPixelFormat	common	Pixel format	像素格式
+StatsColorHdr	common	Color / HDR	色彩 / HDR
+StatsDeinterlace	common	Deinterlace	反交错
+StatsToneMapping	common	Tone mapping	色调映射
+StatsHwRequested	common	HW decode (requested)	硬件解码（请求）
+StatsHwActive	common	HW decode (active)	硬件解码（当前）
+StatsRenderFps	common	Render FPS	渲染帧率
+StatsDroppedFrames	common	Dropped frames	丢帧
+StatsVideoBitrate	common	Video bitrate	视频码率
+StatsRenderer	common	Renderer	渲染器
+StatsSampleRateChannels	common	Sample rate / channels	采样率 / 声道
+StatsBitrate	common	Bitrate	码率
+StatsAudioDevice	common	Output device	输出设备
+StatsStatus	common	Status	状态
+StatsTime	common	Time	时间
+StatsSpeed	common	Speed	速度
+StatsSubtitleDelay	common	Subtitle delay	字幕延迟
+StatsStreamCache	common	Stream cache	流缓存
+StatsSleepTimer	common	Sleep timer	睡眠定时
+StatsSource	common	Source	来源
+StatsFpsValue	common	{0} fps	{0} fps
+StatusIdle	common	Idle	空闲
+StatusLoading	common	Loading	加载中
+StatusPlaying	common	Playing	播放中
+StatusPaused	common	Paused	已暂停
+StatusStopped	common	Stopped	已停止
+LoadingEllipsis	common	Loading…	加载中…
+StatusMuted	common	muted	静音
+StatsMono	common	mono	单声道
+StatsStereo	common	stereo	立体声
+StatsChannels	common	{0} ch	{0} 声道
+PlaylistOpenFile	common	Open File	打开文件
+PlaylistOpenFolder	common	Open Folder	打开文件夹
+PlaylistOpenUrl	common	Open URL	打开链接
+PlaylistSave	common	Save Playlist	保存播放列表
+PlaylistImport	common	Import M3U	导入 M3U
+PlaylistExport	common	Export M3U	导出 M3U
+PlaylistClear	common	Clear	清空
+FilterQueuePlaceholder	common	Filter queue…	筛选队列…
+PlaylistEmpty	common	Playlist is empty	播放列表为空
+PlaylistEmptyHint	common	Open a file or folder, or drop media anywhere in the window.	打开文件或文件夹，或将媒体拖入窗口。
+NoMatchingItems	common	No matching items	没有匹配的项目
+NoMatchingQueueHint	common	Clear the filter to see the full queue.	清除筛选以查看完整队列。
+AddFolder	common	+ Add Folder	+ 添加文件夹
+SearchLibraryPlaceholder	common	Search library…	搜索媒体库…
+LibraryNoFolders	common	No library folders yet	还没有媒体库文件夹
+LibraryNoFoldersHint	common	Add a folder to index your local media.	添加文件夹以索引本地媒体。
+LibraryNoItems	common	No library items	没有媒体库项目
+LibraryNoItemsHint	common	Add a folder or adjust your search and filters.	添加文件夹或调整搜索与筛选。
+SearchFavoritesPlaceholder	common	Search favorites…	搜索收藏…
+FavoritesEmpty	common	No favorites yet	还没有收藏
+FavoritesEmptyHint	common	Press H or use the favorite button while listening to star media.	播放时按 H 或点击收藏按钮来收藏媒体。
+FavoritesNoMatches	common	No matching favorites	没有匹配的收藏
+FavoritesNoMatchesHint	common	Clear the search to see all favorites.	清除搜索以查看所有收藏。
+SavedNewPlaylist	common	New Playlist	新建播放列表
+SavedSaveQueue	common	Save Queue	保存队列
+SavedEmpty	common	No saved playlists	没有已保存的播放列表
+SavedEmptyHint	common	Save the current queue as a named playlist or create a new one.	将当前队列保存为命名播放列表，或新建一个。
+SmartPlaylists	common	Smart Playlists	智能播放列表
+SmartPlaylistRecentlyAdded	common	Recently Added	最近添加
+SmartPlaylistMostPlayed	common	Most Played	播放最多
+SmartPlaylistUnwatchedVideos	common	Unwatched Videos	未观看视频
+SmartPlaylistInProgress	common	In Progress	进行中
+SmartPlaylistEmpty	common	No matching items	没有匹配的项目
+SmartPlaylistNew	common	New Smart Playlist	新建智能播放列表
+SmartPlaylistEditTitle	common	Edit Smart Playlist	编辑智能播放列表
+SmartPlaylistCreateHint	common	Filter the library with dynamic rules.	使用动态规则筛选媒体库。
+SmartPlaylistEditHint	common	Update the rules for this smart playlist.	更新此智能播放列表的规则。
+SmartPlaylistNamePlaceholder	common	Smart playlist name	智能播放列表名称
+SmartPlaylistQueryLabel	common	Search query	搜索关键词
+SmartPlaylistQueryPlaceholder	common	Search title, artist, album or URI	搜索标题、艺术家、专辑或 URI
+SmartPlaylistTagLabel	common	Tags	标签
+SmartPlaylistTagPlaceholder	common	Comma-separated tags (optional)	标签（逗号分隔，可选）
+SmartPlaylistExcludedTagsLabel	common	Exclude tags	排除标签
+SmartPlaylistExcludedTagsPlaceholder	common	Comma-separated tags to exclude	要排除的标签（逗号分隔）
+SmartPlaylistTagMatchLabel	common	Tag matching	标签匹配
+SmartPlaylistTagMatchAll	common	Require all tags	必须包含所有标签
+SmartPlaylistTagMatchAny	common	Match any tag	匹配任意标签
+SmartPlaylistFolderScopeLabel	common	Library folders	媒体库文件夹
+SmartPlaylistFolderScopeHint	common	Select folders to limit matches (none = all).	选择文件夹以限定匹配范围（不选则不限）。
+SmartPlaylistFolderAny	common	Any selected folder	任一选中文件夹
+SmartPlaylistFolderAll	common	All selected folders	所有选中文件夹
+SmartPlaylistFoldersClear	common	Clear folders	清除文件夹
+SmartPlaylistFolderMissingHint	common	Some selected folders are no longer in the library.	部分选中的文件夹已不在媒体库中。
+SmartPlaylistMediaKindLabel	common	Media kind	媒体类型
+SmartPlaylistMediaAny	common	Any	任意
+SmartPlaylistMediaVideo	common	Video	视频
+SmartPlaylistMediaAudio	common	Audio	音频
+SmartPlaylistWatchedLabel	common	Watched state	观看状态
+SmartPlaylistWatchedAny	common	Any	任意
+SmartPlaylistWatchedWatched	common	Watched	已观看
+SmartPlaylistWatchedUnwatched	common	Unwatched	未观看
+SmartPlaylistResumeLabel	common	Resume state	续播状态
+SmartPlaylistResumeAny	common	Any	任意
+SmartPlaylistResumeInProgress	common	In progress	进行中
+SmartPlaylistResumeNotInProgress	common	Not in progress	未在进行中
+SmartPlaylistSortLabel	common	Sort	排序
+SmartPlaylistSortRecentlyAdded	common	Recently Added	最近添加
+SmartPlaylistSortMostPlayed	common	Most Played	播放最多
+SmartPlaylistSortTitle	common	Title	标题
+SmartPlaylistSortDuration	common	Duration	时长
+SmartPlaylistLimitLabel	common	Item limit (1–500)	项目上限（1–500）
+SmartPlaylistMinPlayCountLabel	common	Minimum play count (optional)	最少播放次数（可选）
+SmartPlaylistMinPlayCountPlaceholder	common	Any	不限
+SmartPlaylistMinDurationLabel	common	Min duration (seconds, optional)	最短时长（秒，可选）
+SmartPlaylistMaxDurationLabel	common	Max duration (seconds, optional)	最长时长（秒，可选）
+SmartPlaylistDurationPlaceholder	common	Seconds	秒
+SmartPlaylistAddedWithinLabel	common	Added within days (optional)	添加于最近几天内（可选）
+SmartPlaylistAddedWithinPlaceholder	common	Days	天
+SmartPlaylistPreview	common	Preview matches	预览匹配
+SmartPlaylistPreviewCount	common	{0} matching items	{0} 个匹配项目
+SmartPlaylistPreviewList	common	{0}: {1}	{0}：{1}
+SmartPlaylistPreviewMore	common	+{0} more	另有 {0} 个
+SmartPlaylistNameEmpty	common	Smart playlist name cannot be empty	智能播放列表名称不能为空
+SmartPlaylistInvalidMinPlayCount	common	Minimum play count must be a whole number	最少播放次数必须是整数
+SmartPlaylistInvalidMinDuration	common	Minimum duration must be a whole number of seconds	最短时长必须是整数秒
+SmartPlaylistInvalidMaxDuration	common	Maximum duration must be a whole number of seconds	最长时长必须是整数秒
+SmartPlaylistInvalidDurationRange	common	Minimum duration cannot exceed maximum duration	最短时长不能大于最长时长
+SmartPlaylistInvalidAddedWithin	common	Added-within days must be a positive whole number	添加天数必须是正整数
+SmartPlaylistCopyName	common	{0} (copy)	{0}（副本）
+SmartPlaylistCopyNameNumbered	common	{0} (copy {1})	{0}（副本 {1}）
+EmptyPlaylist	common	Empty playlist	空播放列表
+ItemCountOne	common	{0} item	{0} 个项目
+ItemCountMany	common	{0} items	{0} 个项目
+RecentItems	common	{0} recent items	{0} 条最近记录
+RecentItemsFiltered	common	{0} of {1} recent items	{0} / {1} 条最近记录
+SearchHistoryPlaceholder	common	Search history…	搜索历史…
+HistoryEmpty	common	No playback history yet	还没有播放历史
+HistoryEmptyHint	common	Media you play shows up here with its resume position.	播放过的媒体会连同续播位置显示在这里。
+HistoryNoMatches	common	No matching history	没有匹配的历史记录
+HistoryNoMatchesHint	common	Clear the search to see all recent items.	清除搜索以查看所有最近记录。
+PlayCountOne	common	{0} play	播放 {0} 次
+PlayCountMany	common	{0} plays	播放 {0} 次
+HistoryDetailWithDuration	common	{0}% · {1} / {2} · {3}	{0}% · {1} / {2} · {3}
+HistoryDetailNoDuration	common	{0} · {1}	{0} · {1}
+NowPlaying	common	Now Playing	正在播放
+Ready	common	Ready	就绪
+PausedResumeHint	common	· Press Space to resume	· 按空格键继续
+ShowLyrics	common	Show Lyrics	显示歌词
+HideLyrics	common	Hide Lyrics	隐藏歌词
+LyricsHeading	common	LYRICS	歌词
+OpenUrlTitle	common	Open URL	打开链接
+OpenUrlSubtitle	common	Play a network stream or URL	播放网络流或链接
+OpenUrlHint	common	Enter a network stream URL (http, https, rtsp, rtmp, mms…).	输入网络流地址（http、https、rtsp、rtmp、mms…）。
+OpenUrlPlaceholder	common	https://example.com/stream.m3u8	https://example.com/stream.m3u8
+StreamQualityLabel	common	Default stream quality	默认串流画质
+StreamQuality	common	Stream Quality	串流画质
+ResolvePlaylistButton	common	Resolve Playlist (yt-dlp)	解析播放列表（yt-dlp）
+ResolvePlaylistEnqueueButton	common	Resolve & Enqueue (yt-dlp)	解析并加入队列（yt-dlp）
+QualityBest	common	Best	最佳
+QualityMax1080p	common	Max 1080p	最高 1080p
+QualityMax720p	common	Max 720p	最高 720p
+QualityMax480p	common	Max 480p	最高 480p
+QualityAudioOnly	common	Audio Only	仅音频
+PlaylistSaveTitle	common	Save Queue as Playlist	将队列保存为播放列表
+PlaylistSaveHint	common	Give the current queue a name so you can load it later.	为当前队列命名，以便之后加载。
+PlaylistCreateTitle	common	New Playlist	新建播放列表
+PlaylistCreateHint	common	Create an empty named playlist.	创建一个空的命名播放列表。
+PlaylistRenameTitle	common	Rename Playlist	重命名播放列表
+PlaylistRenameHint	common	Enter a new name for this playlist.	输入此播放列表的新名称。
+PlaylistNamePlaceholder	common	Playlist name	播放列表名称
+NewPlaylistNamePlaceholder	common	New playlist name	新播放列表名称
+PlaylistNameEmpty	common	Playlist name cannot be empty	播放列表名称不能为空
+PlaylistOverwriteTitle	common	Replace Playlist	替换播放列表
+PlaylistOverwriteHint	common	A playlist with this name already exists. Saving will replace its items.	已存在同名播放列表。保存将替换其中的项目。
+Overwrite	common	Replace	替换
+BookmarkRenameTitle	common	Edit Bookmark	编辑书签
+BookmarkRenameSubtitle	common	Update the bookmark label and note	更新书签标签和备注
+BookmarkLabelHint	common	Enter a new label for this bookmark.	输入此书签的新标签。
+BookmarkLabelPlaceholder	common	Bookmark label	书签标签
+BookmarkLabelEmpty	common	Bookmark label cannot be empty	书签标签不能为空
+BookmarkNoteHint	common	Optional note; leave empty to clear it.	可选备注；留空即可清除。
+BookmarkNotePlaceholder	common	Bookmark note	书签备注
+SettingsTitle	common	Settings	设置
+SettingsSubtitle	common	Preferences are saved to config.toml	首选项会保存到 config.toml
+TabPlayback	common	Playback	播放
+TabVideo	common	Video	视频
+TabAudio	common	Audio	音频
+TabSubtitles	common	Subtitles	字幕
+TabNetwork	common	Network	网络
+TabAppearance	common	Appearance	外观
+TabShortcuts	common	Shortcuts	快捷键
+TabStats	common	Stats	统计
+ResetDefaults	common	Reset Defaults	恢复默认
+SaveApply	common	Save & Apply	保存并应用
+SettingsHardwareDecoding	common	Hardware decoding	硬件解码
+SettingsResumePlayback	common	Resume playback	续播
+SettingsSeekThumbnails	common	Seek-bar video thumbnails	进度条视频缩略图
+SettingsSeekThumbnailsHint	common	Decode preview frames when hovering the seek bar (local video)	悬停进度条时解码预览帧（本地视频）
+SettingsRepeat	common	Default repeat / shuffle mode	默认循环 / 随机模式
+SettingsVolume	common	Default volume	默认音量
+SettingsSpeed	common	Default playback speed	默认播放速度
+SettingsScreenshots	common	Screenshots	截图
+SettingsAutoLoadSubs	common	Auto-load sibling subtitles	自动加载同目录字幕
+SettingsSubtitleFont	common	Subtitle font	字幕字体
+SettingsSubtitleFontPlaceholder	common	Noto Sans CJK SC	Noto Sans CJK SC
+SettingsFontSizes	common	Font sizes	字号
+SettingsPrimary	common	Primary	主字幕
+SettingsSecondary	common	Secondary (bilingual)	次字幕（双语）
+SettingsCodepage	common	Codepage	代码页
+SettingsDelayStep	common	Subtitle delay step	字幕延迟步进
+SettingsSubtitleColor	common	Text color	文字颜色
+SubColorWhite	common	White	纯白
+SubColorWarmYellow	common	Warm Yellow	暖黄
+SubColorSky	common	Sky	天蓝
+SubColorMint	common	Mint	薄荷绿
+SettingsSubtitleBorderSize	common	Outline size	描边粗细
+SettingsSubtitleBorderColor	common	Outline color	描边颜色
+SettingsColorHexPlaceholder	common	#RRGGBB or #AARRGGBB	#RRGGBB 或 #AARRGGBB
+SettingsSubtitleBgOpacity	common	Background box opacity	背景框不透明度
+SettingsSubtitleScale	common	Subtitle scale	字幕缩放
+SettingsSubtitlePosition	common	Vertical position	垂直位置
+SettingsSubtitleBold	common	Bold text	粗体字幕
+SettingsSubtitleOverrideAss	common	Override ASS styles	覆盖 ASS 样式
+StatsSummaryWatchTime	common	Total Watch Time	总观看时长
+StatsSummaryTotalPlays	common	Total Plays	总播放次数
+StatsSummaryUniqueItems	common	Unique Items	不同媒体数
+StatsSummaryLibraryVideos	common	Library Videos	媒体库视频
+StatsSummaryLibraryAudios	common	Library Audio	媒体库音频
+StatsSummaryFavorites	common	Favorites	收藏数
+StatsSummaryBookmarks	common	Bookmarks	书签数
+StatsTopPlayed	common	Top 5 Most Played	最常播放前 5 项
+StatsTopPlayedEmpty	common	No playback statistics recorded yet.	尚未记录播放统计。
+StatsResetButton	common	Reset Watch Stats	重置观看统计
+StatsResetConfirmPrompt	common	Clear all watch time and play counts?	确定清除所有观看时长和播放次数？
+StatsResetConfirm	common	Confirm Reset	确认重置
+StatsDurationHoursMins	common	{0}h {1}m	{0} 小时 {1} 分钟
+StatsDurationMinsSecs	common	{0}m {1}s	{0} 分 {1} 秒
+StatsDurationSecs	common	{0}s	{0} 秒
+SettingsYtdl	common	yt-dlp	yt-dlp
+SettingsYtdlDetected	common	Detected: {0}	已检测：{0}
+SettingsYtdlNotFound	common	Not found	未找到
+SettingsYtdlEnable	common	Enable yt-dlp	启用 yt-dlp
+SettingsYtdlPath	common	Custom yt-dlp binary path	自定义 yt-dlp 可执行文件路径
+SettingsYtdlPathPlaceholder	common	Auto-detect (leave empty)	自动检测（留空）
+SettingsQuality	common	Default quality	默认画质
+SettingsProxy	common	Proxy URL	代理地址
+SettingsProxyPlaceholder	common	http://host:port	http://host:port
+SettingsUserAgent	common	User-Agent	User-Agent
+SettingsUserAgentPlaceholder	common	Optional custom User-Agent	可选的自定义 User-Agent
+SettingsReferrer	common	Referer	Referer
+SettingsReferrerPlaceholder	common	Optional Referer URL	可选的 Referer 地址
+SettingsHeaders	common	Custom HTTP headers	自定义 HTTP 请求头
+SettingsHeadersPlaceholder	common	Key: Value (one per line)	键: 值（每行一项）
+SettingsCacheSize	common	Cache size	缓存大小
+SettingsReadahead	common	Readahead	预读
+SettingsCachePreset	common	{0} MiB	{0} MiB
+SettingsReadaheadPreset	common	{0}s	{0}s
+SettingsLanguage	common	Language	语言
+SettingsLanguageSystem	common	Follow System	跟随系统
+SettingsLanguageEn	common	English	English
+SettingsLanguageZhCn	common	简体中文	简体中文
+SettingsThemeMode	common	Theme Mode	主题模式
+SettingsThemeSystem	common	Follow System	跟随系统
+SettingsThemeDark	common	Dark	深色
+SettingsThemeLight	common	Light	浅色
+SettingsAccent	common	Accent Color	强调色
+AccentSky	common	Sky	天蓝
+AccentViolet	common	Violet	紫罗兰
+AccentEmerald	common	Emerald	翡翠绿
+AccentAmber	common	Amber	琥珀
+AccentRose	common	Rose	玫瑰
+AccentCoral	common	Coral	珊瑚
+SettingsHudOpacity	common	HUD Opacity	HUD 不透明度
+SettingsHudAutoHide	common	HUD Auto-Hide	HUD 自动隐藏
+SettingsMiniAlwaysOnTop	common	Mini Player Always-on-Top	迷你播放器始终置顶
+SettingsShortcutsHint	common	Use chords like space, f, shift-v or ctrl-u. Invalid or empty chords block saving.	使用类似 space、f、shift-v 或 ctrl-u 的按键组合。无效或空的组合会阻止保存。
+Invalid	common	Invalid	无效
+InvalidShortcut	common	Invalid shortcut for {0}: '{1}'	{0} 的快捷键无效：'{1}'
+DuplicateShortcutConflict	common	Resolve duplicate shortcut conflicts before saving: {0}	保存前请解决重复快捷键冲突：{0}
+FailedSaveSettings	common	Failed to save settings: {0}	保存设置失败：{0}
+ActionPlayPause	common	Play / Pause	播放 / 暂停
+ActionSeekBackward	common	Seek Backward 5s	后退 5 秒
+ActionSeekForward	common	Seek Forward 5s	前进 5 秒
+ActionSeekBackwardLarge	common	Seek Backward 30s	后退 30 秒
+ActionSeekForwardLarge	common	Seek Forward 30s	前进 30 秒
+ActionVolumeUp	common	Volume Up	音量加
+ActionVolumeDown	common	Volume Down	音量减
+ActionMute	common	Mute / Unmute	静音 / 取消静音
+ActionFullscreen	common	Toggle Fullscreen	切换全屏
+ActionExitFullscreen	common	Exit Fullscreen / Close	退出全屏 / 关闭
+ActionSpeedDown	common	Speed Down	减速
+ActionSpeedUp	common	Speed Up	加速
+ActionSpeedReset	common	Reset Speed	重置速度
+ActionCycleSubtitle	common	Cycle Subtitle	切换字幕
+ActionCycleSecondarySubtitle	common	Cycle Secondary Subtitle	切换次字幕
+ActionCycleAudio	common	Cycle Audio Track	切换音轨
+ActionSubtitleDelayDown	common	Subtitle Delay Down	字幕延迟减
+ActionSubtitleDelayUp	common	Subtitle Delay Up	字幕延迟加
+ActionStats	common	Toggle Diagnostics	切换诊断信息
+ActionToggleSidebar	common	Toggle Sidebar	切换侧栏
+ActionOpenFile	common	Open File	打开文件
+ActionOpenUrl	common	Open URL	打开链接
+ActionOpenSettings	common	Open Settings	打开设置
+ActionNext	common	Next Item	下一项
+ActionPrevious	common	Previous Item	上一项
+ActionQuit	common	Quit	退出
+ActionChapterPrev	common	Previous Chapter	上一章
+ActionChapterNext	common	Next Chapter	下一章
+ActionAbLoop	common	Cycle A-B Loop	循环 A-B 段
+ActionAbLoopClear	common	Clear A-B Loop	清除 A-B 段
+ActionScreenshot	common	Screenshot (with subtitles)	截图（含字幕）
+ActionScreenshotVideo	common	Screenshot (video only)	截图（仅视频）
+ActionFrameStepForward	common	Next Frame	下一帧
+ActionFrameStepBackward	common	Previous Frame	上一帧
+ActionAudioDelayDown	common	Audio Delay Down	音频延迟减
+ActionAudioDelayUp	common	Audio Delay Up	音频延迟加
+ActionRotateVideo	common	Rotate Video	旋转视频
+ActionToggleAlwaysOnTop	common	Toggle Always on Top	切换窗口置顶
+ActionAddBookmark	common	Add Bookmark	添加书签
+ActionToggleBookmarks	common	Toggle Bookmarks	切换书签
+ActionToggleLyrics	common	Toggle Lyrics	切换歌词
+ActionToggleMiniPlayer	common	Toggle Mini Player	切换迷你播放器
+ActionGlobalSearch	common	Global Search	全局搜索
+ActionToggleFavorite	common	Toggle Favorite	切换收藏
+ActionZoomIn	common	Zoom In	放大画面
+ActionZoomOut	common	Zoom Out	缩小画面
+ActionZoomReset	common	Reset Zoom	重置缩放
+ActionCycleDeinterlace	common	Cycle Deinterlace	切换反交错
+ActionSubtitleScaleUp	common	Subtitle Scale Up	放大字幕
+ActionSubtitleScaleDown	common	Subtitle Scale Down	缩小字幕
+ActionToggleSleepTimer	common	Toggle Sleep Timer	切换睡眠定时
+GlobalSearchTitle	common	Global Search	全局搜索
+GlobalSearchSubtitle	common	Search queue, library, favorites, history and playlists	搜索队列、媒体库、收藏、历史和播放列表
+GlobalSearchPlaceholder	common	Search queue, library, favorites, history and playlists…	搜索队列、媒体库、收藏、历史和播放列表…
+GlobalSearchQueue	common	Queue	队列
+GlobalSearchLibrary	common	Library	媒体库
+GlobalSearchFavorites	common	Favorites	收藏
+GlobalSearchHistory	common	History	历史
+GlobalSearchSaved	common	Saved	已保存
+GlobalSearchNoResults	common	No matches	没有匹配结果
+GlobalSearchNoResultsHint	common	Try a different search term or category.	请尝试其他搜索词或分类。
+GlobalSearchResults	common	{0} results	{0} 个结果
+GlobalSearchPlayHint	common	Enter to play · Shift+Enter to enqueue · Esc to close	Enter 播放 · Shift+Enter 加入队列 · Esc 关闭
+GlobalSearchPlaylistKind	common	Playlist	播放列表
+GlobalSearchEnqueue	common	Enqueue	加入队列
+MediaInfoTitle	common	Media Info	媒体信息
+MediaInfoSubtitle	common	Details about the currently loaded media	当前已加载媒体的详细信息
+MediaInfoCopy	common	Copy Info	复制信息
+MediaInfoCopied	common	Media info copied to clipboard	媒体信息已复制到剪贴板
+InfoGeneral	common	General	常规
+InfoTitle	common	Title	标题
+InfoLocation	common	Path / URI	路径 / 链接
+InfoContainerFormat	common	Container format	容器格式
+InfoFileSize	common	File size	文件大小
+InfoDuration	common	Duration	时长
+InfoFavorite	common	Favorite	收藏
+InfoVideo	common	Video	视频
+InfoVideoCodec	common	Video codec	视频编解码器
+InfoResolution	common	Resolution	分辨率
+InfoPixelFormat	common	Pixel format	像素格式
+InfoFps	common	Frame rate	帧率
+InfoVideoBitrate	common	Video bitrate	视频码率
+InfoColorHdr	common	Color / HDR	色彩 / HDR
+InfoHwDec	common	Hardware decoding	硬件解码
+InfoRenderer	common	Renderer	渲染器
+InfoDeband	common	Debanding	去色带
+InfoInterpolation	common	Motion interpolation	运动插值
+InfoShaders	common	GLSL shaders	GLSL 着色器
+InfoAudio	common	Audio	音频
+InfoAudioCodec	common	Audio codec	音频编解码器
+InfoSampleRate	common	Sample rate	采样率
+InfoChannels	common	Channels	声道
+InfoAudioBitrate	common	Audio bitrate	音频码率
+InfoAudioDevice	common	Output device	输出设备
+InfoNormalization	common	Normalization	响度归一化
+InfoTags	common	Tags	标签
+InfoTracks	common	Tracks & Structure	轨道与结构
+InfoAudioTracks	common	Audio tracks	音轨
+InfoSubtitleTracks	common	Subtitle tracks	字幕轨
+InfoChapters	common	Chapters	章节
+InfoBookmarks	common	Bookmarks	书签
+InfoNone	common	None	无
+InfoYes	common	Yes	是
+InfoNo	common	No	否
+MediaSelected	common	(selected)	（已选中）
+SaveShaderPresetTitle	common	Save Shader Preset	保存着色器预设
+SaveShaderPresetSubtitle	common	Save the active GLSL shader stack as a named preset	将当前 GLSL 着色器栈保存为命名预设
+SaveShaderPresetNameLabel	common	Preset name	预设名称
+SaveShaderPresetPlaceholder	common	My shader preset	我的着色器预设
+SaveShaderPresetNameEmpty	common	Preset name cannot be empty	预设名称不能为空
+ShaderPresets	common	Saved Shader Presets	已保存的着色器预设
+ShaderPresetSaveCurrent	common	Save Current…	保存当前…
+ShaderPresetApply	common	Apply	应用
+ShaderPresetDelete	common	Delete	删除
+NoShaderPresets	common	No saved shader presets	还没有着色器预设
+Shaders	common	GLSL Shaders	GLSL 着色器
+ShadersDirectory	common	Shaders directory	着色器目录
+ShadersImport	common	Import .glsl…	导入 .glsl…
+ShadersRescan	common	Rescan	重新扫描
+ShadersActiveStack	common	Active shader stack	当前着色器栈
+ShadersActiveEmpty	common	No active shaders	未启用着色器
+ShadersMoveUp	common	Move Up	上移
+ShadersMoveDown	common	Move Down	下移
+ShadersRemove	common	Remove	移除
+ShadersClearAll	common	Clear All	全部清除
+ShadersDiscovered	common	Discovered shaders	已发现的着色器
+ShadersNoDiscovered	common	No .glsl or .hook shaders found in the shaders directory	着色器目录中没有 .glsl 或 .hook 文件
+ShadersImported	common	Imported {0} shader file(s)	已导入 {0} 个着色器文件
+ShadersSoftwareNote	common	Software renderer active — GLSL shaders require GPU rendering	当前使用软件渲染器 — GLSL 着色器需要 GPU 渲染
+ShadersCountBadge	common	{0} shaders	{0} 个着色器
+ShadersManage	common	Manage Shaders…	管理着色器…
+ShadersClear	common	Clear Shaders	清除着色器
+Debanding	common	Debanding	去色带
+DebandingHint	common	Reduce color banding in gradients	减少渐变中的色带
+MotionInterpolation	common	Motion Interpolation	运动插值
+MotionInterpolationHint	common	Smooth motion with display-resample and oversample tscale	使用 display-resample 与 oversample 实现平滑运动
+SettingsPreferredAudioLanguage	common	Preferred audio language	首选音频语言
+SettingsPreferredAudioLanguageHint	common	Comma-separated codes passed to libmpv alang (e.g. ja,zh,en)	传递给 libmpv alang 的逗号分隔语言代码（如 ja,zh,en）
+SettingsPreferredAudioPlaceholder	common	ja,zh,en	ja,zh,en
+SettingsPreferredSubtitleLanguage	common	Preferred subtitle language	首选字幕语言
+SettingsPreferredSubtitleLanguageHint	common	Comma-separated codes passed to libmpv slang (e.g. zh,chs,chi,sc,en)	传递给 libmpv slang 的逗号分隔语言代码（如 zh,chs,chi,sc,en）
+SettingsPreferredSubtitlePlaceholder	common	zh,chs,chi,sc,en	zh,chs,chi,sc,en
+SettingsChapterSkip	common	Smart Chapter Skip	智能章节跳过
+SkipModePrompt	common	Prompt	提示
+SkipModeAutoSkip	common	Auto-Skip	自动跳过
+SettingsChapterIntroPatterns	common	Intro patterns	片头匹配模式
+SettingsChapterIntroPatternsPlaceholder	common	op, opening, intro, prologue, 片头, 片头曲, 主题曲	片头, 片头曲, 主题曲, op, opening, intro, prologue
+SettingsChapterOutroPatterns	common	Outro patterns	片尾匹配模式
+SettingsChapterOutroPatternsPlaceholder	common	ed, ending, outro, credits, preview, next episode, 片尾, 片尾曲, 下集预告	片尾, 片尾曲, 下集预告, ed, ending, outro, credits, preview, next episode
+SettingsChapterPatternsHint	common	Comma-separated, case-insensitive chapter title patterns	逗号分隔的章节标题匹配模式（不区分大小写）
+SkipIntro	common	Skip Intro	跳过片头
+SkipOutro	common	Skip Outro	跳过片尾
+SkipChapterHint	common	Press {0}	按 {0}
+Dismiss	common	Dismiss	关闭
+ShowSubtitles	common	Show Subtitles	显示字幕
+HideSubtitles	common	Hide Subtitles	隐藏字幕
+PrevSubtitleCue	common	Previous Subtitle	上一条字幕
+NextSubtitleCue	common	Next Subtitle	下一条字幕
+CtxToggleSubtitles	common	Toggle Subtitles	切换字幕显示
+CtxSkipChapter	common	Skip Chapter	跳过章节
+QueueSortDuration	common	Duration	时长
+QueueReverse	common	Reverse	反转
+QueueDeduplicate	common	Deduplicate	去重
+LibrarySortName	common	Name	名称
+LibrarySortRecent	common	Recent	最近
+LibrarySortDuration	common	Duration	时长
+LibraryMatchedCount	common	{0} matched	{0} 项匹配
+LibraryLoadMore	common	Load more	加载更多
+StatsDeband	common	Debanding	去色带
+StatsInterpolation	common	Interpolation	运动插值
+StatsGlslShaders	common	GLSL shaders	GLSL 着色器
+On	common	On	开启
+ShadersActiveCount	common	{0} active	{0} 个已启用
+DuplicateShortcut	common	Duplicate	重复
+ActionToggleSubVisibility	common	Toggle Subtitle Visibility	切换字幕可见性
+ActionSubSeekPrev	common	Previous Subtitle Cue	上一条字幕
+ActionSubSeekNext	common	Next Subtitle Cue	下一条字幕
+ActionToggleDeband	common	Toggle Debanding	切换去色带
+ActionOpenMediaInfo	common	Open Media Info	打开媒体信息
+ActionSkipChapter	common	Skip Intro / Outro Chapter	跳过片头 / 片尾章节
+SettingsVisualizer	common	Audio Visualizer	音频可视化
+SettingsVisualizerHint	common	Real-time spectrum or waveform while playing audio-only media	播放纯音频时显示实时频谱或波形
+VisualizerSpectrumBars	common	Spectrum Bars	频谱柱
+VisualizerWaveform	common	Waveform	波形
+SettingsDynamicBackdrop	common	Dynamic cover-art backdrop	封面动态背景
+SettingsDynamicBackdropHint	common	Derive the audio-view gradient from cover artwork colors	根据封面配色生成音频视图渐变背景
+LibraryGroupItems	common	Items	项目
+LibraryGroupArtists	common	Artists	艺术家
+LibraryGroupAlbums	common	Albums	专辑
+UnknownAlbum	common	Unknown Album	未知专辑
+EnqueueAll	common	Enqueue All	全部加入队列
+LibraryGroupTracksOne	common	{0} track · {1}	{0} 首 · {1}
+LibraryGroupTracksMany	common	{0} tracks · {1}	{0} 首 · {1}
+EditTagsLoadingMetadata	common	Loading audio tags…	正在加载音频标签…
+EditTagsLoadFailed	common	Failed to load audio tags: {0}	加载音频标签失败：{0}
+EditTags	common	Edit Tags	编辑标签
+EditTagsTitle	common	Edit Audio Tags	编辑音频标签
+EditTagsSubtitle	common	Update title, artist, album, year, track number and cover art	修改标题、艺术家、专辑、年份、音轨号和封面
+TagTitle	common	Title	标题
+TagArtist	common	Artist	艺术家
+TagAlbum	common	Album	专辑
+TagYear	common	Year	年份
+TagTrackNumber	common	Track number	音轨号
+TagCover	common	Cover art	封面
+ChooseCover	common	Choose Cover…	选择封面…
+CoverEmbedded	common	Embedded cover art (kept unless replaced)	已有内嵌封面（未替换时保留）
+CoverNone	common	No cover art	无封面
+CoverSelected	common	New cover selected: {0}	已选择新封面：{0}
+CoverLoadFailed	common	Failed to load cover image	加载封面图片失败
+TagInvalidNumber	common	Year and track number must be numbers	年份和音轨号必须是数字
+TagsSaved	common	Audio tags saved	音频标签已保存
+TagsSaveFailed	common	Failed to save tags: {0}	保存标签失败：{0}
+CtxEditTags	common	Edit Tags…	编辑标签…
+EqClassical	common	Classical	古典
+EqElectronic	common	Electronic	电子
+ReplayGain	common	ReplayGain	ReplayGain 响度
+ReplayGainTrack	common	Track	单曲
+ReplayGainAlbum	common	Album	专辑
+ReplayGainPreamp	common	ReplayGain preamp	ReplayGain 前级增益
+GaplessAudio	common	Gapless Audio	无缝音频
+GaplessWeak	common	Weak	弱
+AudioChannelMix	common	Channel Mix	声道混合
+ChannelMixAuto	common	Auto	自动
+ChannelMixStereoDownmix	common	Stereo Downmix	立体声下混
+ChannelMixMono	common	Mono	单声道
+ChannelMixNightMode	common	Night Mode	夜间模式
+AudioCrossfade	common	Audio Crossfade	音频淡入淡出
+AudioCrossfadeHint	common	Fade out near track end and fade in on the next track (audio-only)	曲末淡出并在下一曲淡入（仅音频）
+CustomEqPresets	common	Custom EQ Presets	自定义均衡器预设
+SaveEqPreset	common	Save Preset	保存预设
+NoCustomEqPresets	common	No saved EQ presets	还没有保存的均衡器预设
+EqPresetSaved	common	Saved EQ preset: {0}	已保存均衡器预设：{0}
+EqPresetDeleted	common	Deleted EQ preset: {0}	已删除均衡器预设：{0}
+LyricsOffset	common	Lyrics offset	歌词偏移
+LyricsOffsetDownLabel	common	-0.5s	-0.5s
+LyricsOffsetUpLabel	common	+0.5s	+0.5s
+LyricsOffsetResetHint	common	Click to reset offset	点击重置偏移
+LyricsOffsetChanged	common	Lyrics offset {0}	歌词偏移 {0}
+LyricsSaved	common	Lyrics offset saved	歌词偏移已保存
+LyricsSaveFailed	common	Failed to save lyrics: {0}	保存歌词失败：{0}
+LyricsNoFile	common	No LRC file to save	没有可保存的 LRC 文件
+FetchOnlineLyrics	common	Fetch Online Lyrics	在线获取歌词
+FetchingLyrics	common	Fetching…	正在获取…
+LyricsFetchingStarted	common	Searching LRCLIB…	正在搜索 LRCLIB…
+LyricsFetchedSaved	common	Lyrics saved: {0}	歌词已保存：{0}
+LyricsFetchFailed	common	Online lyrics failed: {0}	在线获取歌词失败：{0}
+LyricsPlainLoaded	common	Plain lyrics loaded (unsynced)	已加载纯文本歌词（未同步）
+LyricsPlainKeptSynced	common	Online lyrics are unsynced; keeping existing synced lyrics	在线歌词未同步，已保留现有同步歌词
+LyricsUnsynced	common	Unsynced	未同步
+SavePlainLyrics	common	Save Plain Lyrics	保存纯文本歌词
+ClearPlainLyrics	common	Clear Cached Plain Lyrics	清除缓存的纯文本歌词
+LyricsPlainSaved	common	Plain lyrics saved: {0}	纯文本歌词已保存：{0}
+LyricsPlainSaveFailed	common	Failed to save plain lyrics: {0}	保存纯文本歌词失败：{0}
+LyricsPlainSaveSynced	common	Synced lyrics are saved as LRC instead	同步歌词请保存为 LRC
+LyricsPlainCleared	common	Cached plain lyrics cleared	已清除缓存的纯文本歌词
+LyricsPlainClearFailed	common	Failed to clear cached plain lyrics: {0}	清除缓存纯文本歌词失败：{0}
+LyricsPlainNotCached	common	No cached plain lyrics to clear	没有可清除的缓存纯文本歌词
+ActionLyricsOffsetDown	common	Lyrics Offset Down	歌词偏移减
+ActionLyricsOffsetUp	common	Lyrics Offset Up	歌词偏移加
+InfoReplayGain	common	ReplayGain	ReplayGain
+InfoGapless	common	Gapless audio	无缝音频
+InfoChannelMix	common	Channel mix	声道混合
+InfoEqualizer	common	Equalizer	均衡器
+InfoCrossfade	common	Crossfade	淡入淡出
+ActionToggleSentenceRepeat	common	Toggle Sentence Repeat	切换单句循环
+Transcript	common	Transcript	字幕文本
+TranscriptSearchPlaceholder	common	Search subtitles…	搜索字幕…
+TranscriptEmpty	common	No external subtitle loaded	尚未加载外部字幕
+TranscriptEmptyHint	common	Load an .srt, .vtt or .ass file from the Subtitles menu or drop it onto the player.	从字幕菜单加载 .srt、.vtt 或 .ass 文件，或将文件拖入播放器。
+TranscriptNoMatches	common	No matching subtitle lines	没有匹配的字幕
+TranscriptNoMatchesHint	common	Try a different search term.	请尝试其他搜索词。
+TranscriptLoadSubtitle	common	Load Subtitle…	加载字幕…
+TranscriptCopyLine	common	Copy line	复制此行
+TranscriptCopied	common	Subtitle line copied	已复制字幕行
+TranscriptCopyAll	common	Copy all	复制全部
+TranscriptCopiedOne	common	Copied 1 subtitle line	已复制 1 条字幕
+TranscriptCopiedCount	common	Copied {0} subtitle lines	已复制 {0} 条字幕
+TranscriptExtracting	common	Extracting embedded subtitle…	正在提取内嵌字幕…
+TranscriptExtractEmbedded	common	Extract embedded transcript	提取内嵌字幕文本
+TranscriptEmbeddedTrack	common	Embedded subtitle selected	已选择内嵌字幕
+TranscriptEmbeddedTrackHint	common	Extract it to search lines, click to seek and use sentence repeat.	提取后可搜索字幕行、点击跳转并使用单句循环。
+TranscriptRetryExtract	common	Retry extraction	重试提取
+TranscriptEmbeddedUnsupported	common	Bitmap or unsupported subtitle formats cannot be extracted to text	位图或不支持的字幕格式无法提取为文本
+TranscriptFfmpegMissing	common	ffmpeg is required to extract embedded subtitles	提取内嵌字幕需要 ffmpeg
+TranscriptFfmpegMissingHint	common	Install ffmpeg or configure its path in Settings.	请安装 ffmpeg 或在设置中配置其路径。
+TranscriptExtractFailed	common	Embedded subtitle extraction failed: {0}	内嵌字幕提取失败：{0}
+TranscriptExtractFailedHint	common	Check that the media file is still readable, then retry.	请确认媒体文件仍可读取，然后重试。
+SubtitleEncoding	common	Subtitle Encoding	字幕编码
+SaveDelayToSrt	common	Write Delay to Subtitle File ({0})	将延迟写入字幕文件（{0}）
+OnlineSubtitleSearch	common	Online Subtitle Search…	在线搜索字幕…
+OpenTranscriptSidebar	common	Subtitle Transcript	字幕文本
+AddSegmentBookmark	common	+ Save Segment (A-B / cue)	+ 保存片段（A-B / 当前字幕）
+LoadAsAbLoop	common	Load as A-B Loop	载入为 A-B 循环
+SettingsSecondaryColor	common	Secondary color	次字幕颜色
+SettingsSecondaryPosition	common	Secondary vertical position	次字幕垂直位置
+SettingsSecondaryScale	common	Secondary scale	次字幕缩放
+SettingsSecondaryBold	common	Secondary bold	次字幕粗体
+SettingsOpenSubtitles	common	OpenSubtitles API key	OpenSubtitles API 密钥
+SettingsOpenSubtitlesHint	common	Stored in plain text in config.toml under [subtitles]; never logged.	以明文保存在 config.toml 的 [subtitles] 下；不会记录日志。
+SettingsOpenSubtitlesPlaceholder	common	Paste your OpenSubtitles API key	粘贴 OpenSubtitles API 密钥
+SettingsSecretStorageNote	common	API keys, proxy URLs/credentials, custom HTTP headers, and extra libmpv options are stored locally in plain text in config.toml and are never logged. On Unix, config.toml is saved owner-only (0600). Credentials are passed to yt-dlp through a private temporary config file instead of command-line arguments.	API 密钥、代理地址/凭据、自定义 HTTP 请求头和额外 libmpv 选项会以明文保存在本机的 config.toml 中，且不会记录到日志。在 Unix 上，config.toml 以仅当前用户可读写的 0600 权限保存。传递给 yt-dlp 的凭据通过私有临时配置文件提供，而不是命令行参数。
+SubtitleSearchTitle	common	Online Subtitle Search	在线字幕搜索
+SubtitleSearchSubtitle	common	Search OpenSubtitles by movie hash or filename	通过影片哈希或文件名搜索 OpenSubtitles
+SubtitleSearchQueryPlaceholder	common	Movie name or filename…	影片名称或文件名…
+SubtitleSearchLanguagePlaceholder	common	Languages (e.g. en,zh)	语言（如 en,zh）
+SubtitleSearchDownload	common	Download	下载
+SubtitleSearchDownloading	common	Downloading…	正在下载…
+SubtitleSearchSearching	common	Searching…	正在搜索…
+SubtitleSearchNoApiKey	common	Set an OpenSubtitles API key in Settings → Subtitles	请在 设置 → 字幕 中填写 OpenSubtitles API 密钥
+SubtitleSearchNoResults	common	No subtitles found	未找到字幕
+SubtitleSearchNoResultsHint	common	Try another query, language or filename.	请尝试其他关键词、语言或文件名。
+SubtitleSearchFailed	common	Subtitle search failed: {0}	字幕搜索失败：{0}
+SubtitleSearchDownloadFailed	common	Subtitle download failed: {0}	字幕下载失败：{0}
+SubtitleSearchResultsCount	common	{0} subtitles	{0} 条字幕
+SubtitleSearchDownloads	common	{0} downloads	{0} 次下载
+SubtitleSearchSelectHint	common	Enter to download · Up/Down to select · Esc to close	Enter 下载 · 上下键选择 · Esc 关闭
+SubtitleSearchReady	common	Enter a movie name and press Search	输入影片名称后点击搜索
+SubtitleSearchDownloaded	common	Subtitle saved: {0}	字幕已保存：{0}
+ActionCycleVideoCrop	common	Cycle Video Crop	切换视频裁切
+ActionToggleDanmaku	common	Toggle Danmaku	切换弹幕
+VideoCrop	common	Video Crop	视频裁切
+CropAuto	common	Auto Detect	自动检测
+CropCustom	common	Custom	自定义
+ExportTools	common	Export & Contact Sheet	导出与缩略图拼板
+ExportClipTitle	common	Export Clip	导出片段
+ExportClipSubtitle	common	Cut the current A-B range or a custom time span with ffmpeg	使用 ffmpeg 导出 A-B 区间或自定义时间段
+ExportStartLabel	common	Start (seconds or M:SS)	开始（秒或 M:SS）
+ExportEndLabel	common	End (seconds or M:SS)	结束（秒或 M:SS）
+ExportTimeHint	common	Supports seconds (12.5), M:SS or H:MM:SS	支持秒数（12.5）、M:SS 或 H:MM:SS
+ExportFormatLabel	common	Format	格式
+ExportFormatCopyVideo	common	Video Clip (MKV)	视频片段（MKV）
+ExportFormatEncodeMp4	common	Video Clip (H.264 MP4)	视频片段（H.264 MP4）
+ExportFormatAudioOnly	common	Audio Only (MKA)	仅音频（MKA）
+ExportFormatGif	common	Animated GIF	动态 GIF
+ExportFormatWebP	common	Animated WebP	动态 WebP
+ExportBurnSubtitleToggle	common	Burn active subtitle (external or embedded)	烧录当前字幕（外挂或内嵌）
+ExportBurnSecondarySubtitleToggle	common	Also burn secondary subtitle (bilingual)	同时烧录次字幕（双语）
+ExportApplyCropRotationToggle	common	Apply active crop & rotation	应用当前裁切与旋转
+ExportCropUnresolvedNoRotation	common	Active crop can't be carried into this export (auto-detect or unknown video dimensions); set a rotation or use a numeric crop	当前裁切无法带入导出（自动检测或未知视频尺寸）；请设置旋转或改用数值裁切
+ExportCropUnresolvedRotationOnly	common	Active crop can't be carried into this export (auto-detect or unknown video dimensions); only rotation will be applied	当前裁切无法带入导出（自动检测或未知视频尺寸）；将仅应用旋转
+ExportButton	common	Export	导出
+Exporting	common	Exporting…	正在导出…
+ExportCancelButton	common	Cancel Export	取消导出
+ExportClipMenu	common	Export A-B Clip…	导出 A-B 片段…
+CtxExportClip	common	Export Clip…	导出片段…
+GenerateContactSheet	common	Generate Contact Sheet	生成缩略图拼板
+CtxGenerateContactSheet	common	Generate Contact Sheet	生成缩略图拼板
+ContactSheetGridLabel	common	Contact sheet grid	缩略图拼板网格
+ContactSheetGenerating	common	Generating contact sheet…	正在生成缩略图拼板…
+ContactSheetSaved	common	Contact sheet saved: {0}	缩略图拼板已保存：{0}
+ContactSheetFailed	common	Contact sheet failed: {0}	生成缩略图拼板失败：{0}
+ContactSheetNeedsVideo	common	Contact sheet requires a local video with a known duration	生成缩略图拼板需要本地视频且时长已知
+ExportFfmpegDetected	common	ffmpeg: {0}	ffmpeg：{0}
+ExportFfmpegNotFound	common	ffmpeg not found; install ffmpeg to use export and contact sheets	未找到 ffmpeg；请安装 ffmpeg 以使用导出和缩略图拼板
+ExportComplete	common	Clip exported: {0}	片段已导出：{0}
+ExportCancelled	common	Export cancelled	已取消导出
+ExportInvalidRange	common	End time must be after start time	结束时间必须晚于开始时间
+ExportNeedsLocalMedia	common	Export requires a local media file	导出需要本地媒体文件
+Danmaku	common	Danmaku	弹幕
+DanmakuOverlay	common	Danmaku Overlay	弹幕叠加
+DanmakuEnable	common	Enable danmaku overlay	启用弹幕叠加
+DanmakuAutoDiscover	common	Auto-load sidecar XML	自动加载同目录同名 XML
+DanmakuOpacity	common	Opacity	不透明度
+DanmakuFontScale	common	Font scale	字体缩放
+DanmakuRegion	common	Screen region	显示区域
+DanmakuRegionTopThird	common	Top third	上三分之一
+DanmakuRegionHalf	common	Top half	上半屏
+DanmakuRegionFull	common	Full screen	全屏
+DanmakuScrollDuration	common	Scroll duration	滚动时长
+DanmakuBlocklist	common	Keyword blocklist	关键词屏蔽
+DanmakuBlocklistHint	common	Comma-separated keywords to hide	以逗号分隔要屏蔽的关键词
+DanmakuBlocklistPlaceholder	common	spoiler, 剧透	spoiler, 剧透
+LoadDanmaku	common	Load Danmaku…	加载弹幕…
+DanmakuLoaded	common	Danmaku loaded: {0}	弹幕已加载：{0}
+DanmakuLoadFailed	common	Failed to load danmaku: {0}	加载弹幕失败：{0}
+OpenMediaBeforeDanmaku	common	Open a media file before loading danmaku	请先打开媒体文件再加载弹幕
+CtxToggleDanmaku	common	Toggle Danmaku	切换弹幕
+Profiles	common	Playback Profiles	播放配置
+ProfilesAuto	common	Auto-match profiles	自动匹配播放配置
+ProfilesAutoHint	common	Apply the most specific matching profile when media loads or HDR/resolution arrives	加载媒体或检测到 HDR/分辨率时应用最具体的匹配配置
+ProfilesNone	common	No playback profiles configured	尚未配置播放配置
+ProfilesStarters	common	Starter templates	起始模板
+ProfileAnime	common	Anime	动漫
+ProfileHdrCinema	common	HDR Cinema	HDR 影院
+ProfileMusic	common	Music	音乐
+ProfileBadge	common	Profile: {0}	配置：{0}
+ProfileApplied	common	Profile applied: {0}	已应用配置：{0}
+ProfileNotFound	common	Profile not found: {0}	未找到配置：{0}
+ProfileCleared	common	Profile cleared	已清除配置
+ProfileSaved	common	Profile saved: {0}	已保存配置：{0}
+ProfileSaveFailed	common	Failed to save profile: {0}	保存配置失败：{0}
+ProfileNameEmpty	common	Profile name cannot be empty	配置名称不能为空
+ProfileNoProfiles	common	No playback profiles configured	尚未配置播放配置
+ProfileConditionsCount	common	{0} conditions	{0} 个条件
+ProfileManualOnly	common	Manual only	仅手动
+ProfileAddStarter	common	Add {0}	添加 {0}
+ProfileRemove	common	Remove	移除
+ProfileOff	common	Off	关闭
+ProfileSaveCurrent	common	Save Current…	保存当前…
+ProfileNew	common	New Profile	新建配置
+ProfileEdit	common	Edit	编辑
+ProfileDeleted	common	Profile deleted: {0}	已删除配置：{0}
+ProfileEditorNew	common	New Playback Profile	新建播放配置
+ProfileEditorEdit	common	Edit Playback Profile	编辑播放配置
+ProfileNameLabel	common	Name	名称
+ProfileConditions	common	Match conditions	匹配条件
+ProfileMediaKind	common	Media type	媒体类型
+ProfileMediaAny	common	Any	任意
+ProfilePathPatterns	common	Path patterns	路径模式
+ProfilePathPatternsPlaceholder	common	anime, */Movies/*	anime, */Movies/*
+ProfilePathPatternsHint	common	Case-insensitive substrings or * / ? wildcards, separated by commas or newlines	不区分大小写的子串或 * / ? 通配符，使用逗号或换行分隔
+ProfileMinHeight	common	Minimum height (px)	最小高度（像素）
+ProfileMinHeightPlaceholder	common	e.g. 1080	例如 1080
+ProfileHdrOnly	common	HDR only	仅 HDR
+ProfileNetworkOnly	common	Network streams only	仅网络流
+ProfileConditionsHint	common	Leave every condition empty to create a manual-only profile	留空所有条件将创建仅手动应用的配置
+ProfileOverridesKept	common	Changing conditions keeps the existing overrides unchanged	修改条件会保留已有覆盖项不变
+ProfileOverrides	common	Overrides	覆盖项
+ProfileOverridesHint	common	Fields left on Inherit use the base configuration. Empty speed and subtitle scale fields also inherit.	保持“继承”的字段使用基础配置。速度和字幕缩放留空也会继承。
+ProfileInherit	common	Inherit	继承
+ProfileOverride	common	Override	覆盖
+ProfileSpeed	common	Speed	速度
+ProfileSpeedPlaceholder	common	Inherit (e.g. 1.25)	继承（例如 1.25）
+ProfileSpeedInvalid	common	Speed must be a finite number	速度必须为有限数字
+ProfileSubtitleScale	common	Subtitle scale	字幕缩放
+ProfileSubtitleScalePlaceholder	common	Inherit (e.g. 1.0)	继承（例如 1.0）
+ProfileSubtitleScaleInvalid	common	Subtitle scale must be a finite number	字幕缩放必须为有限数字
+ProfileShaders	common	Shaders	着色器
+ProfileShadersPlaceholder	common	One .glsl or .hook path per line	每行一个 .glsl 或 .hook 路径
+ProfilePreferredAudioLangs	common	Preferred audio languages	首选音频语言
+ProfilePreferredSubtitleLangs	common	Preferred subtitle languages	首选字幕语言
+ProfilePreferredLangsPlaceholder	common	Inherit (e.g. ja,zh)	继承（例如 ja,zh）
+ProfileMoveUp	common	Move Up	上移
+ProfileMoveDown	common	Move Down	下移
+ProfileDuplicate	common	Duplicate	复制
+ProfileDuplicated	common	Profile duplicated: {0}	已复制配置：{0}
+ProfileOrderUpdated	common	Profile order updated	已更新配置顺序
+ProfileNameDuplicate	common	A profile named "{0}" already exists	已存在名为“{0}”的配置
+ProfileMinHeightInvalid	common	Minimum height must be a positive whole number	最小高度必须为正整数
+ProfileCycleHint	common	Cycle profiles: {0}	切换配置：{0}
+SaveProfileTitle	common	Save Playback Profile	保存播放配置
+SaveProfileSubtitle	common	Capture the current playback settings as a manual-only profile	将当前播放设置保存为仅手动应用的配置
+SaveProfileNameLabel	common	Profile name	配置名称
+SaveProfilePlaceholder	common	My profile	我的配置
+SaveProfileNameEmpty	common	Profile name cannot be empty	配置名称不能为空
+SettingsHoldSpace2x	common	Hold Space for temporary speed	长按空格临时加速
+SettingsHoldSpace2xHint	common	Hold Space during playback to boost speed, release to restore	播放时长按空格加速，松开恢复
+SettingsHoldSpeed	common	Hold speed	长按速度
+HoldSpeedPreset	common	{0}x	{0}x
+CtxCommandPalette	common	Command Palette…	命令面板…
+CommandPaletteTitle	common	Command Palette	命令面板
+CommandPaletteSubtitle	common	Search actions, profiles, presets, tracks and settings	搜索操作、播放配置、预设、轨道和设置
+CommandPalettePlaceholder	common	Type a command or search…	输入命令或搜索…
+CommandPaletteNoResults	common	No matching commands	没有匹配的命令
+CommandPaletteNoResultsHint	common	Try a different action, profile or track name.	请尝试其他操作、配置或轨道名称。
+CommandPaletteHint	common	Up/Down to navigate · Enter to run · Esc to close	上下键选择 · Enter 执行 · Esc 关闭
+CommandPaletteResults	common	{0} commands	{0} 条命令
+CommandPaletteCategoryAction	common	Action	操作
+CommandPaletteCategoryProfile	common	Profile	配置
+CommandPaletteCategoryShader	common	Shader Preset	着色器预设
+CommandPaletteCategoryAudio	common	Audio Track	音轨
+CommandPaletteCategorySubtitle	common	Subtitle Track	字幕轨
+CommandPaletteCategorySettings	common	Settings	设置
+CommandPaletteSaveProfile	common	Save Current Playback Profile…	保存当前播放配置…
+CommandPaletteProfilesMenu	common	Playback Profiles…	播放配置…
+WelcomeContinueWatching	common	Continue Watching	继续观看
+WelcomeRemaining	common	{0} left	剩余 {0}
+SleepTimerSuspend	common	Suspend System	挂起系统
+SleepTimerLockScreen	common	Lock Screen	锁定屏幕
+PowerSuspendFailed	common	Suspend unavailable: {0}	无法挂起系统：{0}
+PowerLockFailed	common	Lock screen unavailable: {0}	无法锁定屏幕：{0}
+ActionCycleProfile	common	Cycle Playback Profile	切换播放配置
+ActionOpenCommandPalette	common	Command Palette	命令面板
+LibraryViewList	common	List	列表
+LibraryViewGrid	common	Grid	网格
+LibraryWatchedAll	common	All	全部
+LibraryUnwatched	common	Unwatched	未看
+LibraryWatched	common	Watched	已看
+AllTags	common	All Tags	全部标签
+LibraryTagPlaceholder	common	Add tag…	添加标签…
+SettingsLibraryAutoWatch	common	Auto-watch library folders	自动监视媒体库文件夹
+SettingsLibraryAutoWatchHint	common	Rescan watched folders in the background when media files change	媒体文件变化时在后台重新扫描已监视的文件夹
+SettingsDesktopNotifications	common	Track desktop notifications	曲目切换桌面通知
+SettingsDesktopNotificationsHint	common	Send a system notification when the playing track changes	播放曲目变化时发送系统通知
+SettingsCloseToTray	common	Close to system tray	关闭时最小化到托盘
+TrayHideFailed	common	Could not hide the player. The window is still open.	无法隐藏播放器，窗口仍保持打开。
+TrayRestoreFailed	common	Could not restore the player window.	无法恢复播放器窗口。
+SettingsCloseToTrayHint	common	Hide the window instead of quitting; use the tray menu to show or quit	关闭窗口时隐藏到托盘，可通过托盘菜单显示或退出
+SettingsInputGestures	common	Input Gestures	输入手势
+SettingsSwipeSeek	common	Horizontal swipe to seek	水平滑动跳转
+SettingsPinchZoom	common	Ctrl+scroll / pinch zoom	Ctrl+滚轮 / 捏合缩放
+SettingsRightDragGestures	common	Right-drag gestures	右键拖动手势
+SettingsAdvancedMpv	common	Advanced mpv options	高级 mpv 选项
+SettingsExtraMpvOptions	common	Extra libmpv options (key = value per line)	额外 libmpv 选项（每行 key = value）
+SettingsExtraMpvOptionsPlaceholder	common	hwdec = auto-safe	hwdec = auto-safe
+SettingsExtraMpvOptionsHint	common	Managed options vo, vid, idle, keep-open, osc and input-default-bindings are blocked for safety; unknown options are ignored with a warning.	为防止冲突，vo、vid、idle、keep-open、osc 和 input-default-bindings 受保护；未知选项会被忽略并给出警告。
+OsdError	common	Error: {0}	错误：{0}
+OsdResumedAt	common	Resumed at {0}	从 {0} 继续播放
+OsdSeek	common	Seek {0}	跳转 {0}
+OsdSeekRelative	common	Seek {0}s ({1})	跳转 {0} 秒（{1}）
+OsdVolume	common	Volume {0}%	音量 {0}%
+OsdMuted	common	Muted	已静音
+OsdUnmuted	common	Unmuted	已取消静音
+OsdSpeed	common	Speed {0}	速度 {0}
+OsdPlaybackMode	common	Playback mode: {0}	播放模式：{0}
+OsdHardwareDecoding	common	Hardware decoding: {0}	硬件解码：{0}
+OsdVisualizer	common	Visualizer: {0}	音频可视化：{0}
+OsdAudioTrack	common	Audio: {0}	音轨：{0}
+OsdSubtitleTrack	common	Subtitles: {0}	字幕：{0}
+OsdSecondarySubtitleTrack	common	Secondary subtitles: {0}	次字幕：{0}
+OsdSubtitleLoaded	common	Subtitle loaded: {0}	已加载字幕：{0}
+OsdSubtitleDelay	common	Subtitle delay {0}	字幕延迟 {0}
+OsdSubtitleScale	common	Subtitle scale {0}%	字幕缩放 {0}%
+OsdSubtitlePosition	common	Subtitle position {0}%	字幕位置 {0}%
+OsdSubtitlesShown	common	Subtitles shown	已显示字幕
+OsdSubtitlesHidden	common	Subtitles hidden	已隐藏字幕
+OsdPreviousSubtitle	common	Previous subtitle	上一条字幕
+OsdNextSubtitle	common	Next subtitle	下一条字幕
+OsdPreferredLanguagesUpdated	common	Preferred languages updated	首选语言已更新
+OsdSubtitleEncoding	common	Subtitle encoding: {0}	字幕编码：{0}
+OsdSentenceRepeatOff	common	Sentence repeat off	单句循环已关闭
+OsdNoActiveSubtitleCue	common	No active subtitle cue	当前没有可用的字幕台词
+OsdSentenceRepeatRange	common	Sentence repeat: {0} – {1}	单句循环：{0} – {1}
+OsdSubtitleDelayZero	common	Subtitle delay is zero	字幕延迟为零
+OsdNoExternalSrtSelected	common	No external .srt subtitle selected	未选择外部 .srt 字幕
+OsdSaveDelaySrtOnly	common	Save delay is only available for .srt subtitles	仅 .srt 字幕支持保存延迟
+OsdSubtitleDelaySavedToSrt	common	Subtitle delay {0}s saved to .srt	字幕延迟 {0}s 已保存到 .srt
+OsdSubtitleDelaySaveFailed	common	Failed to save subtitle delay: {0}	保存字幕延迟失败：{0}
+OsdSubtitleDelaySavedToFileOne	common	Subtitle delay {0}s saved to .{1} ({2} cue)	字幕延迟 {0}s 已保存到 .{1}（{2} 条字幕）
+OsdSubtitleDelaySavedToFileMany	common	Subtitle delay {0}s saved to .{1} ({2} cues)	字幕延迟 {0}s 已保存到 .{1}（{2} 条字幕）
+OsdNoSubtitleCuesFound	common	No subtitle cues found; subtitle delay unchanged	未找到字幕台词；字幕延迟保持不变
+OsdUnsupportedSubtitleDelayFormat	common	Save delay is only available for .srt, .vtt, .ass, and .ssa subtitles	仅 .srt、.vtt、.ass 和 .ssa 字幕支持保存延迟
+OsdNoExternalSubtitleSelected	common	No external subtitle selected	未选择外部字幕
+OsdSubtitleCacheWriteRefused	common	Refusing to write subtitle delay to extracted subtitle cache	拒绝将字幕延迟写入提取的字幕缓存
+OsdNoChapters	common	No chapters	没有章节
+OsdChapterNotFound	common	Chapter not found	未找到章节
+OsdChapter	common	Chapter {0}: {1} ({2})	章节 {0}：{1}（{2}）
+OsdChapterUntitled	common	Chapter {0} ({1})	章节 {0}（{1}）
+OsdFirstChapter	common	First chapter	已是第一章
+OsdLastChapter	common	Last chapter	已是最后一章
+OsdNoSkippableChapter	common	No skippable chapter	没有可跳过的章节
+OsdChapterSkipSettingsUpdated	common	Chapter skip settings updated	章节跳过设置已更新
+OsdDebanding	common	Debanding {0}	去色带：{0}
+OsdInterpolation	common	Motion interpolation {0}	运动插值：{0}
+OsdShadersActive	common	Shaders active: {0}	已启用着色器：{0}
+OsdUnsupportedShaderFile	common	Unsupported shader file (expected .glsl or .hook)	不支持的着色器文件（应为 .glsl 或 .hook）
+OsdShaderAlreadyActive	common	Shader already active: {0}	着色器已启用：{0}
+OsdShaderAdded	common	Added shader: {0} ({1} active)	已添加着色器：{0}（共 {1} 个已启用）
+OsdShaderNotActive	common	Shader not active: {0}	着色器未启用：{0}
+OsdShaderRemoved	common	Removed shader: {0} ({1} active)	已移除着色器：{0}（共 {1} 个已启用）
+OsdShaderMovedUp	common	Shader moved up	着色器已上移
+OsdShaderMovedDown	common	Shader moved down	着色器已下移
+OsdShaderOrderUpdated	common	Shader order updated	着色器顺序已更新
+OsdShadersCleared	common	Cleared active shaders	已清除所有着色器
+OsdShaderPresetNameEmpty	common	Shader preset name cannot be empty	着色器预设名称不能为空
+OsdNoActiveShadersToSave	common	No active shaders to save as a preset	没有可保存为预设的已启用着色器
+OsdShaderPresetSaved	common	Shader preset saved: {0}	着色器预设已保存：{0}
+OsdShaderPresetNotFound	common	Shader preset not found: {0}	未找到着色器预设：{0}
+OsdShaderPresetApplied	common	Applied shader preset: {0} ({1} shaders)	已应用着色器预设：{0}（{1} 个着色器）
+OsdShaderPresetDeleted	common	Shader preset deleted: {0}	着色器预设已删除：{0}
+OsdVideoTransformUpdated	common	Video transform updated	视频变换已更新
+OsdVideoRotation	common	Rotation {0}°	旋转 {0}°
+OsdFlipHorizontal	common	Flip horizontal {0}	水平翻转：{0}
+OsdFlipVertical	common	Flip vertical {0}	垂直翻转：{0}
+OsdAspectRatio	common	Aspect ratio {0}	宽高比 {0}
+OsdVideoTransformReset	common	Video transform reset	视频变换已重置
+OsdZoom	common	Zoom {0}%	缩放 {0}%
+OsdPan	common	Pan {0}%, {1}%	平移 {0}%, {1}%
+OsdPanCentered	common	Pan centered	平移已居中
+OsdDeinterlace	common	Deinterlace: {0}	反交错：{0}
+OsdToneMapping	common	HDR tone mapping: {0}	HDR 色调映射：{0}
+OsdColorAdjustmentsUpdated	common	Color adjustments updated	色彩调整已更新
+OsdBrightness	common	Brightness {0}	亮度 {0}
+OsdContrast	common	Contrast {0}	对比度 {0}
+OsdSaturation	common	Saturation {0}	饱和度 {0}
+OsdGamma	common	Gamma {0}	伽马 {0}
+OsdHue	common	Hue {0}	色相 {0}
+OsdColorAdjustmentsReset	common	Color adjustments reset	色彩调整已重置
+OsdVideoCrop	common	Video crop: {0}	视频裁切：{0}
+OsdSeekThumbnails	common	Seek-bar thumbnails {0}	进度条缩略图：{0}
+OsdAudioDelay	common	Audio delay {0}s	音频延迟 {0}s
+OsdEqualizerOff	common	Equalizer off	均衡器已关闭
+OsdEqualizer	common	Equalizer: {0}	均衡器：{0}
+OsdAudioDevice	common	Audio device: {0}	音频设备：{0}
+OsdLoudnessNormalization	common	Loudness normalization: {0}	响度归一化：{0}
+OsdReplayGain	common	ReplayGain: {0} ({1} dB)	ReplayGain：{0}（{1} dB）
+OsdGaplessAudio	common	Gapless audio: {0}	无缝音频：{0}
+OsdChannelMix	common	Channel mix: {0}	声道混合：{0}
+OsdAudioCrossfade	common	Audio crossfade: {0}s	音频淡入淡出：{0}s
+OsdEqPresetNotFound	common	EQ preset not found: {0}	未找到均衡器预设：{0}
+OsdScreenshotSaved	common	Screenshot saved: {0}	截图已保存：{0}
+OsdScreenshotFailed	common	Screenshot failed: {0}	截图失败：{0}
+OsdFrameStepForward	common	Frame +1	下一帧
+OsdFrameStepBackward	common	Frame -1	上一帧
+OsdAbLoopCleared	common	A-B loop cleared	A-B 循环已清除
+OsdAbLoopA	common	A-B loop: A at {0}	A-B 循环：A 点 {0}
+OsdAbLoopB	common	A-B loop: B at {0}	A-B 循环：B 点 {0}
+OsdAbLoopRange	common	A-B loop: {0} – {1}	A-B 循环：{0} – {1}
+OsdBookmarkNotFound	common	Bookmark not found	未找到书签
+OsdBookmarkAt	common	Bookmark at {0}	书签：{0}
+OsdBookmarkEntry	common	{0} ({1})	{0}（{1}）
+OsdBookmarkAdded	common	Bookmark added: {0}	已添加书签：{0}
+OsdBookmarkJumped	common	Bookmark: {0}	书签：{0}
+OsdBookmarkRenamed	common	Bookmark renamed	书签已重命名
+OsdBookmarkUpdated	common	Bookmark updated	书签已更新
+OsdBookmarkNoteUpdated	common	Bookmark note updated	书签备注已更新
+OsdBookmarkDeleted	common	Bookmark deleted	书签已删除
+OsdBookmarkAddFailed	common	Failed to add bookmark: {0}	添加书签失败：{0}
+OsdBookmarkRenameFailed	common	Failed to rename bookmark: {0}	重命名书签失败：{0}
+OsdBookmarkUpdateFailed	common	Failed to update bookmark: {0}	更新书签失败：{0}
+OsdBookmarkNoteUpdateFailed	common	Failed to update bookmark note: {0}	更新书签备注失败：{0}
+OsdBookmarkDeleteFailed	common	Failed to delete bookmark: {0}	删除书签失败：{0}
+OsdBookmarkNotSegment	common	Bookmark is not a segment	书签不是片段
+OsdNoAbLoopOrSubtitleCue	common	No A-B loop or active subtitle cue	没有 A-B 循环或可用字幕台词
+OsdSegmentBookmarkAdded	common	Segment bookmark added: {0} [{1} - {2}]	已添加片段书签：{0} [{1} - {2}]
+OsdSegmentBookmarkAddFailed	common	Failed to add segment bookmark: {0}	添加片段书签失败：{0}
+OsdSleepTimerOff	common	Sleep timer off	睡眠定时已关闭
+OsdSleepTimerEndOfFile	common	Sleep timer: End of file	睡眠定时：本集结束
+OsdSleepTimerSet	common	Sleep timer: {0}	睡眠定时：{0}
+OsdSleepTimerCancelled	common	Sleep timer cancelled	睡眠定时已取消
+OsdSleepTimerPausedAtEof	common	Sleep timer: paused at end of file	睡眠定时：已在文件末尾暂停
+OsdSleepTimerQuittingAtEof	common	Sleep timer: quitting at end of file	睡眠定时：将在文件末尾退出
+OsdSleepTimerSuspendAtEof	common	Sleep timer: suspending system at end of file	睡眠定时：将在文件末尾挂起系统
+OsdSleepTimerLockAtEof	common	Sleep timer: locking screen at end of file	睡眠定时：将在文件末尾锁定屏幕
+OsdSleepTimerFinishedPaused	common	Sleep timer finished: playback paused	睡眠定时结束：已暂停播放
+OsdSleepTimerFinishedQuitting	common	Sleep timer finished: quitting	睡眠定时结束：正在退出
+OsdSleepTimerFinishedSuspending	common	Sleep timer finished: suspending system	睡眠定时结束：正在挂起系统
+OsdSleepTimerFinishedLocking	common	Sleep timer finished: locking screen	睡眠定时结束：正在锁定屏幕
+OsdQueueSorted	common	Queue sorted: {0}	队列已排序：{0}
+OsdQueueSortTitleAsc	common	A–Z	A–Z
+OsdQueueSortTitleDesc	common	Z–A	Z–A
+OsdQueueSortDurationAsc	common	duration ascending	按时长升序
+OsdQueueSortDurationDesc	common	duration descending	按时长降序
+OsdQueueReversed	common	Queue reversed	队列已反转
+OsdNoQueueDuplicates	common	No duplicate queue items found	未发现重复的队列项目
+OsdQueueDuplicatesRemovedOne	common	Removed 1 duplicate queue item	已移除 1 个重复的队列项目
+OsdQueueDuplicatesRemovedMany	common	Removed {0} duplicate queue items	已移除 {0} 个重复的队列项目
+OsdFavoriteAdded	common	Added to favorites	已添加到收藏
+OsdFavoriteRemoved	common	Removed from favorites	已从收藏中移除
+OsdFavoriteUpdateFailed	common	Failed to update favorites: {0}	更新收藏失败：{0}
+OsdLibraryFolderAdded	common	Library folder added	已添加媒体库文件夹
+OsdLibraryFolderRemoved	common	Library folder removed	已移除媒体库文件夹
+OsdLibraryFolderAddFailed	common	Failed to add library folder: {0}	添加媒体库文件夹失败：{0}
+OsdLibraryFolderRemoveFailed	common	Failed to remove library folder: {0}	移除媒体库文件夹失败：{0}
+OsdLibraryScanComplete	common	Library scan complete: {0} items	媒体库扫描完成：{0} 个项目
+OsdLibraryScanFailed	common	Failed to update library: {0}	更新媒体库失败：{0}
+OsdNotAFolder	common	Not a folder: {0}	不是文件夹：{0}
+OsdInvalidPlaylistName	common	Invalid playlist name	无效的播放列表名称
+OsdPlaylistAlreadyExists	common	Playlist already exists: {0}	播放列表已存在：{0}
+OsdPlaylistCreateFailed	common	Failed to create playlist: {0}	创建播放列表失败：{0}
+OsdPlaylistCreated	common	Playlist created: {0}	已创建播放列表：{0}
+OsdPlaylistSaveFailed	common	Failed to save playlist: {0}	保存播放列表失败：{0}
+OsdPlaylistSaved	common	Saved playlist: {0}	已保存播放列表：{0}
+OsdNothingPlaying	common	Nothing is playing	当前没有正在播放的内容
+OsdPlaylistItemAdded	common	Added to playlist	已添加到播放列表
+OsdPlaylistUpdateFailed	common	Failed to update playlist: {0}	更新播放列表失败：{0}
+OsdPlaylistEmpty	common	Playlist is empty	播放列表为空
+OsdSmartPlaylistEmpty	common	Smart playlist is empty	智能播放列表为空
+OsdSmartPlaylistNameEmpty	common	Smart playlist name cannot be empty	智能播放列表名称不能为空
+OsdSmartPlaylistAlreadyExists	common	Smart playlist already exists: {0}	智能播放列表已存在：{0}
+OsdSmartPlaylistInvalidLimit	common	Smart playlist limit must be between 1 and 500	智能播放列表数量限制必须在 1 到 500 之间
+OsdSmartPlaylistInvalidDurationRange	common	Smart playlist minimum duration cannot exceed maximum duration	智能播放列表最短时长不能大于最长时长
+OsdSmartPlaylistInvalidAddedWithin	common	Smart playlist added-within days must be a positive whole number	智能播放列表添加天数必须是正整数
+OsdSmartPlaylistCreated	common	Smart playlist created: {0}	已创建智能播放列表：{0}
+OsdSmartPlaylistUpdated	common	Smart playlist updated: {0}	已更新智能播放列表：{0}
+OsdSmartPlaylistCreateFailed	common	Failed to create smart playlist: {0}	创建智能播放列表失败：{0}
+OsdSmartPlaylistUpdateFailed	common	Failed to update smart playlist: {0}	更新智能播放列表失败：{0}
+OsdSmartPlaylistDeleted	common	Smart playlist deleted	已删除智能播放列表
+OsdSmartPlaylistNotFound	common	Smart playlist not found	未找到智能播放列表
+OsdSmartPlaylistDeleteFailed	common	Failed to delete smart playlist: {0}	删除智能播放列表失败：{0}
+OsdStreamQuality	common	Stream quality: {0}	串流画质：{0}
+OsdPlaylistItemNotFound	common	Playlist item not found	未找到播放列表项目
+OsdPlaylistLoaded	common	Loaded playlist	已加载播放列表
+OsdPlaylistRenamed	common	Renamed playlist to {0}	已将播放列表重命名为 {0}
+OsdPlaylistNameUnavailable	common	Playlist not found or name is reserved	未找到播放列表或名称已被保留
+OsdPlaylistRenameFailed	common	Failed to rename playlist: {0}	重命名播放列表失败：{0}
+OsdPlaylistDeleted	common	Playlist deleted	已删除播放列表
+OsdPlaylistNotFound	common	Playlist not found	未找到播放列表
+OsdPlaylistDeleteFailed	common	Failed to delete playlist: {0}	删除播放列表失败：{0}
+OsdPlaylistItemRemoved	common	Removed from playlist	已从播放列表中移除
+OsdUrlEmpty	common	URL cannot be empty	链接不能为空
+OsdInvalidUrl	common	Invalid URL: {0}	无效的链接：{0}
+OsdPlaylistReadFailed	common	Failed to read playlist {0}: {1}	读取播放列表 {0} 失败：{1}
+OsdPlaylistNoEntries	common	No entries found in {0}	{0} 中没有条目
+OsdPlaylistImportedOne	common	Imported 1 playlist item	已导入 1 个播放列表条目
+OsdPlaylistImportedMany	common	Imported {0} playlist items	已导入 {0} 个播放列表条目
+OsdSettingsSaved	common	Settings saved	设置已保存
+OsdNetworkSettingsSaved	common	Network settings saved	网络设置已保存
+OsdAppearanceSettingsSaved	common	Appearance settings saved	外观设置已保存
+OsdExportSettingsSaved	common	Export settings saved	导出设置已保存
+OsdWatchStatsReset	common	Watch statistics reset	观看统计已重置
+OsdWatchStatsResetFailed	common	Failed to reset statistics: {0}	重置统计失败：{0}
+OsdDanmaku	common	Danmaku {0}	弹幕：{0}
+OsdContactSheetGrid	common	Contact sheet grid: {0}	缩略图拼板网格：{0}
+OsdFileNotFound	common	File not found: {0}	未找到文件：{0}
+OsdNotAMediaFile	common	Not a media file: {0}	不是媒体文件：{0}
+OsdUnsupportedMediaFile	common	Unsupported media file: {0}	不支持的媒体文件：{0}
+OsdNoPlayableMedia	common	No playable media found	未找到可播放的媒体
+OsdNoMediaLoaded	common	No media loaded	尚未加载媒体
+OsdNoVideoLoaded	common	No video loaded	尚未加载视频
+AutoLabel	common	Auto	自动
+OsdOn	common	on	开启
+OsdOff	common	off	关闭
+TooltipRepeatMode	common	Repeat Mode	循环模式
+TooltipShowRemaining	common	Show remaining time	显示剩余时间
+TooltipShowTotal	common	Show total duration	显示总时长
+TooltipMinimize	common	Minimize	最小化
+TrayShow	common	Show	显示
+TrayHide	common	Hide	隐藏
+TrayTooltipDescription	common	Media player	媒体播放器
+NotificationNowPlaying	common	Now playing	正在播放
+DialogOpenMediaTitle	common	Open Media	打开媒体
+DialogOpenFolderTitle	common	Open Folder	打开文件夹
+DialogChooseFolderTitle	common	Choose Folder	选择文件夹
+DialogLoadSubtitleTitle	common	Load External Subtitle	加载外部字幕
+DialogLoadLyricsTitle	common	Load Lyrics	加载歌词
+DialogLoadDanmakuTitle	common	Load Danmaku	加载弹幕
+DialogImportPlaylistTitle	common	Import Playlist	导入播放列表
+DialogExportPlaylistTitle	common	Export Playlist	导出播放列表
+DialogImportShadersTitle	common	Import GLSL Shaders	导入 GLSL 着色器
+DialogChooseCoverTitle	common	Choose Cover Art	选择封面
+DialogMediaFilesFilter	common	Media files	媒体文件
+DialogAllFilesFilter	common	All files	所有文件
+DialogSubtitleFilesFilter	common	Subtitle files	字幕文件
+DialogLyricsFilesFilter	common	Lyrics files	歌词文件
+DialogDanmakuFilesFilter	common	Danmaku files	弹幕文件
+DialogPlaylistFilesFilter	common	Playlist files	播放列表文件
+DialogM3uPlaylistFilter	common	M3U playlist	M3U 播放列表
+DialogGlslShadersFilter	common	GLSL shaders	GLSL 着色器
+DialogImagesFilter	common	Images	图片
+DialogBookmarkTsvFilter	common	Anki TSV	Anki TSV 文件
+DialogBookmarkCsvFilter	common	CSV	CSV 文件
+DialogBookmarkMarkdownFilter	common	Markdown	Markdown 文件
+SettingsExtraMpvOptionsRestartHint	common	Restart Lumina Player to apply: extra libmpv options take effect when the playback engine restarts.	请重启 Lumina Player：额外 libmpv 选项会在播放引擎重新启动后生效。
+SettingsExport	common	Export	导出
+SettingsExportDirectory	common	Export folder	导出文件夹
+SettingsFfmpegPath	common	ffmpeg binary path	ffmpeg 可执行文件路径
+SettingsFfmpegPathPlaceholder	common	Auto-detect (leave empty)	自动检测（留空）
+CapabilityBackendUnsupported	common	Not supported by the current playback backend	当前播放后端不支持此功能
+CapabilitySettingsUnavailableHint	common	Some settings are unavailable with the current playback backend.	部分设置在当前播放后端上不可用。
+CapabilityExternalFfmpegUnavailable	common	External ffmpeg is unavailable on this platform	此平台无法使用外部 ffmpeg
+CapabilityExternalYtdlpUnavailable	common	External yt-dlp is unavailable on this platform	此平台无法使用外部 yt-dlp
+SettingsAudioOutputDeviceHint	common	Choose a detected device or enter a custom libmpv audio device name; leave empty for the system default.	选择检测到的设备或输入自定义 libmpv 音频设备名称；留空使用系统默认。
+CodepageAuto	common	Auto	自动
+AspectRatioAuto	common	Auto	自动
+ReplayGainBadge	common	RG {0} ({1})	RG {0}（{1}）
+SaveEqPresetTitle	common	Save EQ Preset	保存均衡器预设
+SaveEqPresetSubtitle	common	Save the current equalizer curve as a named preset	将当前均衡器曲线保存为命名预设
+SaveEqPresetNameLabel	common	Preset name	预设名称
+SaveEqPresetPlaceholder	common	My EQ preset	我的均衡器预设
+SaveEqPresetNameEmpty	common	Preset name cannot be empty	预设名称不能为空
+P2SubtitleDiscovery	p2	Subtitle discovery	字幕发现
+P2SubtitleDiscoveryHint	p2	Find sidecar and online subtitles for the current media	为当前媒体查找同目录及在线字幕
+P2SubtitleStyling	p2	Subtitle appearance	字幕外观
+P2SubtitleStylingHint	p2	Adjust font, size, outline and background	调整字体、字号、描边和背景
+P2SubtitlesNotFound	p2	No subtitles found for this media	未找到此媒体的字幕
+P2LibraryScan	p2	Library scan	媒体库扫描
+P2LibraryScanHint	p2	Scan library folders for local media	扫描媒体库文件夹中的本地媒体
+P2LibraryViewMode	p2	View mode	视图模式
+P2ResumePrompt	p2	Resume from {0}?	从 {0} 继续播放？
+P2ResumeAction	p2	Resume	继续播放
+P2StartOver	p2	Start Over	从头播放
+P2ClearHistory	p2	Clear History	清除历史
+P2ClearHistoryConfirm	p2	Clear all playback history?	确定清除所有播放历史？
+P2RemoveFromHistory	p2	Remove from History	从历史中移除
+P2SearchPlaylistsPlaceholder	p2	Search playlists…	搜索播放列表…
+P2ThemeLocale	p2	Theme & Locale	主题与语言
+P2ThemeLocaleHint	p2	Choose light, dark or system appearance and the display language	选择浅色、深色或跟随系统外观以及显示语言
+P2LanguageHint	p2	Choose the app display language	选择应用显示语言
+P2ThemeHint	p2	Choose light, dark or follow the system theme	选择浅色、深色或跟随系统主题
+P2BackgroundAudio	p2	Background Audio	后台音频
+P2BackgroundAudioHint	p2	Keep playing audio while the app is in the background	应用在后台时继续播放音频
+P2PictureInPicture	p2	Picture-in-Picture	画中画
+P2MiniPlayerHint	p2	Show playback controls in a compact window	在紧凑窗口中显示播放控制
+P2MediaSession	p2	Media Session	媒体会话
+P2MediaSessionHint	p2	Show playback controls in system notifications and on the lock screen	在系统通知和锁屏中显示播放控制
+P2SystemIntegration	p2	System Integration	系统集成
+P2SystemIntegrationHint	p2	Integrate playback with system media controls and notifications	将播放与系统媒体控制和通知集成
+P2KeyboardShortcuts	p2	Keyboard Shortcuts	键盘快捷键
+P2RemoteShortcuts	p2	Remote Control Shortcuts	遥控器快捷键
+P2MediaKeyShortcuts	p2	Media Key Shortcuts	媒体键快捷键
+P2ShortcutsHint	p2	Configure shortcuts available on this device	配置此设备上可用的快捷键
+P3SubtitleTools	p3	Advanced Subtitle Tools	高级字幕工具
+P3SubtitleSync	p3	Subtitle Sync	字幕同步
+P3SubtitleSyncHint	p3	Adjust subtitle timing to match audio and video	调整字幕时间以匹配音视频
+P3SubtitleDownloadHint	p3	Search and download subtitles in your preferred languages	搜索并下载首选语言的字幕
+P3SubtitleCodepageHint	p3	Choose the text encoding for external subtitles	选择外部字幕的文本编码
+P3SubtitleStyleHint	p3	Customize primary and secondary subtitle styles	自定义主字幕和次字幕样式
+P3AudioEngine	p3	Audio Engine	音频引擎
+P3AudioEngineHint	p3	Equalizer, crossfade, gapless playback, ReplayGain and channel mix	均衡器、淡入淡出、无缝播放、ReplayGain 与声道混合
+P3EqualizerBands	p3	Equalizer bands	均衡器频段
+P3CrossfadeDuration	p3	Crossfade duration	淡入淡出时长
+P3ReplayGainHint	p3	Normalize track and album loudness with ReplayGain metadata	使用 ReplayGain 元数据统一单曲和专辑响度
+P3GaplessHint	p3	Play consecutive tracks without gaps	不间断地播放连续曲目
+P3VideoTransforms	p3	Video Transforms	视频变换
+P3Crop	p3	Crop	裁切
+P3RotateHint	p3	Rotate the video in 90-degree steps	以 90 度为步进旋转视频
+P3DeinterlaceHint	p3	Remove interlacing artifacts from interlaced video	去除隔行视频中的交错伪影
+P3AspectRatioHint	p3	Choose how the video fits the screen	选择视频在屏幕上的适应方式
+P3HdrColor	p3	HDR & Color	HDR 与色彩
+P3ToneMappingHint	p3	Map HDR brightness to your display	将 HDR 亮度映射到屏幕
+P3ColorAdjustments	p3	Color Adjustments	色彩调整
+P3SeekThumbnails	p3	Seek Thumbnails	进度条缩略图
+P3SeekThumbnailsHint	p3	Show preview frames while scrubbing	拖动进度条时显示预览帧
+P3DanmakuSettings	p3	Danmaku Settings	弹幕设置
+P3DanmakuHint	p3	Overlay scrolling viewer comments on video	在视频上叠加滚动弹幕
+P3ProfilesHint	p3	Match playback settings to media automatically	根据媒体自动匹配播放设置
+P3ChapterSkipHint	p3	Automatically skip intros and outros based on chapter titles	根据章节标题自动跳过片头和片尾
+P3BookmarksHint	p3	Save and jump to timestamps or media segments	保存并跳转到时间点或媒体片段
+P3WatchStats	p3	Watch Stats	观看统计
+P3WatchStatsHint	p3	Track watch time and play counts	记录观看时长和播放次数
+P3ContinueWatchingHint	p3	Resume media you have not finished	继续播放尚未看完的媒体
+P3SleepTimerHint	p3	Pause or stop playback after a set time	在设定时间后暂停或停止播放
+ExemptActionUnavailable	exemption	Unavailable on this platform	此平台不可用
+ExemptExplanation	exemption	{0} is not available on this platform.	{0} 在此平台上不可用。
+ExemptExplanationHint	exemption	This feature requires desktop-only tooling and is disabled on this platform; other playback features still work.	此功能需要桌面专用工具，在此平台上已禁用；其他播放功能仍可正常使用。
+ExemptDisabledNote	exemption	Disabled on this platform to avoid unsupported behavior.	此功能在此平台上已禁用，以避免出现不受支持的行为。
+ExemptShadersTitle	exemption	GLSL Shaders & mpv Filters	GLSL 着色器与 mpv 滤镜
+ExemptShadersUnavailable	exemption	GLSL shaders and mpv-only filters are not available on this platform	此平台不提供 GLSL 着色器和 mpv 专用滤镜
+ExemptShadersHint	exemption	Debanding, motion interpolation and custom mpv filter graphs require the desktop mpv renderer and are unavailable on mobile platforms.	去色带、运动插值和自定义 mpv 滤镜图需要桌面 mpv 渲染器，在移动平台上不可用。
+ExemptDebandUnavailable	exemption	Debanding is unavailable on this platform	此平台无法使用去色带
+ExemptInterpolationUnavailable	exemption	Motion interpolation is unavailable on this platform	此平台无法使用运动插值
+ExemptMpvFiltersUnavailable	exemption	mpv-only filters are unavailable on this platform	此平台无法使用 mpv 专用滤镜
+ExemptYtdlpTitle	exemption	yt-dlp Stream Resolution	yt-dlp 流解析
+ExemptYtdlpUnavailable	exemption	yt-dlp stream resolution is unavailable on this platform	此平台无法使用 yt-dlp 解析流
+ExemptYtdlpHint	exemption	Direct HTTP, HTTPS and HLS links still play; open the media URL directly.	直接 HTTP、HTTPS 和 HLS 链接仍可播放；请直接打开媒体链接。
+ExemptOpenDirectUrl	exemption	Open Direct URL	打开直接链接
+ExemptFfmpegTitle	exemption	ffmpeg Export & Extraction	ffmpeg 导出与提取
+ExemptFfmpegUnavailable	exemption	Clip export, contact sheets, subtitle burn-in and embedded transcript extraction are unavailable on this platform	此平台无法使用片段导出、缩略图拼板、字幕烧录和内嵌字幕文本提取
+ExemptFfmpegHint	exemption	These tools rely on the external ffmpeg CLI, which is unavailable in the mobile sandbox.	这些工具依赖外部 ffmpeg 命令行工具，在移动沙箱中不可用。
+ExemptClipExportUnavailable	exemption	Clip and GIF export are unavailable on this platform	此平台无法使用片段和 GIF 导出
+ExemptContactSheetUnavailable	exemption	Contact sheet generation is unavailable on this platform	此平台无法生成缩略图拼板
+ExemptSubtitleBurnInUnavailable	exemption	Subtitle burn-in is unavailable on this platform	此平台无法烧录字幕
+ExemptTranscriptExtractionUnavailable	exemption	Embedded transcript extraction is unavailable on this platform	此平台无法提取内嵌字幕文本

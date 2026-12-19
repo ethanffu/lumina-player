@@ -1,0 +1,51 @@
+# schema: lumina-ui.theme-tokens.v1
+# format: tab-separated columns: id, group, variant, role, h, s, l, a, r, g, b, alpha, mapping
+# h/s/l/a are normalized 0..1 HSLA components; r/g/b/alpha are 0..255 RGBA bytes.
+# variants: accent name (sky, violet, emerald, amber, rose, coral), surface mode (dark, light), or any.
+# surface.* tokens use theme::palette_for_mode at HUD_OPACITY_DEFAULT (0.85); accent.* tokens come from theme::accent_hsla / theme::palette_for.
+# AppThemeMode::System uses the OS appearance to choose surface.dark.* or surface.light.*; Dark and Light map directly.
+accent.sky.base	accent	sky	accent	0.580	0.950	0.680	1.000	96	177	251	255	theme::accent_hsla(AccentColor::Sky)
+accent.sky.soft_bg	accent	sky	accent_soft_bg	0.580	0.950	0.680	0.220	96	177	251	56	theme::palette_for(AccentColor::Sky, _).accent_soft_bg
+accent.sky.border	accent	sky	accent_border	0.580	0.950	0.680	0.550	96	177	251	140	theme::palette_for(AccentColor::Sky, _).accent_border
+accent.sky.solid	accent	sky	accent_solid	0.580	0.751	0.460	0.900	29	121	205	230	theme::palette_for(AccentColor::Sky, _).accent_solid
+accent.sky.solid_hover	accent	sky	accent_solid_hover	0.580	0.798	0.550	1.000	49	144	232	255	theme::palette_for(AccentColor::Sky, _).accent_solid_hover
+accent.violet.base	accent	violet	accent	0.740	0.900	0.700	1.000	170	110	247	255	theme::accent_hsla(AccentColor::Violet)
+accent.violet.soft_bg	accent	violet	accent_soft_bg	0.740	0.900	0.700	0.220	170	110	247	56	theme::palette_for(AccentColor::Violet, _).accent_soft_bg
+accent.violet.border	accent	violet	accent_border	0.740	0.900	0.700	0.550	170	110	247	140	theme::palette_for(AccentColor::Violet, _).accent_border
+accent.violet.solid	accent	violet	accent_solid	0.740	0.711	0.460	0.900	107	34	201	230	theme::palette_for(AccentColor::Violet, _).accent_solid
+accent.violet.solid_hover	accent	violet	accent_solid_hover	0.740	0.756	0.550	1.000	130	53	227	255	theme::palette_for(AccentColor::Violet, _).accent_solid_hover
+accent.emerald.base	accent	emerald	accent	0.420	0.850	0.620	1.000	76	240	161	255	theme::accent_hsla(AccentColor::Emerald)
+accent.emerald.soft_bg	accent	emerald	accent_soft_bg	0.420	0.850	0.620	0.220	76	240	161	56	theme::palette_for(AccentColor::Emerald, _).accent_soft_bg
+accent.emerald.border	accent	emerald	accent_border	0.420	0.850	0.620	0.550	76	240	161	140	theme::palette_for(AccentColor::Emerald, _).accent_border
+accent.emerald.solid	accent	emerald	accent_solid	0.420	0.672	0.460	0.900	39	196	120	230	theme::palette_for(AccentColor::Emerald, _).accent_solid
+accent.emerald.solid_hover	accent	emerald	accent_solid_hover	0.420	0.714	0.550	1.000	58	222	144	255	theme::palette_for(AccentColor::Emerald, _).accent_solid_hover
+accent.amber.base	accent	amber	accent	0.110	0.950	0.660	1.000	251	195	86	255	theme::accent_hsla(AccentColor::Amber)
+accent.amber.soft_bg	accent	amber	accent_soft_bg	0.110	0.950	0.660	0.220	251	195	86	56	theme::palette_for(AccentColor::Amber, _).accent_soft_bg
+accent.amber.border	accent	amber	accent_border	0.110	0.950	0.660	0.550	251	195	86	140	theme::palette_for(AccentColor::Amber, _).accent_border
+accent.amber.solid	accent	amber	accent_solid	0.110	0.751	0.460	0.900	205	145	29	230	theme::palette_for(AccentColor::Amber, _).accent_solid
+accent.amber.solid_hover	accent	amber	accent_solid_hover	0.110	0.798	0.550	1.000	232	170	49	255	theme::palette_for(AccentColor::Amber, _).accent_solid_hover
+accent.rose.base	accent	rose	accent	0.940	0.860	0.690	1.000	244	108	157	255	theme::accent_hsla(AccentColor::Rose)
+accent.rose.soft_bg	accent	rose	accent_soft_bg	0.940	0.860	0.690	0.220	244	108	157	56	theme::palette_for(AccentColor::Rose, _).accent_soft_bg
+accent.rose.border	accent	rose	accent_border	0.940	0.860	0.690	0.550	244	108	157	140	theme::palette_for(AccentColor::Rose, _).accent_border
+accent.rose.solid	accent	rose	accent_solid	0.940	0.679	0.460	0.900	197	38	95	230	theme::palette_for(AccentColor::Rose, _).accent_solid
+accent.rose.solid_hover	accent	rose	accent_solid_hover	0.940	0.722	0.550	1.000	223	57	117	255	theme::palette_for(AccentColor::Rose, _).accent_solid_hover
+accent.coral.base	accent	coral	accent	0.040	0.900	0.670	1.000	247	131	95	255	theme::accent_hsla(AccentColor::Coral)
+accent.coral.soft_bg	accent	coral	accent_soft_bg	0.040	0.900	0.670	0.220	247	131	95	56	theme::palette_for(AccentColor::Coral, _).accent_soft_bg
+accent.coral.border	accent	coral	accent_border	0.040	0.900	0.670	0.550	247	131	95	140	theme::palette_for(AccentColor::Coral, _).accent_border
+accent.coral.solid	accent	coral	accent_solid	0.040	0.711	0.460	0.900	201	74	34	230	theme::palette_for(AccentColor::Coral, _).accent_solid
+accent.coral.solid_hover	accent	coral	accent_solid_hover	0.040	0.756	0.550	1.000	227	95	53	255	theme::palette_for(AccentColor::Coral, _).accent_solid_hover
+surface.dark.hover	surface	dark	surface_hover	0.000	0.000	1.000	0.120	255	255	255	31	theme::surface_hover_for_mode(true)
+surface.dark.hud_panel_bg	surface	dark	hud_panel_bg	0.650	0.160	0.080	0.850	17	18	24	217	theme::palette_for_mode(_, true, HUD_OPACITY_DEFAULT).hud_panel_bg
+surface.dark.menu_bg	surface	dark	menu_bg	0.650	0.140	0.080	0.850	18	18	23	217	theme::palette_for_mode(_, true, HUD_OPACITY_DEFAULT).menu_bg
+surface.dark.modal_bg	surface	dark	modal_bg	0.650	0.160	0.090	0.850	19	20	27	217	theme::palette_for_mode(_, true, HUD_OPACITY_DEFAULT).modal_bg
+surface.dark.osd_bg	surface	dark	osd_bg	0.000	0.000	0.060	0.850	15	15	15	217	theme::palette_for_mode(_, true, HUD_OPACITY_DEFAULT).osd_bg
+surface.dark.stats_bg	surface	dark	stats_bg	0.650	0.180	0.070	0.850	15	15	21	217	theme::palette_for_mode(_, true, HUD_OPACITY_DEFAULT).stats_bg
+surface.light.hover	surface	light	surface_hover	0.000	0.000	0.000	0.080	0	0	0	20	theme::surface_hover_for_mode(false)
+surface.light.hud_panel_bg	surface	light	hud_panel_bg	0.650	0.160	0.100	0.850	21	22	30	217	theme::palette_for_mode(_, false, HUD_OPACITY_DEFAULT).hud_panel_bg
+surface.light.menu_bg	surface	light	menu_bg	0.650	0.140	0.100	0.850	22	23	29	217	theme::palette_for_mode(_, false, HUD_OPACITY_DEFAULT).menu_bg
+surface.light.modal_bg	surface	light	modal_bg	0.650	0.160	0.110	0.850	24	24	33	217	theme::palette_for_mode(_, false, HUD_OPACITY_DEFAULT).modal_bg
+surface.light.osd_bg	surface	light	osd_bg	0.000	0.000	0.060	0.850	15	15	15	217	theme::palette_for_mode(_, false, HUD_OPACITY_DEFAULT).osd_bg
+surface.light.stats_bg	surface	light	stats_bg	0.650	0.180	0.090	0.850	19	20	27	217	theme::palette_for_mode(_, false, HUD_OPACITY_DEFAULT).stats_bg
+text.on_surface.primary	text	any	on_surface_primary	0.000	0.000	1.000	0.900	255	255	255	230	controls::TEXT
+text.on_surface.muted	text	any	on_surface_muted	0.000	0.000	1.000	0.550	255	255	255	140	controls::TEXT_MUTED
+text.on_accent	text	any	on_accent	0.000	0.000	1.000	1.000	255	255	255	255	white foreground on accent_solid / accent_solid_hover buttons
