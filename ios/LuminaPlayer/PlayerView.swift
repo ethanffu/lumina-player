@@ -246,8 +246,7 @@ struct PlayerView: View {
             .pointerFeedback()
         }
         .font(.title3)
-        .buttonStyle(.borderless)
-        .focusSection()
+        .buttonStyle(.borderless)
     }
 
     private var volumeAndSpeedControls: some View {
@@ -302,8 +301,7 @@ struct PlayerView: View {
                         .foregroundStyle(.secondary)
                 }
             }
-        }
-        .focusSection()
+        }
     }
 
     private var trackControls: some View {
@@ -332,8 +330,7 @@ struct PlayerView: View {
             }
             externalSubtitleRows
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .focusSection()
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder
