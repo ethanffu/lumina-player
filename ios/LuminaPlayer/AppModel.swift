@@ -1102,8 +1102,8 @@ final class AppModel {
                         if self.eventsContainFailure(response.events) {
                             self.libraryScanError = self.errorMessage ?? self.t("ScanFailed")
                         }
-                    case .failure(let message):
-                        self.libraryScanError = self.tf("FolderScanFailed", message)
+                    case .failure(let failure):
+                        self.libraryScanError = self.tf("FolderScanFailed", failure.message)
                     }
                     self.libraryScanCompletedFolders += 1
                     self.libraryScanProgress = Double(self.libraryScanCompletedFolders)
@@ -1292,17 +1292,21 @@ final class AppModel {
         let probe: VideoProbeResult
     }
 
+    private struct BackgroundDispatchFailure: Error, Sendable {
+        let message: String
+    }
+
     private static func dispatchInBackground(
         _ bridge: any BridgeClient,
         action: BridgeAction
-    ) async -> Result<BridgeEventsResponse, String> {
-        await withCheckedContinuation { (continuation: CheckedContinuation<Result<BridgeEventsResponse, String>, Never>) in
+    ) async -> Result<BridgeEventsResponse, BackgroundDispatchFailure> {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Result<BridgeEventsResponse, BackgroundDispatchFailure>, Never>) in
             DispatchQueue.global(qos: .userInitiated).async {
                 do {
                     continuation.resume(returning: .success(try bridge.dispatch(action)))
                 } catch {
                     let message = (error as? LocalizedError)?.errorDescription ?? "\(error)"
-                    continuation.resume(returning: .failure(message))
+                    continuation.resume(returning: .failure(BackgroundDispatchFailure(message: message)))
                 }
             }
         }
