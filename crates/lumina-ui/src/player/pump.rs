@@ -1719,11 +1719,7 @@ impl PlayerView {
             &command,
             PlatformCommand::Raise | PlatformCommand::OpenPaths { .. }
         ) {
-            if self.window_hidden_in_tray {
-                self.show_from_tray(window, cx);
-            } else {
-                cx.activate(true);
-            }
+            self.restore_or_activate_window(window, cx);
         }
         match command {
             PlatformCommand::LibraryFolderChanged(path) => {
@@ -1828,10 +1824,7 @@ impl PlayerView {
                 }
                 return;
             }
-            PlatformCommand::Raise => {
-                cx.activate(true);
-                Vec::new()
-            }
+            PlatformCommand::Raise => Vec::new(),
             PlatformCommand::Quit => unreachable!("handled above"),
             PlatformCommand::LibraryFolderChanged(_) | PlatformCommand::ToggleWindow => {
                 unreachable!("handled above")
@@ -1883,13 +1876,7 @@ impl PlayerView {
     // ------------------------------------------------------------------
 
     fn show_subtitle_capability_hint(&mut self, cx: &mut Context<Self>) {
-        self.osd.show(
-            i18n::translate(self.locale, Key::CapabilityBackendUnsupported),
-            Instant::now(),
-        );
-        self.controls_visible = true;
-        self.last_mouse_activity = Instant::now();
-        cx.notify();
+        self.show_feature_unavailable(lumina_core::BackendFeature::ExternalSubtitles, cx);
     }
 
     pub(super) fn handle_drop_paths(

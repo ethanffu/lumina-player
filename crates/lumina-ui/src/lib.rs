@@ -43,6 +43,7 @@ pub mod transcript_panel;
 pub mod video_canvas;
 // --- Audio Visuals, Tags & Groups ---
 pub mod visualizer_view;
+mod window_visibility;
 
 pub use player::{MenuKind, PlayerView};
 pub use sidebar::SidebarTab;

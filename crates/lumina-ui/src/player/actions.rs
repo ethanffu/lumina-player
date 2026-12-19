@@ -694,6 +694,12 @@ impl PlayerView {
                 }
             }
         }
+        #[cfg(target_os = "windows")]
+        if let Err(err) = crate::window_visibility::set_window_visible(window, false) {
+            tracing::warn!(%err, "could not hide the player in the tray");
+            self.show_tray_window_error(Key::TrayHideFailed, cx);
+            return;
+        }
         self.window_hidden_in_tray = true;
         self.controls_visible = false;
         self.title_bar_hovered = false;
@@ -703,11 +709,15 @@ impl PlayerView {
             cx.notify();
             return;
         }
+        #[cfg(not(target_os = "windows"))]
         window.minimize_window();
         cx.notify();
     }
 
-    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+    #[cfg(any(
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "windows"
+    ))]
     fn show_tray_window_error(&mut self, key: Key, cx: &mut Context<Self>) {
         self.osd
             .show(i18n::translate(self.locale, key), Instant::now());
@@ -726,7 +736,14 @@ impl PlayerView {
             }
             self.niri_parked_window = None;
         }
+        #[cfg(target_os = "windows")]
+        if let Err(err) = crate::window_visibility::set_window_visible(window, true) {
+            tracing::warn!(%err, "could not restore the player from the tray");
+            self.show_tray_window_error(Key::TrayRestoreFailed, cx);
+            return;
+        }
         self.window_hidden_in_tray = false;
+        #[cfg(not(target_os = "windows"))]
         window.activate_window();
         window.focus(&self.focus_handle, cx);
         self.controls_visible = true;
@@ -739,6 +756,31 @@ impl PlayerView {
             self.show_from_tray(window, cx);
         } else {
             self.hide_to_tray(window, cx);
+        }
+    }
+
+    /// Restore and foreground the main window for Raise/OpenPaths requests.
+    ///
+    /// A window hidden in the tray goes through [`Self::show_from_tray`]; a
+    /// visible or minimized window is activated, restored by GPUI's platform
+    /// `activate_window` and focused.
+    pub(crate) fn restore_or_activate_window(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match crate::window_visibility::raise_action(self.window_hidden_in_tray) {
+            crate::window_visibility::RaiseAction::ShowFromTray => {
+                self.show_from_tray(window, cx);
+            }
+            crate::window_visibility::RaiseAction::ActivateAndFocus => {
+                cx.activate(true);
+                window.activate_window();
+                window.focus(&self.focus_handle, cx);
+                self.controls_visible = true;
+                self.last_mouse_activity = Instant::now();
+                cx.notify();
+            }
         }
     }
 
@@ -1957,13 +1999,7 @@ impl PlayerView {
 
     pub(crate) fn load_subtitle_dialog(&mut self, cx: &mut Context<Self>) {
         if !self.supports_feature(BackendFeature::ExternalSubtitles) {
-            self.osd.show(
-                i18n::translate(self.locale, Key::CapabilityBackendUnsupported),
-                Instant::now(),
-            );
-            self.controls_visible = true;
-            self.last_mouse_activity = Instant::now();
-            cx.notify();
+            self.show_feature_unavailable(BackendFeature::ExternalSubtitles, cx);
             return;
         }
         let labels = i18n::dialog_labels(self.locale);
@@ -1985,6 +2021,22 @@ impl PlayerView {
             .renderer
             .to_ascii_lowercase()
             .contains("software")
+    }
+
+    /// Show the localized degrade explanation for an unsupported feature in
+    /// the OSD so keyboard/command entry points never fail silently.
+    pub(crate) fn show_feature_unavailable(
+        &mut self,
+        feature: BackendFeature,
+        cx: &mut Context<Self>,
+    ) {
+        self.osd.show(
+            i18n::translate(self.locale, capabilities::degrade_key_for_feature(feature)),
+            Instant::now(),
+        );
+        self.controls_visible = true;
+        self.last_mouse_activity = Instant::now();
+        cx.notify();
     }
 
     pub(super) fn action_toggle_playback(&mut self, cx: &mut Context<Self>) {
@@ -2049,7 +2101,7 @@ impl PlayerView {
     pub(crate) fn action_toggle_stats(&mut self, cx: &mut Context<Self>) {
         if !self.supports_feature(BackendFeature::Stats) {
             self.show_stats = false;
-            cx.notify();
+            self.show_feature_unavailable(BackendFeature::Stats, cx);
             return;
         }
         self.show_stats = !self.show_stats;

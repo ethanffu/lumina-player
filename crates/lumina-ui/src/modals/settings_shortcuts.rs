@@ -76,6 +76,7 @@ pub(crate) fn render_shortcuts_tab(
     settings: &SettingsModal,
     locale: Locale,
     palette: UiPalette,
+    playback_capabilities: &PlaybackCapabilities,
     cx: &mut Context<PlayerView>,
 ) -> AnyElement {
     let current_bindings: BTreeMap<String, String> = settings
@@ -88,6 +89,7 @@ pub(crate) fn render_shortcuts_tab(
     let rows = settings
         .shortcut_inputs
         .iter()
+        .filter(|(action, _, _)| capabilities::supports_action(playback_capabilities, None, action))
         .map(|(action, label, input)| {
             let chord = input.read(cx).value().trim().to_string();
             let valid = keymap::validate_chord(&chord);
