@@ -119,6 +119,20 @@ impl ParityFeature {
         ParityFeature::ContinueWatching,
     ];
 
+    /// Parity flags whose host implementation requires a GPU compositing
+    /// renderer or GPU-backed HDR/color pipeline.
+    pub const GPU_ONLY: [ParityFeature; 2] = [ParityFeature::Hdr, ParityFeature::ToneMapping];
+
+    /// True when this parity flag depends on GPU compositing or GPU-backed HDR
+    /// output.
+    ///
+    /// `Hdr` remains host-declared only and is never derived from
+    /// `BackendFeature::ToneMapping`; marking it GPU-only keeps software host
+    /// defaults from claiming HDR output.
+    pub const fn is_gpu_only(self) -> bool {
+        matches!(self, Self::Hdr | Self::ToneMapping)
+    }
+
     /// Stable snake_case identifier used in JSON, logs and FFI payloads.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -193,10 +207,32 @@ impl Default for ParityCapabilities {
 
 impl ParityCapabilities {
     /// Full desktop parity capability set (all flags declared).
+    ///
+    /// This is the GPU-capable desktop baseline and keeps every P2/P3 flag,
+    /// including [`ParityFeature::GPU_ONLY`] flags, for backward compatibility.
     pub fn desktop_full() -> Self {
         Self {
             features: default_parity_features(),
         }
+    }
+
+    /// Desktop software baseline omitting [`ParityFeature::GPU_ONLY`] flags.
+    ///
+    /// Hosts that honestly report a software-rendered surface should use this
+    /// instead of [`Self::desktop_full`] so GPU-only parity flags such as HDR
+    /// and tone mapping are not claimed by default.
+    pub fn desktop_software() -> Self {
+        Self::desktop_full().without_gpu_only()
+    }
+
+    /// Copy of these parity flags without [`ParityFeature::GPU_ONLY`] flags.
+    pub fn without_gpu_only(&self) -> Self {
+        Self::from_features(
+            self.features
+                .iter()
+                .copied()
+                .filter(|feature| !feature.is_gpu_only()),
+        )
     }
 
     /// Conservative set declaring no P2/P3 flags.
@@ -235,7 +271,11 @@ impl ParityCapabilities {
     /// thumbnails, danmaku, profiles, chapter skip, bookmarks, sleep timer,
     /// watch stats, continue watching) are not derived and stay absent; the
     /// host declares them explicitly. `hdr` also stays absent because the
-    /// existing T2 contract has no HDR-specific bit.
+    /// existing T2 contract has no HDR-specific bit; it is host-declared only
+    /// and is never inferred from [`BackendFeature::ToneMapping`]. `tone_mapping`
+    /// is derived only when the backend declares that feature, so a software
+    /// capability set (for example [`PlaybackCapabilities::desktop_software`])
+    /// projects neither `tone_mapping` nor `hdr`.
     pub fn from_playback_capabilities(capabilities: &PlaybackCapabilities) -> Self {
         let has = |feature: BackendFeature| capabilities.supports(feature);
         let mut features = Vec::new();
@@ -378,6 +418,68 @@ mod tests {
 
         let empty: ParityCapabilities = serde_json::from_str(r#"{"features":[]}"#).unwrap();
         assert!(empty.features.is_empty());
+    }
+
+    #[test]
+    fn gpu_only_parity_flags_are_classified_and_software_default_omits_them() {
+        use std::collections::HashSet;
+        let unique: HashSet<_> = ParityFeature::GPU_ONLY.into_iter().collect();
+        assert_eq!(unique.len(), ParityFeature::GPU_ONLY.len());
+        assert_eq!(
+            ParityFeature::GPU_ONLY.to_vec(),
+            vec![ParityFeature::Hdr, ParityFeature::ToneMapping]
+        );
+        for feature in ParityFeature::ALL {
+            assert_eq!(
+                feature.is_gpu_only(),
+                ParityFeature::GPU_ONLY.contains(&feature),
+                "classification mismatch for {feature}"
+            );
+        }
+
+        let desktop = ParityCapabilities::desktop_full();
+        assert!(desktop.supports(ParityFeature::Hdr));
+        assert!(desktop.supports(ParityFeature::ToneMapping));
+        let software = ParityCapabilities::desktop_software();
+        assert_eq!(software, desktop.without_gpu_only());
+        assert!(!software.supports(ParityFeature::Hdr));
+        assert!(!software.supports(ParityFeature::ToneMapping));
+        for feature in [
+            ParityFeature::VideoTransform,
+            ParityFeature::VideoCrop,
+            ParityFeature::ColorManagement,
+            ParityFeature::AudioEqualizer,
+            ParityFeature::Themes,
+        ] {
+            assert!(software.supports(feature), "{feature} stays in software");
+        }
+        let json = serde_json::to_string(&software).unwrap();
+        assert_eq!(
+            serde_json::from_str::<ParityCapabilities>(&json).unwrap(),
+            software
+        );
+    }
+
+    #[test]
+    fn software_playback_projection_omits_hdr_and_tone_mapping() {
+        let software = PlaybackCapabilities::desktop_software(HwDecCapabilities::default());
+        let projected = software.parity_capabilities();
+        assert!(!projected.supports(ParityFeature::ToneMapping));
+        assert!(!projected.supports(ParityFeature::Hdr));
+        assert!(projected.supports(ParityFeature::ColorManagement));
+        assert!(projected.supports(ParityFeature::VideoTransform));
+
+        // Even when tone mapping is declared, HDR stays host-declared only.
+        let tone_mapping_only = PlaybackCapabilities {
+            features: vec![BackendFeature::ToneMapping],
+            ..PlaybackCapabilities::default()
+        };
+        let projected = tone_mapping_only.parity_capabilities();
+        assert!(projected.supports(ParityFeature::ToneMapping));
+        assert!(
+            !projected.supports(ParityFeature::Hdr),
+            "Hdr must never be derived from ToneMapping"
+        );
     }
 
     #[test]

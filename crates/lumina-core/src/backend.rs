@@ -208,6 +208,9 @@ pub enum HwDecMode {
     Vulkan,
     /// Apple VideoToolbox (copy-back so the software renderer can read frames).
     VideoToolbox,
+    /// Microsoft Direct3D 11 Video Acceleration (copy-back so the software
+    /// renderer can read frames).
+    D3d11va,
     /// Software decoding only.
     Off,
 }
@@ -221,6 +224,7 @@ impl HwDecMode {
             Self::NvDec => "nvdec-copy",
             Self::Vulkan => "vulkan-copy",
             Self::VideoToolbox => "videotoolbox-copy",
+            Self::D3d11va => "d3d11va-copy",
             Self::Off => "no",
         }
     }
@@ -233,6 +237,7 @@ impl HwDecMode {
             Self::NvDec => "nvdec",
             Self::Vulkan => "vulkan",
             Self::VideoToolbox => "videotoolbox",
+            Self::D3d11va => "d3d11va",
             Self::Off => "off",
         }
     }
@@ -245,17 +250,19 @@ impl HwDecMode {
             Self::NvDec => "NVDEC",
             Self::Vulkan => "VULKAN",
             Self::VideoToolbox => "VT",
+            Self::D3d11va => "D3D11",
             Self::Off => "SW",
         }
     }
 
     /// All modes in menu order.
-    pub const ALL: [HwDecMode; 6] = [
+    pub const ALL: [HwDecMode; 7] = [
         HwDecMode::AutoSafe,
         HwDecMode::VaApi,
         HwDecMode::NvDec,
         HwDecMode::Vulkan,
         HwDecMode::VideoToolbox,
+        HwDecMode::D3d11va,
         HwDecMode::Off,
     ];
 }
@@ -279,9 +286,10 @@ impl FromStr for HwDecMode {
             "videotoolbox" | "videotoolbox-copy" | "vt" | "vtb" | "h264-videotoolbox" => {
                 Ok(Self::VideoToolbox)
             }
+            "d3d11va" | "d3d11va-copy" | "d3d11" | "d3d11-va" => Ok(Self::D3d11va),
             "off" | "no" | "none" | "sw" | "software" => Ok(Self::Off),
             other => Err(format!(
-                "unknown hwdec mode '{other}' (expected auto-safe, vaapi, nvdec, vulkan, videotoolbox or off)"
+                "unknown hwdec mode '{other}' (expected auto-safe, vaapi, nvdec, vulkan, videotoolbox, d3d11va or off)"
             )),
         }
     }
@@ -432,6 +440,35 @@ impl BackendFeature {
         BackendFeature::ActiveSubtitleCue,
     ];
 
+    /// Features that require a GPU compositing renderer or GPU-backed live
+    /// visualization. Software renderers omit exactly these features from
+    /// their [`PlaybackCapabilities`].
+    ///
+    /// Backends derive honesty from their declared renderer/capability profile
+    /// rather than platform names: a GPU renderer keeps [`Self::ALL`] (see
+    /// [`PlaybackCapabilities::desktop_full`]), while a software renderer uses
+    /// [`PlaybackCapabilities::desktop_software`] /
+    /// [`PlaybackCapabilities::without_gpu_only`].
+    pub const GPU_ONLY: [BackendFeature; 5] = [
+        BackendFeature::ToneMapping,
+        BackendFeature::Deband,
+        BackendFeature::Interpolation,
+        BackendFeature::GlslShaders,
+        BackendFeature::Visualizer,
+    ];
+
+    /// True when this feature depends on a GPU renderer / GPU compositing.
+    pub const fn is_gpu_only(self) -> bool {
+        matches!(
+            self,
+            Self::ToneMapping
+                | Self::Deband
+                | Self::Interpolation
+                | Self::GlslShaders
+                | Self::Visualizer
+        )
+    }
+
     /// Stable snake_case identifier used in logs, JSON and FFI payloads.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -520,8 +557,10 @@ impl SpeedRange {
 /// Serializable capability declaration for a [`PlaybackBackend`].
 ///
 /// Backends declare the feature bits, hardware-decoding modes, volume range
-/// and speed range they support. [`Self::default`] represents the full desktop
-/// libmpv capability set.
+/// and speed range they support. [`Self::default`] represents the full
+/// GPU-capable desktop libmpv capability set; software-rendered backends should
+/// report [`Self::desktop_software`] (or strip [`BackendFeature::GPU_ONLY`]
+/// features with [`Self::without_gpu_only`]).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlaybackCapabilities {
     /// Supported features in canonical order, ordered and deduplicated.
@@ -542,7 +581,13 @@ impl Default for PlaybackCapabilities {
 }
 
 impl PlaybackCapabilities {
-    /// Full desktop libmpv capabilities with the supplied hwdec modes.
+    /// Full GPU-capable desktop libmpv capabilities with the supplied hwdec
+    /// modes.
+    ///
+    /// This is the unchanged desktop Linux baseline: it declares every
+    /// feature in [`BackendFeature::ALL`], including
+    /// [`BackendFeature::GPU_ONLY`] features, and is also
+    /// [`PlaybackCapabilities::default`] for backward compatibility.
     pub fn desktop_full(hwdec: HwDecCapabilities) -> Self {
         Self {
             features: BackendFeature::ALL.to_vec(),
@@ -555,6 +600,27 @@ impl PlaybackCapabilities {
             },
             revision: 0,
         }
+    }
+
+    /// Desktop software-renderer capability baseline with the supplied hwdec
+    /// modes.
+    ///
+    /// Identical to [`Self::desktop_full`] except that every
+    /// [`BackendFeature::GPU_ONLY`] feature is omitted. Callers with other
+    /// capability profiles can start from [`Self::desktop_full`] and remove
+    /// unsupported features explicitly.
+    pub fn desktop_software(hwdec: HwDecCapabilities) -> Self {
+        Self::desktop_full(hwdec).without_gpu_only()
+    }
+
+    /// Copy of these capabilities with all [`BackendFeature::GPU_ONLY`]
+    /// features removed.
+    pub fn without_gpu_only(&self) -> Self {
+        let mut capabilities = self.clone();
+        capabilities
+            .features
+            .retain(|feature| !feature.is_gpu_only());
+        capabilities
     }
 
     /// True when `feature` is declared by this backend.
@@ -694,7 +760,8 @@ impl<'de> Deserialize<'de> for HwDecMode {
             type Value = HwDecMode;
 
             fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("one of auto-safe, vaapi, nvdec, vulkan, videotoolbox, off")
+                formatter
+                    .write_str("one of auto-safe, vaapi, nvdec, vulkan, videotoolbox, d3d11va, off")
             }
 
             fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
@@ -1944,8 +2011,12 @@ pub trait PlaybackBackend: Send + 'static {
     }
     /// Feature, hwdec, volume and speed capabilities declared by this backend.
     ///
-    /// Backends that do not override this get the full desktop libmpv
-    /// capability set paired with their reported hardware-decoding modes.
+    /// Backends that do not override this get the full GPU-capable desktop
+    /// libmpv capability set paired with their reported hardware-decoding
+    /// modes. Software-rendered backends should override this and return
+    /// [`PlaybackCapabilities::desktop_software`] or
+    /// [`PlaybackCapabilities::desktop_full`]`.without_gpu_only()` so
+    /// GPU-only features are not advertised.
     fn capabilities(&self) -> PlaybackCapabilities {
         PlaybackCapabilities::desktop_full(self.hwdec_capabilities())
     }
@@ -2101,10 +2172,20 @@ mod tests {
         assert_eq!(HwDecMode::NvDec.as_mpv_value(), "nvdec-copy");
         assert_eq!(HwDecMode::Vulkan.as_mpv_value(), "vulkan-copy");
         assert_eq!(HwDecMode::VideoToolbox.as_mpv_value(), "videotoolbox-copy");
+        assert_eq!(HwDecMode::D3d11va.as_mpv_value(), "d3d11va-copy");
         assert_eq!(HwDecMode::Off.as_mpv_value(), "no");
         assert_eq!(HwDecMode::VideoToolbox.as_str(), "videotoolbox");
         assert_eq!(HwDecMode::VideoToolbox.badge_label(), "VT");
+        assert_eq!(HwDecMode::D3d11va.as_str(), "d3d11va");
+        assert_eq!(HwDecMode::D3d11va.badge_label(), "D3D11");
         assert!(HwDecMode::ALL.contains(&HwDecMode::VideoToolbox));
+        assert!(HwDecMode::ALL.contains(&HwDecMode::D3d11va));
+        assert_eq!(HwDecMode::ALL.len(), 7);
+        assert_eq!(
+            HwDecMode::ALL[HwDecMode::ALL.len() - 2],
+            HwDecMode::D3d11va,
+            "D3d11va sorts before Off in canonical menu order"
+        );
         for mode in HwDecMode::ALL {
             assert_eq!(mode.to_string().parse::<HwDecMode>().unwrap(), mode);
             let json = serde_json::to_string(&mode).unwrap();
@@ -2123,6 +2204,17 @@ mod tests {
             "H264_VIDEOTOOLBOX",
         ] {
             assert_eq!(alias.parse::<HwDecMode>().unwrap(), HwDecMode::VideoToolbox);
+        }
+        for alias in [
+            "d3d11va",
+            "d3d11va-copy",
+            "d3d11va_copy",
+            "d3d11",
+            "d3d11-va",
+            "D3D11VA",
+            "D3D11_VA",
+        ] {
+            assert_eq!(alias.parse::<HwDecMode>().unwrap(), HwDecMode::D3d11va);
         }
         assert!("bogus".parse::<HwDecMode>().is_err());
     }
@@ -2181,6 +2273,103 @@ mod tests {
                 serde_json::Value::String(feature.as_str().to_string())
             );
         }
+    }
+
+    #[test]
+    fn gpu_only_features_are_classified_and_cover_the_software_renderer_gap() {
+        use std::collections::HashSet;
+        let classified = BackendFeature::GPU_ONLY;
+        let unique: HashSet<_> = classified.into_iter().collect();
+        assert_eq!(unique.len(), classified.len());
+        for feature in classified {
+            assert!(feature.is_gpu_only(), "{feature} must be GPU-only");
+            assert!(BackendFeature::ALL.contains(&feature));
+        }
+        let from_all: Vec<_> = BackendFeature::ALL
+            .into_iter()
+            .filter(|feature| feature.is_gpu_only())
+            .collect();
+        assert_eq!(from_all, classified.to_vec());
+        assert_eq!(
+            classified.to_vec(),
+            vec![
+                BackendFeature::ToneMapping,
+                BackendFeature::Deband,
+                BackendFeature::Interpolation,
+                BackendFeature::GlslShaders,
+                BackendFeature::Visualizer,
+            ]
+        );
+        for feature in [
+            BackendFeature::VideoTransform,
+            BackendFeature::VideoCrop,
+            BackendFeature::VideoAdjustments,
+            BackendFeature::Deinterlace,
+            BackendFeature::SubtitleStyle,
+            BackendFeature::AudioEqualizer,
+            BackendFeature::LocalPathSource,
+            BackendFeature::Screenshot,
+        ] {
+            assert!(!feature.is_gpu_only(), "{feature} is software-renderable");
+        }
+    }
+
+    #[test]
+    fn desktop_software_omits_gpu_only_features_and_preserves_desktop_full() {
+        let hwdec = HwDecCapabilities {
+            modes: vec![HwDecMode::AutoSafe, HwDecMode::D3d11va, HwDecMode::Off],
+        };
+        let full = PlaybackCapabilities::desktop_full(hwdec.clone());
+        let software = PlaybackCapabilities::desktop_software(hwdec.clone());
+        assert_eq!(full.features, BackendFeature::ALL.to_vec());
+        for feature in BackendFeature::ALL {
+            assert!(full.supports(feature), "desktop_full keeps {feature}");
+            assert_eq!(
+                software.supports(feature),
+                !feature.is_gpu_only(),
+                "desktop_full vs software mismatch for {feature}"
+            );
+        }
+        for feature in BackendFeature::GPU_ONLY {
+            assert!(!software.supports(feature), "{feature} omitted on software");
+        }
+        assert_eq!(software.hwdec, hwdec);
+        assert_eq!(software.volume_min, full.volume_min);
+        assert_eq!(software.volume_max, full.volume_max);
+        assert_eq!(software.speed_range, full.speed_range);
+        assert_eq!(software.revision, full.revision);
+        assert_eq!(software, full.without_gpu_only());
+
+        // Backward-compatible JSON round-trip for the reduced capability set.
+        let json = serde_json::to_string(&software).unwrap();
+        assert_eq!(
+            serde_json::from_str::<PlaybackCapabilities>(&json).unwrap(),
+            software
+        );
+        // Default stays the full GPU-capable desktop baseline.
+        assert_eq!(
+            PlaybackCapabilities::default(),
+            PlaybackCapabilities::desktop_full(HwDecCapabilities::default())
+        );
+    }
+
+    #[test]
+    fn without_gpu_only_strips_only_gpu_features_from_partial_sets() {
+        let partial = PlaybackCapabilities {
+            features: vec![
+                BackendFeature::LocalPathSource,
+                BackendFeature::ToneMapping,
+                BackendFeature::Deband,
+                BackendFeature::Screenshot,
+                BackendFeature::Visualizer,
+            ],
+            ..PlaybackCapabilities::default()
+        };
+        let stripped = partial.without_gpu_only();
+        assert_eq!(
+            stripped.features,
+            vec![BackendFeature::LocalPathSource, BackendFeature::Screenshot,]
+        );
     }
 
     #[test]

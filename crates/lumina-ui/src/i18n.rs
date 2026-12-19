@@ -323,6 +323,7 @@ catalog! {
     NvDec => "NVDEC", "NVDEC";
     VulkanVideo => "Vulkan Video", "Vulkan 视频";
     VideoToolbox => "VideoToolbox", "VideoToolbox";
+    D3d11va => "D3D11VA", "D3D11VA";
     Software => "Software", "软件解码";
     RepeatOff => "Repeat Off", "不循环";
     RepeatAll => "Repeat All", "列表循环";
@@ -1867,6 +1868,7 @@ fn hwdec_label(locale: Locale, mode: HwDecMode) -> &'static str {
         HwDecMode::NvDec => translate(locale, Key::NvDec),
         HwDecMode::Vulkan => translate(locale, Key::VulkanVideo),
         HwDecMode::VideoToolbox => translate(locale, Key::VideoToolbox),
+        HwDecMode::D3d11va => translate(locale, Key::D3d11va),
         HwDecMode::Off => translate(locale, Key::Software),
     }
 }

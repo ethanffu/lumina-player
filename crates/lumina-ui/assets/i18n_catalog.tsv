@@ -160,6 +160,7 @@ VaApi	common	VA-API	VA-API
 NvDec	common	NVDEC	NVDEC
 VulkanVideo	common	Vulkan Video	Vulkan 视频
 VideoToolbox	common	VideoToolbox	VideoToolbox
+D3d11va	common	D3D11VA	D3D11VA
 Software	common	Software	软件解码
 RepeatOff	common	Repeat Off	不循环
 RepeatAll	common	Repeat All	列表循环
