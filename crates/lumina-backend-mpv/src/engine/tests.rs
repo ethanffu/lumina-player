@@ -235,9 +235,40 @@ fn engine_config_from_config_copies_preferences() {
 #[test]
 fn renderer_kind_labels() {
     assert!(RendererKind::EglPbo.is_gpu());
+    assert!(RendererKind::Metal.is_gpu());
     assert!(!RendererKind::Software.is_gpu());
     assert!(RendererKind::EglPbo.label().contains("EGL"));
+    assert_eq!(RendererKind::Metal.label(), "Metal (IOSurface EDR)");
     assert!(RendererKind::Software.label().contains("Software"));
+}
+
+#[test]
+fn fatal_render_error_is_reported_once() {
+    let hub = EventHub::<PlaybackEvent>::new();
+    let events = hub.subscribe();
+    let mut reporter = FatalErrorReporter::default();
+
+    assert!(!reporter.report(None, &hub));
+    assert!(events.try_recv().is_err());
+    assert!(reporter.report(Some("macOS renderer target setup failed"), &hub));
+    assert!(!reporter.report(Some("macOS renderer target setup failed"), &hub));
+    assert!(!reporter.report(Some("another fatal error"), &hub));
+
+    let received: Vec<_> = events.try_iter().collect();
+    assert_eq!(received.len(), 1);
+    match &received[0] {
+        PlaybackEvent::Warning(message) => {
+            assert!(message.contains("macOS renderer target setup failed"))
+        }
+        other => panic!("expected warning event, got {other:?}"),
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_metal_renderer_implements_hook_contract() {
+    fn assert_renderer<T: hooks::EngineRenderer>() {}
+    assert_renderer::<crate::renderer_macos::MacRenderer<'static>>();
 }
 
 #[test]

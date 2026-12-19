@@ -8,7 +8,16 @@
 //! hook surface those modules must provide so platform work can land without
 //! editing shared capability logic.
 //!
-//! # Renderer hook (`renderer_windows.rs`, planned, Rudder-owned)
+//! # Renderer hook (platform renderers)
+//!
+//! Built-in platform renderers in `renderer_egl.rs` (Linux desktop,
+//! Anchor-owned) and `renderer_macos.rs` (macOS, Tiller-owned) implement
+//! [`EngineRenderer`], so the contract stays compile-checked on those targets.
+//! The macOS `MacRenderer<'a>` returns [`RendererKind::Metal`] and exposes its
+//! post-setup fatal state through [`EngineRenderer::fatal_error`], which the
+//! shared render loop reports once as a warning event.
+//!
+//! ## Windows (`renderer_windows.rs`, planned, Rudder-owned)
 //!
 //! The planned Windows WGL/ANGLE FBO+PBO renderer module
 //! (`crates/lumina-backend-mpv/src/renderer_windows.rs`) is expected to expose
@@ -84,11 +93,12 @@ use super::{RendererKind, SwRenderer};
 
 /// Per-frame hook surface the shared render thread expects from a renderer.
 ///
-/// Implemented by the built-in software renderer and the Linux desktop EGL/PBO
-/// renderer; the planned platform renderers (for example Rudder-owned
-/// `renderer_windows.rs`) implement the same contract and are selected by
-/// `create_renderer`. Keep these methods synchronous on the render thread;
-/// `update` returns the libmpv render update flags.
+/// Implemented by the built-in software renderer, the Linux desktop EGL/PBO
+/// renderer and the macOS Metal/IOSurface EDR renderer; planned platform
+/// renderers (for example Rudder-owned `renderer_windows.rs`) implement the
+/// same contract and are selected by `create_renderer`. Keep these methods
+/// synchronous on the render thread; `update` returns the libmpv render update
+/// flags.
 pub trait EngineRenderer {
     /// Renderer kind reported to capability gating and diagnostics.
     fn renderer_kind(&self) -> RendererKind;
@@ -115,6 +125,15 @@ pub trait EngineRenderer {
 
     /// Advance the libmpv render API update state and return its flags.
     fn update(&mut self) -> u64;
+
+    /// Fatal post-setup renderer error that disabled frame output, if any.
+    ///
+    /// Renderers that cannot enter a fatal state keep the default `None`; only
+    /// the macOS Metal renderer reports a fatal target-setup failure here so
+    /// the shared render loop can surface it once.
+    fn fatal_error(&self) -> Option<&str> {
+        None
+    }
 }
 
 impl EngineRenderer for SwRenderer {
@@ -152,6 +171,49 @@ impl EngineRenderer for SwRenderer {
 
     fn update(&mut self) -> u64 {
         SwRenderer::update(self)
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl EngineRenderer for crate::renderer_macos::MacRenderer<'_> {
+    fn renderer_kind(&self) -> RendererKind {
+        RendererKind::Metal
+    }
+
+    fn resize(&mut self, width: u32, height: u32) -> Result<(), String> {
+        crate::renderer_macos::MacRenderer::resize(self, width, height)
+    }
+
+    fn render(
+        &mut self,
+        frames: &FrameExchange,
+        notify: &mut dyn FnMut(u64),
+    ) -> Result<(), String> {
+        crate::renderer_macos::MacRenderer::render(self, frames, notify)
+    }
+
+    fn flush_pending(
+        &mut self,
+        frames: &FrameExchange,
+        notify: &mut dyn FnMut(u64),
+    ) -> Result<(), String> {
+        crate::renderer_macos::MacRenderer::flush_pending(self, frames, notify)
+    }
+
+    fn has_pending(&self) -> bool {
+        crate::renderer_macos::MacRenderer::has_pending(self)
+    }
+
+    fn discard_pending(&mut self) {
+        crate::renderer_macos::MacRenderer::discard_pending(self);
+    }
+
+    fn update(&mut self) -> u64 {
+        crate::renderer_macos::MacRenderer::update(self)
+    }
+
+    fn fatal_error(&self) -> Option<&str> {
+        crate::renderer_macos::MacRenderer::fatal_error(self)
     }
 }
 

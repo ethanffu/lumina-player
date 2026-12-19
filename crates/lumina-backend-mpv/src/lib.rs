@@ -4,16 +4,17 @@
 //!
 //! * [`MpvBackend`] runs libmpv on a dedicated thread and implements the
 //!   platform-neutral [`lumina_core::PlaybackBackend`] trait.
-//! * Primary video path (Linux desktop only): headless EGL + OpenGL FBO
-//!   rendering with asynchronous double-buffered PBO readback (`renderer_egl`).
-//!   Hardware decoding (VA-API / NVDEC / Vulkan), YUV→BGRA conversion, HDR
-//!   tone mapping, scaling and ASS subtitle compositing all happen on the GPU
-//!   via libmpv.
+//! * Primary video paths: headless EGL + OpenGL FBO rendering with
+//!   asynchronous double-buffered PBO readback on Linux desktop
+//!   (`renderer_egl`), and VideoToolbox-copy + IOSurface/Metal EDR rendering
+//!   on macOS (`renderer_macos`). Hardware decoding (VA-API / NVDEC / Vulkan /
+//!   VideoToolbox), YUV→BGRA conversion, HDR tone mapping, scaling and ASS
+//!   subtitle compositing all happen on the GPU via libmpv.
 //! * Fallback video path: `MPV_RENDER_API_TYPE_SW` via `libmpv2-sys`
-//!   (`renderer_sw`) when EGL/OpenGL is unavailable or the target is not a
-//!   Linux desktop. Capability reporting keys off [`RendererKind`] and the
-//!   engine's [`EngineRenderer`] / [`PcmAnalysisHook`] contracts in
-//!   [`engine::hooks`], so the software renderer does not advertise GPU-only
+//!   (`renderer_sw`) when the platform GPU renderer is unavailable, forced
+//!   off, or the target has no GPU renderer. Capability reporting keys off
+//!   [`RendererKind`] and the engine's [`EngineRenderer`] / [`PcmAnalysisHook`]
+//!   contracts in [`engine::hooks`], so the software renderer does not advertise GPU-only
 //!   features (`GlslShaders`, `ToneMapping`, `Deband`, `Interpolation`) or the
 //!   live `Visualizer`.
 //! * [`MpvBackend::frames`] exposes a [`FrameExchange`] holding the latest
@@ -28,6 +29,8 @@ pub mod engine;
 pub mod frame;
 #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 pub mod renderer_egl;
+#[cfg(target_os = "macos")]
+pub mod renderer_macos;
 pub mod renderer_sw;
 pub mod thumbnail;
 pub mod video_probe;

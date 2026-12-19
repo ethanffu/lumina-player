@@ -25,6 +25,10 @@ khronos-egl.workspace = true
 gl.workspace = true
 libloading.workspace = true
 
+# macOS VideoToolbox/IOSurface/Metal EDR renderer policy and error mapping.
+[target.'cfg(target_os = "macos")'.dependencies]
+lumina-platform.workspace = true
+
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
