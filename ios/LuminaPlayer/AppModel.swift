@@ -1413,7 +1413,7 @@ final class AppModel {
 
     func playSearchHit(_ hit: GlobalSearchHit) {
         if hit.isPlaylistReference, let playlistId = hit.playlistId {
-            playSavedPlaylistTrack(playlistId: playlistId, position: 0)
+            playSavedPlaylistTrack(playlistId, position: 0)
             return
         }
         let response = send(.openSource(hit.playableSource), silent: true)
