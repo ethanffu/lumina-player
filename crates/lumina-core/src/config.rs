@@ -795,13 +795,13 @@ impl Language {
             // with AppleLocale as the fallback.
             let preferred_languages = macos_locale::copy_preferred_languages();
             let apple_locale = macos_locale::copy_apple_locale();
-            return Self::resolve_from_env_or_preferred_locales(
+            Self::resolve_from_env_or_preferred_locales(
                 lc_all.as_deref(),
                 lc_messages.as_deref(),
                 lang.as_deref(),
                 &preferred_languages,
                 apple_locale.as_deref(),
-            );
+            )
         }
 
         #[cfg(not(target_os = "macos"))]
