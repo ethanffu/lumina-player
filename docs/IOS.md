@@ -84,7 +84,7 @@ specifics.
   claims are always coerced false. W-A1 actions
   (`discover_external_subtitles`, `select_external_subtitle`,
   `set_subtitle_style`, `set_appearance`) remain intact; W-A2 adds
-  `P2ContentDTOs.swift` with `LibraryFolder`/`LibraryItem`/`LibraryPage`,
+  `P2ContentDTOs.swift` with `LibraryFolder`/`LibraryMediaItem`/`LibraryPage`,
   `HistoryEntry`, `SavedPlaylist`/`SavedPlaylistItem`, `FavoriteEntry`,
   `GlobalSearchResult`/`GlobalSearchCategory` helpers, `ResumeRules`
   (5 s start / 10 s end rule mirror), `DurationFormatter`, additive

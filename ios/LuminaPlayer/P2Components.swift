@@ -61,7 +61,7 @@ struct P2ErrorBanner: View {
 /// implement seek-thumbnail/artwork extraction, so tiles stay placeholder-only
 /// (capability honesty: no `seek_thumbnails` claim).
 struct MediaArtworkPlaceholder: View {
-    let item: LibraryItem
+    let item: LibraryMediaItem
     let accent: Color
 
     var body: some View {
