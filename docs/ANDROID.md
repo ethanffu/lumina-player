@@ -5,11 +5,12 @@ implementation) adds external subtitle discovery/parsing/basic styling, in-app
 theme (System/Dark/Light + six accent palettes) and English/zh_CN locale
 switching, external keyboard/pointer/focus shortcuts, and W0-compatible
 35-flag parity + exemption capability projection with explained disabled UI.
-Host Rust checks (34 tests), Gradle/JVM + Robolectric tests (48 per debug/release
-variant), Android lint and unsigned debug APK assembly are locally verified on
-this branch; CI `Android crates check` and `Android Gradle build check` are green
-on PR #128 (run `50432906647`). Android device/JNI-on-device/Media3/SAF/
-MediaSession/subtitle rendering runtime behavior remains UNVERIFIED.**
+Host Rust checks (34 tests), Gradle/JVM + Robolectric tests (67 debug / 65
+release; Compose focused-child UI test is debug-only), Android lint and unsigned
+debug APK assembly are locally verified on this branch; CI checks are re-run on
+PR #128 after review fixes (see §10 for the latest green run). Android
+device/JNI-on-device/Media3/SAF/MediaSession/subtitle rendering runtime
+behavior remains UNVERIFIED.**
 This document covers the Android phone/tablet platform owned by Skiff (Android
 platform lead), based on `main` at `89d3085` (W0 shared contracts merged:
 Compass parity capabilities, Keel mobile-core 35-flag mirror/FFI schema, Prism
@@ -271,11 +272,17 @@ device/Media3/SAF/rendering runtime remains UNVERIFIED.**
   file reading through `ContentResolver`/`File`, 5 MB size cap, display-name query,
   format/language detection and parse failures returned as `Result` (never crash).
 - **Media3 wiring (`Media3Host.kt`)**: `setExternalSubtitle` / `add_external_subtitle`
-  builds a Media3 `MediaItem.SubtitleConfiguration` (local `file://` or SAF
-  `content://`), rebuilds the current MediaItem preserving position/play state, marks
-  those tracks `external=true` through `lumina-ext:` ids, and reports them in normal
-  `tracks` events so existing track selection applies. Shell-picked SAF subtitles also
-  disable embedded subtitle selection to avoid double rendering.
+  builds a Media3 `MediaItem.SubtitleConfiguration` with `C.SELECTION_FLAG_DEFAULT`
+  (local `file://` or SAF `content://`), rebuilds the current MediaItem preserving
+  position/play state, marks those tracks `external=true` through `lumina-ext:` ids,
+  and explicitly selects the newly attached external text group after rebuild via
+  `ExternalSubtitleSelection` + `TrackSelectionOverride` (clearing embedded text
+  overrides and keeping `TRACK_TYPE_TEXT` enabled). The SAF path no longer dispatches
+  `set_subtitle_track(null)` (which would disable all text tracks including the sidecar).
+  `external_filename` is populated with the absolute local path for `file://`
+  attachments so core `selected_external_subtitle_path` can bind them; SAF `content://`
+  subtitles keep `external_filename=null` because shared core takes a filesystem
+  `PathBuf` (explicit documented gap, shell/Media3-side selection works).
 - **Basic styling (`subtitle/SubtitleStyle.kt`, `PlayerScreen.applySubtitleStyle`)**:
   Compose Material3 controls and persisted SharedPreferences JSON for font scale
   (50–300%), vertical position/margin (0–50%), text color (#RRGGBB swatches), outline
@@ -307,27 +314,38 @@ device/Media3/SAF/rendering runtime remains UNVERIFIED.**
   Gradle task `generateSharedI18nCatalog` in `android/app/build.gradle.kts` reads the
   single source `crates/lumina-ui/assets/i18n_catalog.tsv` and generates
   `SharedI18nCatalog.kt` under `build/generated/sharedI18n/kotlin/` for every build/test.
-  A sync test compares the generated English/zh_cn maps against the shared TSV and
-  accent/surface tokens against `theme_tokens.tsv`. Platform-only SAF/network
-  limitation strings have a tiny localized table in `LuminaStrings.platform` and are
-  not shared-catalog keys.
+  A sync test compares the generated English/zh_cn maps against the shared TSV (fails,
+  rather than skips, if the TSV is absent) and compares **all** accent, surface and text
+  tokens against `theme_tokens.tsv`. Platform-only SAF/network limitation strings have a
+  tiny localized table in `LuminaStrings.platform` and are not shared-catalog keys.
+  Earlier P1 `strings.xml` labels remain English-first; therefore the `locale` parity
+  flag is conservatively left off (see capability section below).
 
 ### Keyboard / pointer / focus shortcuts
 
 - **Pure mapping (`input/ShortcutMapping.kt`)**: keycode constants mirror Android
-  `KeyEvent` values; mapping covers play/pause (Space, D-pad center, media
-  play/pause/play/pause keys), seek −/+5s (Left/Right, J/L, media rewind/fast-forward),
-  volume ±5% (Volume keys, −/=), mute (M), fullscreen (F), queue (Q), settings (S),
-  cycle screens (Tab), next/previous (media keys), and Esc/Back
-  (`BACK_OR_EXIT_FULLSCREEN`). Ctrl/Alt/Meta chords are left to the platform.
-- **Focus/back dispatch (`ShortcutDispatcher`)**: key events are handled only when the
-  root focus target has focus; Back/Esc exits fullscreen first, otherwise returns a
-  non-player screen to Player, and is left unhandled on Player root for system back.
-  `PlayerScreen` requests root focus on launch, uses Compose `onPreviewKeyEvent`,
-  `FocusRequester`/`focusable()`, and `BackHandler` for fullscreen/non-player back;
-  `PlayerViewModel.handleShortcutAction` maps actions to bridge actions/screens.
-  Robolectric tests pin our keycode constants to real `android.view.KeyEvent` values
-  and dispatch real key events through the focus-aware dispatcher.
+  `KeyEvent` values; mapping covers play/pause (Space, media play/pause/play/pause
+  keys), seek −/+5s (J/L, media rewind/fast-forward), volume ±5% (Volume keys, −/=),
+  mute (M), fullscreen (F), queue (Q), settings (S), cycle screens (E),
+  next/previous (media keys), and Esc/Back (`BACK_OR_EXIT_FULLSCREEN`). Ctrl/Alt/Meta
+  chords are left to the platform. D-pad center/directions and Tab are intentionally
+  NOT mapped so Compose focus navigation/activation for child controls and modals is
+  never stolen.
+- **Focus/back dispatch (`ShortcutDispatcher`, `PlayerShortcutRoot`)**: preview key
+  handling is gated on the root player surface itself being the active focus target
+  (`onFocusChanged.isFocused`) and no dialog being open; when a child button, input or
+  modal is focused the root returns false and the focused control keeps Space/D-pad/
+  Tab/Enter behavior. Back/Esc exits fullscreen first, otherwise returns a non-player
+  screen to Player, and is left unhandled on Player root for system back. `PlayerScreen`
+  requests root focus on launch, uses `FocusRequester`/`focusable()`/
+  `onPreviewKeyEvent` and `BackHandler` for fullscreen/non-player back; the shortcut
+  reference card lists the actual mapped key labels via `ShortcutMapping.helpEntries()`.
+  Robolectric tests pin our keycode constants to real `android.view.KeyEvent` values,
+  dispatch real key events through the focus-aware dispatcher, and a debug-variant
+  Compose/Robolectric test focuses a child control and verifies Space reaches the child
+  rather than triggering the root shortcut (plus root-focused dispatch and dialog
+  blocking). Shortcut parity remains conservatively degraded because pointer/trackpad
+  gestures, shortcut editor and command palette are not implemented.
 
 ### Capability honesty + exemption degrade
 
@@ -335,33 +353,48 @@ device/Media3/SAF/rendering runtime remains UNVERIFIED.**
   shared `ParityFeature` keys in canonical order and embeds an additive
   `AndroidParitySnapshot` in `nativeInit`, `nativeBridgeHealth`,
   `nativeCapabilities` and `BridgeSnapshot`:
-  - `parityCapabilities.features`: only honestly implemented flags —
-    `subtitle_discovery`, `subtitle_basic_styling`, `themes`, `locale`, `shortcuts`
-    (unimplemented P2/P3 groups stay off; `media_session`, background audio/mini player,
-    library/history, audio/video/HDR, danmaku, profiles etc. remain off/false).
-  - `p2Capabilities`: legacy derived camelCase aliases (`themesLocale=true`,
-    `keyboardPointerShortcuts=true`, `mediaLibrary=false`, `mediaSession=false`, etc.).
+  - `parityCapabilities.features`: conservatively only the fully implemented shell
+    flags `subtitle_basic_styling` and `themes`. Partial implementations remain in UI
+    but their flags/groups are deliberately **not** claimed supported:
+    `subtitle_discovery` stays off because normal Android media selection is SAF
+    single-document `content://` where sidecar sibling scanning is unsupported (manual
+    picker works); `locale` stays off because earlier P1 `strings.xml` labels are still
+    English-only; `shortcuts` stays off because pointer/trackpad gestures, shortcut
+    editor and command palette breadth are not implemented. `media_session`,
+    background audio/mini player, library/history, audio/video/HDR, danmaku, profiles
+    etc. also remain off/false.
+  - `p2Capabilities`: legacy derived camelCase aliases all false while those groups
+    remain partially implemented/degraded (`themesLocale=false` because `locale` is off,
+    `keyboardPointerShortcuts=false`, `mediaLibrary=false`, `mediaSession=false`, etc.).
   - `exemptions`: fixed camelCase deny flags `glslShadersMpvFilters`,
     `ytdlpStreamResolution`, `ffmpegCliDependentFeatures`, always `supported=false`
     with fixed owner-approved reason/reasonKey (`mobile.exempt.*`).
-  - `degradeDecisions`: 18 canonical groups with Android `disable` action, supported
-    entries null action/reason, unsupported groups carrying
-    `mobile.capability.unsupported`, and exempt groups carrying their fixed exemption
-    reason/key/id.
+  - `degradeDecisions`: all 18 canonical groups currently carry Android `disable`
+    action with `mobile.capability.unsupported` (partial groups remain disabled/
+    explained until complete), while fixed exemptions carry their exact owner-approved
+    reason/key/id (`...subtitle burn-in and embedded transcript extraction` matches
+    Keel's `UiExemptFeature::reason()`).
+
+  A Rust conformance test reads `crates/lumina-ui/assets/parity_feature_keys.tsv` and
+  verifies all 35 `PARITY_FEATURE_KEYS` names/order, plus exact exemption reasons.
 - **Kotlin projection (`capability/CapabilityModels.kt`, `BridgeCodec.parseCapabilityState`)**:
   `BridgeManager` parses init capabilities into UI state; snapshot parsing also accepts
   the same fields; unknown T2/parity strings are preserved; missing fields default off;
-  explicit wire claims of exemption `supported=true` are coerced to `false`.
+  canonical `parityCapabilities` always takes precedence over legacy `p2Capabilities`
+  and P2 aliases are derived from canonical flags. Explicit wire claims of exemption
+  `supported=true` are coerced to `false` both in the `exemptions` map and in
+  `degradeDecisions` fixed exemption groups (with fixed reason/key/disable action).
 - **UI degrade**: Settings shows Theme/Locale, Subtitle appearance, Shortcuts help
   labels, and an Exemptions card that does **not** hide exempt items by absence —
   each fixed exemption has a disabled `ExemptActionUnavailable` control plus Prism
   explanation keys (`ExemptShadersTitle/Unavailable/Hint`,
   `ExemptYtdlpTitle/Unavailable/Hint`, `ExemptFfmpegTitle/Unavailable/Hint`,
-  `ExemptDisabledNote`) and its `reasonKey`; unsupported degradation decisions are
-  listed as disabled controls with `CapabilityBackendUnsupported`. No exempt path is
-  executed or silently skipped, and malformed capability/snapshot payloads fall back to
-  conservative defaults without crashing. Existing backend unsupported commands keep
-  one-time warning degradation (and hard chapter seek remains an explicit error).
+  `ExemptDisabledNote`) and its `reasonKey`; all unsupported degradation decisions
+  (including conservative partial groups) are listed as disabled controls with
+  `CapabilityBackendUnsupported`. No exempt path is executed or silently skipped, and
+  malformed capability/snapshot payloads fall back to conservative defaults without
+  crashing. Existing backend unsupported commands keep one-time warning degradation
+  (and hard chapter seek remains an explicit error).
 
 ## 5. Capabilities and gaps
 
@@ -389,11 +422,14 @@ returns the narrow shared Android projection instead of `desktop_full`:
   `supports_track_select: true`, `supports_external_subtitle: true`,
   `supports_subtitle_style: true`, `supports_screenshot: false`,
   `supports_ab_loop: false`.
-- W0 parity projection: five declared `ParityFeature` flags
-  (`subtitle_discovery`, `subtitle_basic_styling`, `themes`, `locale`, `shortcuts`),
-  derived legacy `p2Capabilities`, three fixed deny exemptions, and 18 explicit
-  `disable` degradation decisions. `media_session` and all unimplemented P2/P3 flags
-  remain false while the MediaSessionService is still only a P1 skeleton.
+- W0 parity projection: only two conservative `ParityFeature` flags are declared
+  (`subtitle_basic_styling`, `themes`); partial `subtitle_discovery` (SAF sidecar
+  discovery gap), `locale` (P1 strings still English-only) and `shortcuts`
+  (pointer/editor/command-palette gap) remain off/degraded with explicit explanation
+  keys. Legacy `p2Capabilities` aliases derive all false while those groups are
+  degraded; three fixed deny exemptions and 18 explicit `disable` degradation
+  decisions are emitted. `media_session` and all unimplemented P2/P3 flags remain
+  false while the MediaSessionService is still only a P1 skeleton.
 
 Policy (same shape as the OHOS precedent, with `android:` prefixes):
 
@@ -546,7 +582,7 @@ JVM without an emulator/device.
 | Media3 | 1.6.1 | `media3-exoplayer`, `media3-ui`, `media3-session` |
 | AndroidX | `core-ktx` 1.16.0, `activity-compose` 1.10.1, `lifecycle-runtime-ktx` 2.9.0, `lifecycle-viewmodel-compose` 2.9.0 | minimal shell deps |
 | Coroutines | `kotlinx-coroutines-android` 1.10.2 | background bridge dispatcher/ticker |
-| Tests | JUnit 4.13.2, `org.json:json` 20240303, Robolectric 4.14.1, `androidx.test:core` 1.6.1 (`testImplementation` only; `unitTests.isIncludeAndroidResources = true`) | plain-JVM JUnit + Robolectric unit tests |
+| Tests | JUnit 4.13.2, `org.json:json` 20240303, Robolectric 4.14.1, `androidx.test:core` 1.6.1, Compose `ui-test-junit4` (`testImplementation` only; `ui-test-manifest` `debugImplementation` only; `unitTests.isIncludeAndroidResources = true`) | plain-JVM JUnit + Robolectric unit tests; Compose focused-child UI test runs in debug unit tests |
 | Shared i18n projection | Gradle `generateSharedI18nCatalog` task (in `android/app/build.gradle.kts`) | derives `SharedI18nCatalog.kt` from `crates/lumina-ui/assets/i18n_catalog.tsv` at build time; no checked-in fork |
 | `compileSdk` / `targetSdk` | 35 / 35 | required by task; verify current Play target requirement before release |
 | `minSdk` | 26 | Android 8.0; reduces legacy ABI/API burden |
@@ -720,12 +756,16 @@ and Helm's W2 scope addition:
   --locked -- -D warnings` and `cargo fmt --all -- --check` passed on this host.
 - [x] **Gradle JVM + Robolectric tests/lint/assembleDebug:** from `android/`,
   `gradle test lint assembleDebug --no-daemon --console=plain` —
-  **BUILD SUCCESSFUL**; 13 test classes / **48 tests per debug and release JVM
-  variant** passed, including Robolectric tests for preference persistence
-  (theme/accent/locale/subtitle style), `ContentResolver`/file subtitle loading,
-  Android `KeyEvent` code/focus dispatch, parser/discovery/style, theme token
-  sync against `theme_tokens.tsv`, generated catalog sync against
-  `i18n_catalog.tsv`, capability projection and exemption explanation keys.
+  **BUILD SUCCESSFUL**; **17 debug classes / 67 tests** and **16 release classes /
+  65 tests** passed (Compose `PlayerShortcutRootRobolectricTest` runs in the debug
+  variant because `ui-test-manifest` is debug-only; release still runs all pure JVM
+  and Robolectric host/state/preference/capability/parser/theme tests). Coverage
+  includes subtitle attachment selection parameters + local/SAF external filename
+  metadata (`Media3HostRobolectricTest`), focused-child shortcut gating
+  (`PlayerShortcutRootRobolectricTest`), source-switch/scan state reducers
+  (`PlayerStateReducersTest`), capability precedence/exemption denial hardening,
+  full theme token comparison against `theme_tokens.tsv`, strict generated catalog
+  sync against `i18n_catalog.tsv`, parser/discovery/style and preference persistence.
   `lint` and unsigned `assembleDebug` passed locally.
 - [x] **Robolectric scope note:** tests ran on the JVM with Android framework
   shadows/real compiled resources; this is not an emulator/device run.

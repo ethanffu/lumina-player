@@ -40,7 +40,7 @@ object AndroidExemptions {
             "owner-approved mobile exemption: external yt-dlp CLI is unavailable in the mobile sandbox; direct HTTP/HTTPS/HLS playback must still work without yt-dlp"
 
         FFMPEG_CLI_DEPENDENT_FEATURES ->
-            "owner-approved mobile exemption: external ffmpeg CLI is unavailable in the mobile sandbox (clip/GIF/WebP export, contact sheets, subtitle burn-in, embedded transcript extraction)"
+            "owner-approved mobile exemption: external ffmpeg CLI is unavailable in the mobile sandbox (clip/GIF/WebP export, contact sheets, subtitle burn-in and embedded transcript extraction)"
 
         else -> "owner-approved mobile exemption: unavailable on this platform"
     }

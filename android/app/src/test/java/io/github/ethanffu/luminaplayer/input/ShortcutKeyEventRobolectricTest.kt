@@ -24,6 +24,7 @@ class ShortcutKeyEventRobolectricTest {
         assertEquals(KeyEvent.KEYCODE_L, ShortcutKeyCodes.L)
         assertEquals(KeyEvent.KEYCODE_M, ShortcutKeyCodes.M)
         assertEquals(KeyEvent.KEYCODE_Q, ShortcutKeyCodes.Q)
+        assertEquals(KeyEvent.KEYCODE_E, ShortcutKeyCodes.E)
         assertEquals(KeyEvent.KEYCODE_S, ShortcutKeyCodes.S)
         assertEquals(KeyEvent.KEYCODE_TAB, ShortcutKeyCodes.TAB)
         assertEquals(KeyEvent.KEYCODE_SPACE, ShortcutKeyCodes.SPACE)
@@ -37,6 +38,18 @@ class ShortcutKeyEventRobolectricTest {
         assertEquals(KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, ShortcutKeyCodes.MEDIA_FAST_FORWARD)
         assertEquals(KeyEvent.KEYCODE_MEDIA_PLAY, ShortcutKeyCodes.MEDIA_PLAY)
         assertEquals(KeyEvent.KEYCODE_MEDIA_PAUSE, ShortcutKeyCodes.MEDIA_PAUSE)
+    }
+
+    @Test
+    fun dpadAndTabStayMappedToComposeFocusNavigation() {
+        for (code in listOf(
+            KeyEvent.KEYCODE_DPAD_CENTER,
+            KeyEvent.KEYCODE_DPAD_LEFT,
+            KeyEvent.KEYCODE_DPAD_RIGHT,
+            KeyEvent.KEYCODE_TAB,
+        )) {
+            assertEquals(null, ShortcutMapping.map(code))
+        }
     }
 
     @Test

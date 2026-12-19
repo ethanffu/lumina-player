@@ -23,6 +23,7 @@ object ShortcutKeyCodes {
     const val M = 41
     const val Q = 45
     const val S = 47
+    const val E = 33
     const val TAB = 61
     const val SPACE = 62
     const val MINUS = 69
@@ -81,14 +82,16 @@ object ShortcutMapping {
     ): ShortcutCommand? {
         if (ctrl || alt || meta) return null
         return when (keyCode) {
+            // D-pad directions/center and Tab are intentionally NOT mapped:
+            // they remain Compose focus-navigation/activation keys for child
+            // controls and modals. Shortcuts only act when the root player
+            // surface itself is the active focus target.
             ShortcutKeyCodes.SPACE,
-            ShortcutKeyCodes.DPAD_CENTER,
             ShortcutKeyCodes.MEDIA_PLAY_PAUSE,
             ShortcutKeyCodes.MEDIA_PLAY,
             ShortcutKeyCodes.MEDIA_PAUSE,
             -> ShortcutCommand(ShortcutAction.TOGGLE_PLAYBACK)
 
-            ShortcutKeyCodes.DPAD_LEFT,
             ShortcutKeyCodes.J,
             ShortcutKeyCodes.MEDIA_REWIND,
             -> ShortcutCommand(
@@ -96,7 +99,6 @@ object ShortcutMapping {
                 seekDeltaSeconds = -SEEK_STEP_SECONDS,
             )
 
-            ShortcutKeyCodes.DPAD_RIGHT,
             ShortcutKeyCodes.L,
             ShortcutKeyCodes.MEDIA_FAST_FORWARD,
             -> ShortcutCommand(
@@ -122,7 +124,7 @@ object ShortcutMapping {
             ShortcutKeyCodes.F -> ShortcutCommand(ShortcutAction.TOGGLE_FULLSCREEN)
             ShortcutKeyCodes.Q -> ShortcutCommand(ShortcutAction.TOGGLE_QUEUE)
             ShortcutKeyCodes.S -> ShortcutCommand(ShortcutAction.TOGGLE_SETTINGS)
-            ShortcutKeyCodes.TAB -> ShortcutCommand(ShortcutAction.CYCLE_SCREENS)
+            ShortcutKeyCodes.E -> ShortcutCommand(ShortcutAction.CYCLE_SCREENS)
             ShortcutKeyCodes.MEDIA_NEXT -> ShortcutCommand(ShortcutAction.NEXT_TRACK)
             ShortcutKeyCodes.MEDIA_PREVIOUS -> ShortcutCommand(ShortcutAction.PREVIOUS_TRACK)
             ShortcutKeyCodes.ESCAPE,
@@ -131,6 +133,52 @@ object ShortcutMapping {
 
             else -> null
         }
+    }
+
+    data class HelpEntry(val action: ShortcutAction, val keys: List<Int>)
+
+    /** Actual mapped keys per action for the in-app shortcut reference card. */
+    fun helpEntries(): List<HelpEntry> = listOf(
+        HelpEntry(
+            ShortcutAction.TOGGLE_PLAYBACK,
+            listOf(
+                ShortcutKeyCodes.SPACE,
+                ShortcutKeyCodes.MEDIA_PLAY_PAUSE,
+                ShortcutKeyCodes.MEDIA_PLAY,
+                ShortcutKeyCodes.MEDIA_PAUSE,
+            ),
+        ),
+        HelpEntry(ShortcutAction.SEEK_BACKWARD, listOf(ShortcutKeyCodes.J, ShortcutKeyCodes.MEDIA_REWIND)),
+        HelpEntry(ShortcutAction.SEEK_FORWARD, listOf(ShortcutKeyCodes.L, ShortcutKeyCodes.MEDIA_FAST_FORWARD)),
+        HelpEntry(ShortcutAction.VOLUME_UP, listOf(ShortcutKeyCodes.VOLUME_UP, ShortcutKeyCodes.EQUALS)),
+        HelpEntry(ShortcutAction.VOLUME_DOWN, listOf(ShortcutKeyCodes.VOLUME_DOWN, ShortcutKeyCodes.MINUS)),
+        HelpEntry(ShortcutAction.TOGGLE_MUTE, listOf(ShortcutKeyCodes.M)),
+        HelpEntry(ShortcutAction.TOGGLE_FULLSCREEN, listOf(ShortcutKeyCodes.F)),
+        HelpEntry(ShortcutAction.TOGGLE_QUEUE, listOf(ShortcutKeyCodes.Q)),
+        HelpEntry(ShortcutAction.TOGGLE_SETTINGS, listOf(ShortcutKeyCodes.S)),
+        HelpEntry(ShortcutAction.CYCLE_SCREENS, listOf(ShortcutKeyCodes.E)),
+        HelpEntry(ShortcutAction.NEXT_TRACK, listOf(ShortcutKeyCodes.MEDIA_NEXT)),
+        HelpEntry(ShortcutAction.PREVIOUS_TRACK, listOf(ShortcutKeyCodes.MEDIA_PREVIOUS)),
+        HelpEntry(ShortcutAction.BACK_OR_EXIT_FULLSCREEN, listOf(ShortcutKeyCodes.ESCAPE, ShortcutKeyCodes.BACK)),
+    )
+
+    fun keyLabel(keyCode: Int): String = when (keyCode) {
+        ShortcutKeyCodes.SPACE -> "Space"
+        ShortcutKeyCodes.ESCAPE -> "Esc"
+        ShortcutKeyCodes.BACK -> "Back"
+        ShortcutKeyCodes.EQUALS -> "+/="
+        ShortcutKeyCodes.MINUS -> "-/="
+        ShortcutKeyCodes.VOLUME_UP -> "Volume+"
+        ShortcutKeyCodes.VOLUME_DOWN -> "Volume-"
+        ShortcutKeyCodes.MEDIA_PLAY_PAUSE -> "Media Play/Pause"
+        ShortcutKeyCodes.MEDIA_PLAY -> "Media Play"
+        ShortcutKeyCodes.MEDIA_PAUSE -> "Media Pause"
+        ShortcutKeyCodes.MEDIA_REWIND -> "Media Rewind"
+        ShortcutKeyCodes.MEDIA_FAST_FORWARD -> "Media Fast-Forward"
+        ShortcutKeyCodes.MEDIA_NEXT -> "Media Next"
+        ShortcutKeyCodes.MEDIA_PREVIOUS -> "Media Previous"
+        in 29..54 -> ('A' + (keyCode - 29)).toString()
+        else -> "Key$keyCode"
     }
 }
 

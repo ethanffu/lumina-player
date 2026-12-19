@@ -13,7 +13,6 @@ class ShortcutMappingTest {
     fun mapsPlaybackSeekVolumeFullscreenAndScreenKeys() {
         for (key in listOf(
             ShortcutKeyCodes.SPACE,
-            ShortcutKeyCodes.DPAD_CENTER,
             ShortcutKeyCodes.MEDIA_PLAY_PAUSE,
             ShortcutKeyCodes.MEDIA_PLAY,
             ShortcutKeyCodes.MEDIA_PAUSE,
@@ -25,12 +24,10 @@ class ShortcutMappingTest {
         val back = ShortcutMapping.map(ShortcutKeyCodes.J)!!
         assertEquals(ShortcutAction.SEEK_BACKWARD, back.action)
         assertEquals(-5.0, back.seekDeltaSeconds, 0.0001)
-        assertEquals(ShortcutAction.SEEK_BACKWARD, ShortcutMapping.map(ShortcutKeyCodes.DPAD_LEFT)?.action)
         assertEquals(ShortcutAction.SEEK_BACKWARD, ShortcutMapping.map(ShortcutKeyCodes.MEDIA_REWIND)?.action)
         val forward = ShortcutMapping.map(ShortcutKeyCodes.L)!!
         assertEquals(ShortcutAction.SEEK_FORWARD, forward.action)
         assertEquals(5.0, forward.seekDeltaSeconds, 0.0001)
-        assertEquals(ShortcutAction.SEEK_FORWARD, ShortcutMapping.map(ShortcutKeyCodes.DPAD_RIGHT)?.action)
         assertEquals(ShortcutAction.SEEK_FORWARD, ShortcutMapping.map(ShortcutKeyCodes.MEDIA_FAST_FORWARD)?.action)
 
         val volUp = ShortcutMapping.map(ShortcutKeyCodes.VOLUME_UP)!!
@@ -46,11 +43,40 @@ class ShortcutMappingTest {
         assertEquals(ShortcutAction.TOGGLE_FULLSCREEN, ShortcutMapping.map(ShortcutKeyCodes.F)?.action)
         assertEquals(ShortcutAction.TOGGLE_QUEUE, ShortcutMapping.map(ShortcutKeyCodes.Q)?.action)
         assertEquals(ShortcutAction.TOGGLE_SETTINGS, ShortcutMapping.map(ShortcutKeyCodes.S)?.action)
-        assertEquals(ShortcutAction.CYCLE_SCREENS, ShortcutMapping.map(ShortcutKeyCodes.TAB)?.action)
+        assertEquals(ShortcutAction.CYCLE_SCREENS, ShortcutMapping.map(ShortcutKeyCodes.E)?.action)
         assertEquals(ShortcutAction.NEXT_TRACK, ShortcutMapping.map(ShortcutKeyCodes.MEDIA_NEXT)?.action)
         assertEquals(ShortcutAction.PREVIOUS_TRACK, ShortcutMapping.map(ShortcutKeyCodes.MEDIA_PREVIOUS)?.action)
         assertEquals(ShortcutAction.BACK_OR_EXIT_FULLSCREEN, ShortcutMapping.map(ShortcutKeyCodes.ESCAPE)?.action)
         assertEquals(ShortcutAction.BACK_OR_EXIT_FULLSCREEN, ShortcutMapping.map(ShortcutKeyCodes.BACK)?.action)
+    }
+
+    @Test
+    fun leavesFocusNavigationKeysAndDpadCenterToComposeControls() {
+        // D-pad directions/center and Tab are Compose focus navigation/activation
+        // keys, so shortcuts must not consume them even when the root is focused.
+        for (key in listOf(
+            ShortcutKeyCodes.DPAD_CENTER,
+            ShortcutKeyCodes.DPAD_LEFT,
+            ShortcutKeyCodes.DPAD_RIGHT,
+            ShortcutKeyCodes.DPAD_UP,
+            ShortcutKeyCodes.DPAD_DOWN,
+            ShortcutKeyCodes.TAB,
+        )) {
+            assertNull("key $key must remain a focus-navigation key", ShortcutMapping.map(key))
+        }
+    }
+
+    @Test
+    fun helpEntriesCoverEveryActionWithActualMappedKeys() {
+        val entries = ShortcutMapping.helpEntries()
+        assertEquals(ShortcutAction.entries.toSet(), entries.map { it.action }.toSet())
+        for (entry in entries) {
+            assertTrue("action ${entry.action} has no keys", entry.keys.isNotEmpty())
+            for (key in entry.keys) {
+                assertEquals("key $key help entry", entry.action, ShortcutMapping.map(key)?.action)
+                assertTrue(ShortcutMapping.keyLabel(key).isNotBlank())
+            }
+        }
     }
 
     @Test
@@ -117,9 +143,14 @@ class ShortcutMappingTest {
             ShortcutKeyCodes.Q,
         )
         assertEquals(AppScreen.QUEUE, openQueue.state.screen)
-        val cycle = ShortcutDispatcher.dispatch(openQueue.state, ShortcutKeyCodes.TAB)
-        assertEquals(AppScreen.PLAYER.next().next(), cycle.state.screen)
+        val cycle = ShortcutDispatcher.dispatch(openQueue.state, ShortcutKeyCodes.E)
+        assertEquals(AppScreen.SETTINGS, cycle.state.screen)
         assertEquals(AppScreen.PLAYER, AppScreen.SETTINGS.next())
+        // D-pad center and Tab are never handled by the shortcut dispatcher.
+        assertFalse(
+            ShortcutDispatcher.dispatch(ShortcutUiState(), ShortcutKeyCodes.DPAD_CENTER).handled
+        )
+        assertFalse(ShortcutDispatcher.dispatch(ShortcutUiState(), ShortcutKeyCodes.TAB).handled)
     }
 
     @Test

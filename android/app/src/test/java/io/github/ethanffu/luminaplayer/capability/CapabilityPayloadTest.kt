@@ -147,6 +147,122 @@ class CapabilityPayloadTest {
     }
 
     @Test
+    fun canonicalParityTakesPrecedenceOverStaleLegacyP2Aliases() {
+        val raw = """
+            {
+              "parityCapabilities": {"features": []},
+              "p2Capabilities": {
+                "themesLocale": true,
+                "mediaSession": true,
+                "keyboardPointerShortcuts": true
+              }
+            }
+        """.trimIndent()
+        val state = BridgeCodec.parseCapabilityState(raw)
+        assertTrue(state.parityFeatures.isEmpty())
+        assertFalse(state.p2Supports("themes_locale"))
+        assertFalse(state.p2Supports("media_session"))
+        assertFalse(state.p2Supports("keyboard_pointer_shortcuts"))
+
+        val partialCanonical = BridgeCodec.parseCapabilityState(
+            """
+            {
+              "parityCapabilities": {"features": ["themes"]},
+              "p2Capabilities": {"themesLocale": true, "keyboardPointerShortcuts": true}
+            }
+            """.trimIndent()
+        )
+        assertEquals(listOf("themes"), partialCanonical.parityFeatures)
+        // themes_locale requires both themes && locale; stale alias must not win.
+        assertFalse(partialCanonical.p2Supports("themes_locale"))
+        assertFalse(partialCanonical.p2Supports("keyboard_pointer_shortcuts"))
+    }
+
+    @Test
+    fun degradeDecisionsCoerceFixedExemptionGroupsToUnsupportedWithFixedReason() {
+        val raw = """
+            {
+              "degradeDecisions": [
+                {
+                  "shell": "android_kotlin",
+                  "group": "glsl_shaders_mpv_filters",
+                  "supported": true,
+                  "action": null,
+                  "reason": null,
+                  "reasonKey": null,
+                  "exemption": null
+                },
+                {
+                  "shell": "android_kotlin",
+                  "group": "ffmpeg_cli_dependent_features",
+                  "supported": true,
+                  "action": "hide",
+                  "reason": "stale custom",
+                  "reasonKey": "stale.reason",
+                  "exemption": "ffmpegCliDependentFeatures"
+                },
+                {
+                  "shell": "android_kotlin",
+                  "group": "ytdlp_stream_resolution",
+                  "supported": true,
+                  "action": "explain",
+                  "reason": "stale ytdlp",
+                  "reasonKey": "mobile.exempt.ytdlp_stream_resolution",
+                  "exemption": "ytdlp_stream_resolution"
+                }
+              ]
+            }
+        """.trimIndent()
+        val state = BridgeCodec.parseCapabilityState(raw)
+        assertEquals(3, state.degradeDecisions.size)
+        val shaders = state.degradeDecision("glsl_shaders_mpv_filters")!!
+        assertFalse(shaders.supported)
+        assertEquals("disable", shaders.action)
+        assertEquals(
+            AndroidExemptions.defaultReason(AndroidExemptions.GLSL_SHADERS_MPV_FILTERS),
+            shaders.reason,
+        )
+        assertEquals(
+            "mobile.exempt.glsl_shaders_mpv_filters",
+            shaders.reasonKey,
+        )
+        assertEquals(AndroidExemptions.GLSL_SHADERS_MPV_FILTERS, shaders.exemption)
+
+        val ffmpeg = state.degradeDecision(AndroidExemptions.FFMPEG_CLI_DEPENDENT_FEATURES)!!
+        assertFalse(ffmpeg.supported)
+        assertEquals("disable", ffmpeg.action)
+        assertEquals(AndroidExemptions.FFMPEG_CLI_DEPENDENT_FEATURES, ffmpeg.exemption)
+        assertEquals(
+            "owner-approved mobile exemption: external ffmpeg CLI is unavailable in the mobile sandbox (clip/GIF/WebP export, contact sheets, subtitle burn-in and embedded transcript extraction)",
+            ffmpeg.reason,
+        )
+        assertEquals(
+            "mobile.exempt.ffmpeg_cli_dependent_features",
+            ffmpeg.reasonKey,
+        )
+
+        val ytdlp = state.degradeDecision(AndroidExemptions.YTDLP_STREAM_RESOLUTION)!!
+        assertFalse(ytdlp.supported)
+        assertEquals("disable", ytdlp.action)
+        assertEquals(
+            "owner-approved mobile exemption: external yt-dlp CLI is unavailable in the mobile sandbox; direct HTTP/HTTPS/HLS playback must still work without yt-dlp",
+            ytdlp.reason,
+        )
+        assertEquals(
+            "owner-approved mobile exemption: external ffmpeg CLI is unavailable in the mobile sandbox (clip/GIF/WebP export, contact sheets, subtitle burn-in and embedded transcript extraction)",
+            AndroidExemptions.defaultReason(AndroidExemptions.FFMPEG_CLI_DEPENDENT_FEATURES),
+        )
+        assertEquals(
+            "owner-approved mobile exemption: mpv/GLSL filter graph is not available on mobile backends (debanding, motion interpolation and libmpv filter graphs)",
+            AndroidExemptions.defaultReason(AndroidExemptions.GLSL_SHADERS_MPV_FILTERS),
+        )
+        assertEquals(
+            "owner-approved mobile exemption: external yt-dlp CLI is unavailable in the mobile sandbox; direct HTTP/HTTPS/HLS playback must still work without yt-dlp",
+            AndroidExemptions.defaultReason(AndroidExemptions.YTDLP_STREAM_RESOLUTION),
+        )
+    }
+
+    @Test
     fun legacyP2BooleansMapToCanonicalParityFeaturesWhenParityAbsent() {
         val raw = """
             {
@@ -242,6 +358,7 @@ class CapabilityPayloadTest {
             assertFalse(exemption.supported)
             assertTrue(exemption.reason.isNotBlank())
             assertEquals(AndroidExemptions.defaultReasonKey(id), exemption.reasonKey)
+            assertEquals(AndroidExemptions.defaultReason(id), exemption.reason)
         }
         for (key in listOf("ExemptActionUnavailable", "ExemptExplanationHint", "ExemptDisabledNote", "CapabilityBackendUnsupported", "CapabilitySettingsUnavailableHint")) {
             assertTrue("expected shared key $key", LuminaStrings.hasKey(key))

@@ -236,6 +236,7 @@ object BridgeCodec {
                     codec = obj.nullableString("codec"),
                     selected = obj.optBoolean("selected", false),
                     external = obj.optBoolean("external", false),
+                    externalFilename = obj.nullableString("external_filename"),
                     default = obj.optBoolean("default", false),
                 )
             )
@@ -296,8 +297,17 @@ object BridgeCodec {
         val rawVolumeMax = optDoubleAny(ui, "volume_max", "volumeMax", default = 100.0)
         val safeVolumeMin = finiteOr(rawVolumeMin, 0.0).coerceIn(0.0, 150.0)
         val safeVolumeMax = finiteOr(rawVolumeMax, 150.0).coerceIn(safeVolumeMin, 150.0)
-        val rawSpeedMin = optDoubleAny(ui, "speed_min", "speedMin", default = 0.25)
-        val rawSpeedMax = optDoubleAny(ui, "speed_max", "speedMax", default = 4.0)
+        val speedRange = ui.optJSONObject("speed_range") ?: ui.optJSONObject("speedRange")
+        val rawSpeedMin = if (ui.has("speed_min") || ui.has("speedMin")) {
+            optDoubleAny(ui, "speed_min", "speedMin", default = 0.25)
+        } else {
+            finiteOr(speedRange?.optDouble("min", 0.25) ?: 0.25, 0.25)
+        }
+        val rawSpeedMax = if (ui.has("speed_max") || ui.has("speedMax")) {
+            optDoubleAny(ui, "speed_max", "speedMax", default = 4.0)
+        } else {
+            finiteOr(speedRange?.optDouble("max", 4.0) ?: 4.0, 4.0)
+        }
         val validSpeed = rawSpeedMin.isFinite() && rawSpeedMax.isFinite() &&
             rawSpeedMin > 0.0 && rawSpeedMin <= rawSpeedMax
         val speedMin = if (validSpeed) rawSpeedMin.coerceIn(0.25, 4.0) else 0.25
@@ -311,12 +321,20 @@ object BridgeCodec {
             optStringList(root, "parityFeatures", "parity_features")
         }
         val p2 = parseP2Platform(root)
+        val hasCanonicalParity = parityObject != null || directParity.isNotEmpty()
         val parityFeatures = when {
-            parityObject != null || directParity.isNotEmpty() -> directParity
+            hasCanonicalParity -> directParity
             p2.isNotEmpty() -> featuresFromLegacyP2(p2)
             else -> emptyList()
         }.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        val p2Platform = if (p2.isNotEmpty()) p2 else deriveP2Platform(parityFeatures)
+        // W0: canonical parityCapabilities always takes precedence; legacy
+        // p2Capabilities is only a derived alias / fallback input when parity
+        // is absent.
+        val p2Platform = if (hasCanonicalParity || p2.isNotEmpty()) {
+            deriveP2Platform(parityFeatures)
+        } else {
+            emptyMap()
+        }
 
         val exemptions = parseExemptions(root.optJSONObject("exemptions"))
         val degradeDecisions = parseDegradeDecisions(root)
@@ -450,15 +468,28 @@ object BridgeCodec {
             val item = array.optJSONObject(index) ?: continue
             val group = item.optString("group", "").trim()
             if (group.isEmpty()) continue
-            val exemption = item.nullableString("exemption")?.let { AndroidExemptions.normalizeId(it) }
+            val rawExemption = item.nullableString("exemption")?.let { AndroidExemptions.normalizeId(it) }
+            val fixedExemption = AndroidExemptions.orderedIds.firstOrNull {
+                it == group || it == rawExemption
+            }
+            val exemption = fixedExemption ?: rawExemption
+            val supported = if (fixedExemption != null) false else item.optBoolean("supported", false)
+            // Fixed owner-approved exemptions always emit Android's disable
+            // decision with the exact shared reason/reason key, regardless of
+            // inconsistent wire claims.
+            val action = fixedExemption?.let { "disable" } ?: item.nullableString("action")
+            val reason = fixedExemption?.let { AndroidExemptions.defaultReason(it) }
+                ?: item.nullableString("reason")
+            val reasonKey = fixedExemption?.let { AndroidExemptions.defaultReasonKey(it) }
+                ?: (item.nullableString("reasonKey") ?: item.nullableString("reason_key"))
             result.add(
                 DegradeDecisionState(
                     shell = item.optString("shell", "android_kotlin"),
                     group = group,
-                    supported = item.optBoolean("supported", false),
-                    action = item.nullableString("action"),
-                    reason = item.nullableString("reason"),
-                    reasonKey = item.nullableString("reasonKey") ?: item.nullableString("reason_key"),
+                    supported = supported,
+                    action = action,
+                    reason = reason,
+                    reasonKey = reasonKey,
                     exemption = exemption,
                 )
             )
@@ -638,6 +669,6 @@ object BridgeCodec {
         .put("codec", track.codec ?: JSONObject.NULL)
         .put("selected", track.selected)
         .put("external", track.external)
-        .put("external_filename", JSONObject.NULL)
+        .put("external_filename", track.externalFilename ?: JSONObject.NULL)
         .put("default", track.default)
 }

@@ -22,7 +22,6 @@ import io.github.ethanffu.luminaplayer.subtitle.AndroidSubtitleRepository
 import io.github.ethanffu.luminaplayer.subtitle.ExternalSubtitleCandidate
 import io.github.ethanffu.luminaplayer.subtitle.LoadedSubtitle
 import io.github.ethanffu.luminaplayer.subtitle.SubtitleDiscoveryResult
-import io.github.ethanffu.luminaplayer.subtitle.SubtitleDiscoveryStatus
 import io.github.ethanffu.luminaplayer.subtitle.SubtitleSidecarScanner
 import io.github.ethanffu.luminaplayer.subtitle.SubtitleStyle
 import io.github.ethanffu.luminaplayer.subtitle.SubtitleStylePreset
@@ -126,9 +125,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 val source = bridge.snapshot?.source
                 val sourceKey = source?.let { "${it.localPath}|${it.uri}" }
-                if (bridge.initialized && sourceKey != null && sourceKey != lastDiscoverySourceKey) {
+                if (bridge.initialized && sourceKey != lastDiscoverySourceKey) {
                     lastDiscoverySourceKey = sourceKey
-                    refreshSubtitleDiscovery(source)
+                    _uiState.update { PlayerStateReducers.onSubtitleSourceChanged(it) }
+                    if (sourceKey != null) {
+                        refreshSubtitleDiscovery(source, clearActiveLabel = true)
+                    }
                 }
             }
         }
@@ -290,28 +292,24 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     // P2 subtitles: discovery, external loading and basic styling
     // ------------------------------------------------------------------
 
-    fun refreshSubtitleDiscovery(source: MediaSourceInfo? = _uiState.value.snapshot.source) {
+    fun refreshSubtitleDiscovery(
+        source: MediaSourceInfo? = _uiState.value.snapshot.source,
+        clearActiveLabel: Boolean = false,
+    ) {
+        _uiState.update { PlayerStateReducers.onSubtitleScanStarted(it, clearActiveLabel) }
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 subtitleRepository.discover(source)
             }
-            _uiState.update {
-                it.copy(
-                    subtitleDiscovery = result,
-                    subtitleNotice = when (result.status) {
-                        SubtitleDiscoveryStatus.UNSUPPORTED_SAF -> PlatformStringKey.SAF_SIDECAR_LIMITATION
-                        SubtitleDiscoveryStatus.UNSUPPORTED_NETWORK -> PlatformStringKey.NETWORK_SIDECAR_LIMITATION
-                        SubtitleDiscoveryStatus.NO_MEDIA -> PlatformStringKey.NO_MEDIA_FOR_SUBTITLES
-                        else -> it.subtitleNotice
-                    },
-                )
-            }
+            _uiState.update { PlayerStateReducers.onSubtitleScanResult(it, result) }
         }
     }
 
     fun chooseSubtitleCandidate(candidate: ExternalSubtitleCandidate) {
         if (!_uiState.value.snapshot.hasMedia) {
-            _uiState.update { it.copy(subtitleNotice = PlatformStringKey.NO_MEDIA_FOR_SUBTITLES) }
+            _uiState.update {
+                PlayerStateReducers.onSubtitleLoadFailed(it, PlatformStringKey.NO_MEDIA_FOR_SUBTITLES)
+            }
             return
         }
         viewModelScope.launch {
@@ -321,7 +319,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             loaded.fold(
                 onSuccess = { subtitle -> attachLoadedSubtitle(subtitle) },
                 onFailure = {
-                    _uiState.update { it.copy(subtitleNotice = PlatformStringKey.SUBTITLE_PARSE_FAILED) }
+                    _uiState.update {
+                        PlayerStateReducers.onSubtitleLoadFailed(
+                            it,
+                            PlatformStringKey.SUBTITLE_PARSE_FAILED,
+                        )
+                    }
                 },
             )
         }
@@ -329,7 +332,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun onSubtitleFilePicked(uri: Uri) {
         if (!_uiState.value.snapshot.hasMedia) {
-            _uiState.update { it.copy(subtitleNotice = PlatformStringKey.NO_MEDIA_FOR_SUBTITLES) }
+            _uiState.update {
+                PlayerStateReducers.onSubtitleLoadFailed(it, PlatformStringKey.NO_MEDIA_FOR_SUBTITLES)
+            }
             return
         }
         try {
@@ -347,7 +352,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             loaded.fold(
                 onSuccess = { subtitle -> attachLoadedSubtitle(subtitle) },
                 onFailure = {
-                    _uiState.update { it.copy(subtitleNotice = PlatformStringKey.SUBTITLE_PARSE_FAILED) }
+                    _uiState.update {
+                        PlayerStateReducers.onSubtitleLoadFailed(
+                            it,
+                            PlatformStringKey.SUBTITLE_PARSE_FAILED,
+                        )
+                    }
                 },
             )
         }
@@ -355,16 +365,25 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun attachLoadedSubtitle(loaded: LoadedSubtitle) {
         if (!loaded.document.isValid()) {
-            _uiState.update { it.copy(subtitleNotice = PlatformStringKey.EMPTY_SUBTITLE_CUES) }
+            _uiState.update {
+                PlayerStateReducers.onSubtitleLoadFailed(
+                    it,
+                    PlatformStringKey.EMPTY_SUBTITLE_CUES,
+                )
+            }
             return
         }
         val localPath = SubtitleSidecarScanner.filePathFromUri(loaded.uri)
         if (localPath != null) {
-            // Local sidecars use the shared core/bridge AddExternalSubtitle path.
+            // Local sidecars use the shared core/bridge AddExternalSubtitle path;
+            // the backend host op attaches and auto-selects the external track.
             manager.dispatch(BridgeCodec.addExternalSubtitle(localPath))
         } else {
             // SAF content:// subtitles stay inside the Media3 SubtitleConfiguration
             // boundary because core AddExternalSubtitle takes a filesystem Path.
+            // Media3Host explicitly selects the attached external track via a
+            // TrackSelectionOverride; do not dispatch set_subtitle_track(null),
+            // which would disable TRACK_TYPE_TEXT including the external track.
             val format = loaded.format
             val id = "lumina-ext:${loaded.displayName}:${loaded.uri.hashCode()}"
             manager.media3Host.setExternalSubtitle(
@@ -374,15 +393,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 language = loaded.language,
                 mimeType = format.mimeType,
             )
-            // Make sure embedded text tracks do not double-render over the external track.
-            manager.dispatch(BridgeCodec.setSubtitleTrack(null))
         }
-        _uiState.update {
-            it.copy(
-                activeExternalSubtitleLabel = loaded.displayName,
-                subtitleNotice = null,
-            )
-        }
+        _uiState.update { PlayerStateReducers.onSubtitleLoaded(it, loaded.displayName) }
     }
 
     fun updateSubtitleStyle(transform: (SubtitleStyle) -> SubtitleStyle) {

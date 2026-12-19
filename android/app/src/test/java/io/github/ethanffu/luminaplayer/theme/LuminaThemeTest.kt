@@ -107,32 +107,52 @@ class LuminaThemeTest {
         assertTrue(LuminaStrings.platform(io.github.ethanffu.luminaplayer.i18n.PlatformStringKey.SAF_SIDECAR_LIMITATION, LuminaLocale.ZH_CN).contains("SAF"))
     }
 
+    private fun rgba(row: List<String>): ArgbColor = ArgbColor(
+        r = row[8].trim().toInt(),
+        g = row[9].trim().toInt(),
+        b = row[10].trim().toInt(),
+        a = row[11].trim().toInt(),
+    )
+
     @Test
-    fun accentAndSurfaceTokensStayInSyncWithPrismThemeTokensTsv() {
+    fun accentSurfaceAndTextTokensStayInSyncWithPrismThemeTokensTsv() {
         val tsv = findRepoFile("crates/lumina-ui/assets/theme_tokens.tsv")
-            ?: return // asset not present in a detached/partial checkout
         val rows = tsv.readLines()
             .filter { it.isNotBlank() && !it.startsWith("#") }
             .map { it.split('\t') }
-            .filter { it.size >= 11 }
-            .associateBy { it[0] }
-        for (accent in AccentPalette.entries) {
-            val base = rows["accent.${accent.storageKey}.base"] ?: continue
-            assertEquals(ArgbColor(base[8].toInt(), base[9].toInt(), base[10].toInt(), base[11].toInt()), accent.base)
-            val solid = rows["accent.${accent.storageKey}.solid"] ?: continue
-            assertEquals(ArgbColor(solid[8].toInt(), solid[9].toInt(), solid[10].toInt(), solid[11].toInt()), accent.solid)
-            val hover = rows["accent.${accent.storageKey}.solid_hover"] ?: continue
-            assertEquals(ArgbColor(hover[8].toInt(), hover[9].toInt(), hover[10].toInt(), hover[11].toInt()), accent.solidHover)
+            .filter { it.size >= 12 }
+            .associateBy { it[0].trim() }
+        var compared = 0
+        fun assertToken(key: String, actual: ArgbColor) {
+            val row = rows[key] ?: throw AssertionError("missing shared theme token $key in ${tsv.absolutePath}")
+            assertEquals("token $key", rgba(row), actual)
+            compared += 1
         }
-        val darkPanel = rows["surface.dark.hud_panel_bg"] ?: return
-        assertEquals(ArgbColor(darkPanel[8].toInt(), darkPanel[9].toInt(), darkPanel[10].toInt(), darkPanel[11].toInt()), LuminaThemeTokens.darkSurface.hudPanelBg)
-        val lightPanel = rows["surface.light.hud_panel_bg"] ?: return
-        assertEquals(ArgbColor(lightPanel[8].toInt(), lightPanel[9].toInt(), lightPanel[10].toInt(), lightPanel[11].toInt()), LuminaThemeTokens.lightSurface.hudPanelBg)
+        for (accent in AccentPalette.entries) {
+            val prefix = "accent.${accent.storageKey}"
+            assertToken("$prefix.base", accent.base)
+            assertToken("$prefix.soft_bg", accent.softBg)
+            assertToken("$prefix.border", accent.border)
+            assertToken("$prefix.solid", accent.solid)
+            assertToken("$prefix.solid_hover", accent.solidHover)
+        }
+        for ((mode, surface) in listOf("dark" to LuminaThemeTokens.darkSurface, "light" to LuminaThemeTokens.lightSurface)) {
+            assertToken("surface.$mode.hover", surface.hover)
+            assertToken("surface.$mode.hud_panel_bg", surface.hudPanelBg)
+            assertToken("surface.$mode.menu_bg", surface.menuBg)
+            assertToken("surface.$mode.modal_bg", surface.modalBg)
+            assertToken("surface.$mode.osd_bg", surface.osdBg)
+            assertToken("surface.$mode.stats_bg", surface.statsBg)
+        }
+        assertToken("text.on_surface.primary", LuminaThemeTokens.textPrimary)
+        assertToken("text.on_surface.muted", LuminaThemeTokens.textMuted)
+        assertToken("text.on_accent", LuminaThemeTokens.textOnAccent)
+        assertEquals("every theme_tokens.tsv row must be asserted", rows.size, compared)
     }
 
     @Test
     fun sharedCatalogGenerationMatchesPrismCatalogTsv() {
-        val tsv = findRepoFile("crates/lumina-ui/assets/i18n_catalog.tsv") ?: return
+        val tsv = findRepoFile("crates/lumina-ui/assets/i18n_catalog.tsv")
         val rows = tsv.readLines()
             .filter { it.isNotBlank() && !it.startsWith("#") }
             .map { it.split('\t') }
@@ -143,18 +163,42 @@ class LuminaThemeTest {
             if (id.isEmpty()) continue
             assertTrue("generated catalog missing $id", SharedI18nCatalog.en.containsKey(id))
             assertTrue("generated catalog missing zh $id", SharedI18nCatalog.zhCn.containsKey(id))
-            assertEquals(row[2], SharedI18nCatalog.en[id])
-            assertEquals(row[3], SharedI18nCatalog.zhCn[id])
+            assertEquals(unescapeCatalogField(row[2]), SharedI18nCatalog.en[id])
+            assertEquals(unescapeCatalogField(row[3]), SharedI18nCatalog.zhCn[id])
         }
     }
 
-    private fun findRepoFile(relative: String): File? {
+    private fun unescapeCatalogField(value: String): String {
+        val out = StringBuilder(value.length)
+        var index = 0
+        while (index < value.length) {
+            val ch = value[index]
+            if (ch == '\\' && index + 1 < value.length) {
+                when (val next = value[index + 1]) {
+                    '\\' -> out.append('\\')
+                    't' -> out.append('\t')
+                    'n' -> out.append('\n')
+                    'r' -> out.append('\r')
+                    else -> out.append(next)
+                }
+                index += 2
+            } else {
+                out.append(ch)
+                index += 1
+            }
+        }
+        return out.toString()
+    }
+
+    private fun findRepoFile(relative: String): File {
         var current: File? = File(System.getProperty("user.dir")).absoluteFile
-        repeat(6) {
+        var depth = 0
+        while (current != null && depth < 8) {
             val candidate = File(current, relative)
             if (candidate.isFile) return candidate
-            current = current?.parentFile ?: return null
+            current = current.parentFile
+            depth += 1
         }
-        return null
+        throw AssertionError("shared repository asset not found: $relative (searched from user.dir)")
     }
 }

@@ -1547,18 +1547,12 @@ fn t4_capabilities_response_preserves_platform_json_and_projects_shared_shapes()
     // the three fixed owner-approved exemptions permanently unsupported.
     assert_eq!(
         value["parityCapabilities"]["features"],
-        serde_json::json!([
-            "subtitle_discovery",
-            "subtitle_basic_styling",
-            "themes",
-            "locale",
-            "shortcuts"
-        ])
+        serde_json::json!(["subtitle_basic_styling", "themes"])
     );
-    assert_eq!(value["p2Capabilities"]["themesLocale"], true);
+    assert_eq!(value["p2Capabilities"]["themesLocale"], false);
     assert_eq!(value["p2Capabilities"]["mediaSession"], false);
     assert_eq!(value["p2Capabilities"]["mediaLibrary"], false);
-    assert_eq!(value["p2Capabilities"]["keyboardPointerShortcuts"], true);
+    assert_eq!(value["p2Capabilities"]["keyboardPointerShortcuts"], false);
     assert_eq!(
         value["exemptions"]["glslShadersMpvFilters"]["supported"],
         false
@@ -1575,14 +1569,19 @@ fn t4_capabilities_response_preserves_platform_json_and_projects_shared_shapes()
         value["exemptions"]["ffmpegCliDependentFeatures"]["supported"],
         false
     );
+    assert_eq!(
+        value["exemptions"]["ffmpegCliDependentFeatures"]["reason"],
+        "owner-approved mobile exemption: external ffmpeg CLI is unavailable in the mobile sandbox (clip/GIF/WebP export, contact sheets, subtitle burn-in and embedded transcript extraction)"
+    );
     let decisions = value["degradeDecisions"].as_array().unwrap();
     assert_eq!(decisions.len(), 18);
     let subtitle = decisions
         .iter()
         .find(|item| item["group"] == "subtitle_discovery_and_styling")
         .unwrap();
-    assert_eq!(subtitle["supported"], true);
-    assert!(subtitle["action"].is_null());
+    assert_eq!(subtitle["supported"], false);
+    assert_eq!(subtitle["action"], "disable");
+    assert_eq!(subtitle["reasonKey"], "mobile.capability.unsupported");
     let shaders = decisions
         .iter()
         .find(|item| item["group"] == "glsl_shaders_mpv_filters")

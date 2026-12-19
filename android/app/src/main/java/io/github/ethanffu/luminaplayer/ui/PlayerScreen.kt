@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -38,6 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.res.stringResource
@@ -56,6 +58,7 @@ import io.github.ethanffu.luminaplayer.i18n.PlatformStringKey
 import io.github.ethanffu.luminaplayer.input.AppScreen
 import io.github.ethanffu.luminaplayer.input.ShortcutAction
 import io.github.ethanffu.luminaplayer.input.ShortcutDispatcher
+import io.github.ethanffu.luminaplayer.input.ShortcutMapping
 import io.github.ethanffu.luminaplayer.input.ShortcutUiState
 import io.github.ethanffu.luminaplayer.capability.AndroidExemptions
 import io.github.ethanffu.luminaplayer.model.BridgeSnapshot
@@ -70,6 +73,68 @@ import io.github.ethanffu.luminaplayer.theme.ThemeMode
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
+
+/**
+ * Root focus/key wrapper for player shortcuts.
+ *
+ * Shortcuts are dispatched only when this root player surface itself is the
+ * active focus target, no dialog is open, and the key is not a focus-navigation
+ * key. When a child button/input/modal is focused, preview handling returns
+ * false so Compose controls keep D-pad/Tab/Space/Enter behavior.
+ */
+@Composable
+internal fun PlayerShortcutRoot(
+    screen: AppScreen,
+    fullscreen: Boolean,
+    dialogOpen: Boolean,
+    onShortcutAction: (ShortcutAction, Double, Double) -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    var rootFocused by remember { mutableStateOf(false) }
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        runCatching { focusRequester.requestFocus() }
+    }
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .focusRequester(focusRequester)
+            .onFocusChanged { state -> rootFocused = state.isFocused }
+            .focusable()
+            .onPreviewKeyEvent { event ->
+                val native = event.nativeKeyEvent
+                if (
+                    native.action != android.view.KeyEvent.ACTION_DOWN ||
+                    dialogOpen ||
+                    !rootFocused
+                ) {
+                    return@onPreviewKeyEvent false
+                }
+                val result = ShortcutDispatcher.dispatch(
+                    state = ShortcutUiState(
+                        screen = screen,
+                        fullscreen = fullscreen,
+                        hasFocus = rootFocused,
+                    ),
+                    keyCode = native.keyCode,
+                    ctrl = native.isCtrlPressed,
+                    alt = native.isAltPressed,
+                    meta = native.isMetaPressed,
+                )
+                if (!result.handled) {
+                    false
+                } else {
+                    result.action?.let { action ->
+                        onShortcutAction(action, result.seekDeltaSeconds, result.volumeDeltaPercent)
+                    }
+                    true
+                }
+            },
+    ) {
+        content()
+    }
+}
 
 /** Top-level Compose player screen for the Android player shell. */
 @Composable
@@ -112,47 +177,22 @@ fun PlayerScreen(
     var showAudioDialog by rememberSaveable { mutableStateOf(false) }
     var showSubtitleDialog by rememberSaveable { mutableStateOf(false) }
     val snapshot = uiState.snapshot
-    val focusRequester = remember { FocusRequester() }
     val locale = uiState.locale
+    val dialogOpen = showUrlDialog || showAudioDialog || showSubtitleDialog
 
-    LaunchedEffect(Unit) {
-        runCatching { focusRequester.requestFocus() }
-    }
-    BackHandler(enabled = uiState.fullscreen || uiState.screen != AppScreen.PLAYER) {
+    BackHandler(
+        enabled = !dialogOpen && (uiState.fullscreen || uiState.screen != AppScreen.PLAYER)
+    ) {
         onShortcutAction(ShortcutAction.BACK_OR_EXIT_FULLSCREEN, 0.0, 0.0)
     }
 
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .focusRequester(focusRequester)
-            .focusable()
-            .onPreviewKeyEvent { event ->
-                val native = event.nativeKeyEvent
-                if (native.action != android.view.KeyEvent.ACTION_DOWN) {
-                    return@onPreviewKeyEvent false
-                }
-                val result = ShortcutDispatcher.dispatch(
-                    state = ShortcutUiState(
-                        screen = uiState.screen,
-                        fullscreen = uiState.fullscreen,
-                        hasFocus = true,
-                    ),
-                    keyCode = native.keyCode,
-                    ctrl = native.isCtrlPressed,
-                    alt = native.isAltPressed,
-                    meta = native.isMetaPressed,
-                )
-                if (!result.handled) {
-                    false
-                } else {
-                    result.action?.let { action ->
-                        onShortcutAction(action, result.seekDeltaSeconds, result.volumeDeltaPercent)
-                    }
-                    true
-                }
-            },
+    PlayerShortcutRoot(
+        screen = uiState.screen,
+        fullscreen = uiState.fullscreen,
+        dialogOpen = dialogOpen,
+        onShortcutAction = onShortcutAction,
     ) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val viewportWidth = constraints.maxWidth
         val viewportHeight = constraints.maxHeight
         LaunchedEffect(viewportWidth, viewportHeight) {
@@ -203,6 +243,7 @@ fun PlayerScreen(
                 onUpdateSubtitleStyle = onUpdateSubtitleStyle,
                 onSetScreen = onSetScreen,
             )
+        }
         }
     }
 
@@ -1121,14 +1162,22 @@ private fun ShortcutsCard(uiState: PlayerUiState) {
                 text = LuminaStrings.platform(PlatformStringKey.SHORTCUTS_HELP, locale),
                 style = MaterialTheme.typography.bodySmall,
             )
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                for (action in ShortcutAction.entries) {
-                    OutlinedButton(onClick = {}, enabled = false) {
-                        Text(luminaString(action.labelKey))
-                    }
+            for (entry in ShortcutMapping.helpEntries()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = luminaString(entry.action.labelKey),
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = entry.keys.joinToString(" / ") { key -> ShortcutMapping.keyLabel(key) },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
                 }
             }
         }

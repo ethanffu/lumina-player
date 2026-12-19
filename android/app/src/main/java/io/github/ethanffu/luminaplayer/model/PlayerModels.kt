@@ -38,6 +38,7 @@ data class TrackInfo(
     val codec: String? = null,
     val selected: Boolean = false,
     val external: Boolean = false,
+    val externalFilename: String? = null,
     val default: Boolean = false,
 ) {
     /** Locale-neutral label fragments; UI appends a localized fallback. */

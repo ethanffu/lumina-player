@@ -378,9 +378,9 @@ fn execute_action_and_snapshot_projection_cover_core_state() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|feature| feature == "subtitle_discovery")
+            .any(|feature| feature == "subtitle_basic_styling")
     );
-    assert_eq!(value["p2Capabilities"]["themesLocale"], true);
+    assert_eq!(value["p2Capabilities"]["themesLocale"], false);
     assert_eq!(value["p2Capabilities"]["mediaSession"], false);
     assert_eq!(
         value["exemptions"]["glslShadersMpvFilters"]["supported"],

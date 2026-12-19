@@ -56,13 +56,7 @@ pub const PARITY_FEATURE_KEYS: [&str; 35] = [
 /// This is a subset of [`PARITY_FEATURE_KEYS`] in canonical order. Flags for
 /// unimplemented P2/P3 groups stay off; the three owner-approved exemptions
 /// are never part of this list.
-pub const ANDROID_PARITY_FEATURES: [&str; 5] = [
-    "subtitle_discovery",
-    "subtitle_basic_styling",
-    "themes",
-    "locale",
-    "shortcuts",
-];
+pub const ANDROID_PARITY_FEATURES: [&str; 2] = ["subtitle_basic_styling", "themes"];
 
 pub const UNSUPPORTED_CAPABILITY_REASON: &str = "capability is not declared supported by this mobile shell (default off); disable, hide or explain it instead of crashing or silently failing";
 pub const UNSUPPORTED_CAPABILITY_REASON_KEY: &str = "mobile.capability.unsupported";
@@ -134,16 +128,16 @@ pub struct AndroidParitySnapshot {
 impl AndroidParitySnapshot {
     /// Build the Android parity projection from the platform capabilities.
     pub fn android_current(capabilities: &ExoPlayerCapabilities) -> Self {
+        // Conservative W-A1 declaration: basic styling and theme switching are
+        // implemented across the shell, while subtitle sidecar discovery,
+        // full P1 locale coverage and the broader shortcut/editor/command
+        // palette surface remain partially implemented, so their flags/groups
+        // stay degraded (disable/explain) instead of overclaiming.
         let mut features = Vec::new();
-        if capabilities.supports_external_subtitle {
-            features.push("subtitle_discovery".to_string());
-        }
         if capabilities.supports_subtitle_style {
             features.push("subtitle_basic_styling".to_string());
         }
         features.push("themes".to_string());
-        features.push("locale".to_string());
-        features.push("shortcuts".to_string());
         // Keep canonical order and deduplicate.
         let features: Vec<String> = PARITY_FEATURE_KEYS
             .iter()
@@ -172,7 +166,7 @@ impl AndroidParitySnapshot {
                 "mobile.exempt.ytdlp_stream_resolution",
             ),
             ffmpeg_cli_dependent_features: exemption(
-                "owner-approved mobile exemption: external ffmpeg CLI is unavailable in the mobile sandbox (clip/GIF/WebP export, contact sheets, subtitle burn-in, embedded transcript extraction)",
+                "owner-approved mobile exemption: external ffmpeg CLI is unavailable in the mobile sandbox (clip/GIF/WebP export, contact sheets, subtitle burn-in and embedded transcript extraction)",
                 "mobile.exempt.ffmpeg_cli_dependent_features",
             ),
         };
@@ -306,7 +300,7 @@ const GROUPS: [GroupSpec; 18] = [
         required: &[],
         exemption: Some((
             FFMPEG_CLI_DEPENDENT_FEATURES_KEY,
-            "owner-approved mobile exemption: external ffmpeg CLI is unavailable in the mobile sandbox (clip/GIF/WebP export, contact sheets, subtitle burn-in, embedded transcript extraction)",
+            "owner-approved mobile exemption: external ffmpeg CLI is unavailable in the mobile sandbox (clip/GIF/WebP export, contact sheets, subtitle burn-in and embedded transcript extraction)",
             "mobile.exempt.ffmpeg_cli_dependent_features",
         )),
     },
@@ -371,8 +365,33 @@ fn degrade_decisions(features: &[String]) -> Vec<DegradeDecisionJson> {
 mod tests {
     use super::*;
 
+    fn shared_parity_keys_from_prism() -> Vec<String> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../crates/lumina-ui/assets/parity_feature_keys.tsv");
+        let content = std::fs::read_to_string(&path)
+            .unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()));
+        content
+            .lines()
+            .filter(|line| {
+                let trimmed = line.trim();
+                !trimmed.is_empty() && !trimmed.starts_with('#')
+            })
+            .filter_map(|line| line.split('\t').next().map(|key| key.trim().to_string()))
+            .filter(|key| !key.is_empty())
+            .collect()
+    }
+
     #[test]
     fn parity_feature_table_matches_shared_canonical_order() {
+        let shared = shared_parity_keys_from_prism();
+        assert_eq!(shared.len(), 35);
+        assert_eq!(
+            PARITY_FEATURE_KEYS
+                .iter()
+                .map(|key| key.to_string())
+                .collect::<Vec<_>>(),
+            shared
+        );
         assert_eq!(PARITY_FEATURE_KEYS.len(), 35);
         assert!(
             ANDROID_PARITY_FEATURES
@@ -385,20 +404,18 @@ mod tests {
     }
 
     #[test]
-    fn android_projection_is_honest_and_exemptions_never_supported() {
+    fn android_projection_is_conservative_and_exemptions_never_supported() {
         let snapshot = AndroidParitySnapshot::from_exoplayer_base();
         assert_eq!(
             snapshot.parity_capabilities.features,
-            vec![
-                "subtitle_discovery",
-                "subtitle_basic_styling",
-                "themes",
-                "locale",
-                "shortcuts",
-            ]
+            vec!["subtitle_basic_styling", "themes"]
         );
-        // Unimplemented groups stay off.
+        // Partial/unimplemented groups stay off; no overclaiming for sidecar
+        // discovery, full locale coverage or broad shortcuts surface yet.
         for off in [
+            "subtitle_discovery",
+            "locale",
+            "shortcuts",
             "library_scan",
             "library_resume",
             "history",
@@ -428,34 +445,70 @@ mod tests {
         assert!(!snapshot.exemptions.ytdlp_stream_resolution.supported);
         assert!(!snapshot.exemptions.ffmpeg_cli_dependent_features.supported);
         assert_eq!(
+            snapshot.exemptions.glsl_shaders_mpv_filters.reason,
+            "owner-approved mobile exemption: mpv/GLSL filter graph is not available on mobile backends (debanding, motion interpolation and libmpv filter graphs)"
+        );
+        assert_eq!(
+            snapshot.exemptions.ytdlp_stream_resolution.reason,
+            "owner-approved mobile exemption: external yt-dlp CLI is unavailable in the mobile sandbox; direct HTTP/HTTPS/HLS playback must still work without yt-dlp"
+        );
+        assert_eq!(
+            snapshot.exemptions.ffmpeg_cli_dependent_features.reason,
+            "owner-approved mobile exemption: external ffmpeg CLI is unavailable in the mobile sandbox (clip/GIF/WebP export, contact sheets, subtitle burn-in and embedded transcript extraction)"
+        );
+        assert_eq!(
             snapshot.exemptions.glsl_shaders_mpv_filters.reason_key,
             "mobile.exempt.glsl_shaders_mpv_filters"
+        );
+        assert_eq!(
+            snapshot.exemptions.ytdlp_stream_resolution.reason_key,
+            "mobile.exempt.ytdlp_stream_resolution"
         );
         assert_eq!(
             snapshot.exemptions.ffmpeg_cli_dependent_features.reason_key,
             "mobile.exempt.ffmpeg_cli_dependent_features"
         );
-        assert!(snapshot.p2_capabilities.themes_locale);
+        assert!(!snapshot.p2_capabilities.themes_locale);
         assert!(!snapshot.p2_capabilities.media_library);
-        assert!(snapshot.p2_capabilities.keyboard_pointer_shortcuts);
+        assert!(!snapshot.p2_capabilities.media_session);
+        assert!(!snapshot.p2_capabilities.keyboard_pointer_shortcuts);
         assert_eq!(snapshot.degrade_decisions.len(), 18);
+        assert!(
+            snapshot.degrade_decisions.iter().all(
+                |decision| !decision.supported && decision.action.as_deref() == Some("disable")
+            )
+        );
         let shaders = snapshot
             .degrade_decisions
             .iter()
             .find(|d| d.group == "glsl_shaders_mpv_filters")
             .unwrap();
-        assert!(!shaders.supported);
         assert_eq!(shaders.action.as_deref(), Some("disable"));
         assert_eq!(
             shaders.exemption.as_deref(),
             Some(GLSL_SHADERS_MPV_FILTERS_KEY)
+        );
+        assert_eq!(
+            shaders.reason.as_deref(),
+            Some(
+                "owner-approved mobile exemption: mpv/GLSL filter graph is not available on mobile backends (debanding, motion interpolation and libmpv filter graphs)"
+            )
         );
         let subtitle = snapshot
             .degrade_decisions
             .iter()
             .find(|d| d.group == "subtitle_discovery_and_styling")
             .unwrap();
-        assert!(subtitle.supported);
-        assert!(subtitle.action.is_none());
+        assert!(!subtitle.supported);
+        assert_eq!(
+            subtitle.reason_key.as_deref(),
+            Some(UNSUPPORTED_CAPABILITY_REASON_KEY)
+        );
+        assert_eq!(
+            subtitle.reason.as_deref(),
+            Some(UNSUPPORTED_CAPABILITY_REASON)
+        );
+        assert!(subtitle.action.is_some());
+        assert!(subtitle.exemption.is_none());
     }
 }
