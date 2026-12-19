@@ -277,7 +277,7 @@ final class P2ParityTests: XCTestCase {
         {
           "font_family": "Helvetica",
           "font_scale_percent": 150,
-          "text_color_rgb": 16707072,
+          "text_color_rgb": 16772608,
           "background_color_rgb": 0,
           "background_opacity_percent": 60,
           "outline_color_rgb": 1193046,
