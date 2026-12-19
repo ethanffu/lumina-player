@@ -3676,6 +3676,7 @@ version = "0.1.0"
 dependencies = [
  "crossbeam-channel",
  "lumina-core",
+ "lumina-mobile-core",
  "serde",
  "serde_json",
  "tempfile",
@@ -3689,6 +3690,7 @@ version = "0.1.0"
 dependencies = [
  "crossbeam-channel",
  "lumina-core",
+ "lumina-mobile-core",
  "serde",
  "serde_json",
  "tempfile",
@@ -3722,6 +3724,7 @@ version = "0.1.0"
 dependencies = [
  "crossbeam-channel",
  "lumina-core",
+ "lumina-mobile-core",
  "serde",
  "serde_json",
  "tempfile",
@@ -3760,6 +3763,7 @@ dependencies = [
  "crossbeam-channel",
  "lumina-backend-ios",
  "lumina-core",
+ "lumina-mobile-core",
  "serde",
  "serde_json",
  "tempfile",
@@ -3781,6 +3785,7 @@ dependencies = [
  "crossbeam-channel",
  "lumina-backend-ohos",
  "lumina-core",
+ "lumina-mobile-core",
  "napi-build-ohos",
  "napi-derive-ohos",
  "napi-ohos",

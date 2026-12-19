@@ -14,6 +14,7 @@ crate-type = ["staticlib", "rlib"]
 [dependencies]
 lumina-core.workspace = true
 lumina-backend-ios.workspace = true
+lumina-mobile-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
