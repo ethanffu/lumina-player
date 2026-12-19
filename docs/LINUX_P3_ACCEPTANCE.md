@@ -19,13 +19,18 @@ Scope rules:
   "Mobile exemptions" (repeated below). Every other P3 feature must match the Linux observable
   criteria on every platform; platform equivalents are allowed for desktop-only integrations but
   capability flags are not a blanket exemption.
-- Automated verification evidence for this document is the existing test suite on `main` at
-  baseline commit `e18258358ee7daeba3a63639dc74dafd9279f93f`: Linux `CI` run `50341567137`
-  succeeded on Ubuntu 24.04 with `cargo test --workspace --locked`. This W0 docs-only change was
-  prepared on a Windows host without a Linux desktop session, libmpv or `ffmpeg`; no new Linux test
-  execution or desktop validation is claimed by this change. The manual desktop checklist below
-  was NOT executed here and remains unverified until run on a Linux Wayland/X11 session with audio
-  output, `ffmpeg` and (where applicable) network access.
+- Automated verification evidence for this document was produced on a Linux host at baseline
+  commit `8d85e37d81e19fbcfc397960f42bf276817e9de6` (2026-12-19): `cargo fmt --all -- --check`,
+  `cargo clippy --workspace --all-targets --locked -- -D warnings` (exit 0), and
+  `cargo test --workspace --locked` (exit 0; 1509 passed, 0 failed, 2 intentional ignored asset
+  regenerators) with `ffmpeg` (libx264/libwebp)/libmpv 0.42.0/dbus-daemon present. Targeted Linux
+  suites and `cargo test -p lumina-backend-mpv --test headless_playback --locked -- --nocapture`
+  passed (36 passed in both default EGL and `LUMINA_RENDERER=sw` runs). Historical W0 baseline
+  evidence was `e18258358ee7daeba3a63639dc74dafd9279f93f` (CI run `50341567137`). The manual
+  desktop checklist below was only partially observed on a live GNOME Wayland/Mutter session (see
+  "Local manual verification record"); rendered pixels/compositor interactions, external
+  network/OpenSubtitles/LRCLIB, hardware decode, HDR output, shader visuals, export modal UI, and
+  real suspend/lock remain unverified.
 - Tests listed under `crates/lumina-backend-mpv/tests/headless_playback.rs` skip cleanly when
   `ffmpeg` (with `libx264`/codec support required by the specific test) is unavailable; report
   skips rather than treating them as passes. Real audio output, GPU/EGL rendering, rendered
@@ -76,7 +81,7 @@ Capability-negotiation verification already on `main`:
   `external_tool_helpers_follow_platform_capabilities`.
 - `crates/lumina-ui/src/modals/settings.rs`:
   `settings_capability_gates_clamp_save_and_reset_drafts`,
-  `settings_capability_gating_applies_through_controller_persistence`;
+  `settings_save_capability_gating_applies_through_controller_persistence`;
   `crates/lumina-ui/src/modals/settings_video.rs`:
   `video_hwdec_modes_filter_by_capabilities_and_fallback_to_all`;
   `crates/lumina-ui/src/modals/settings_profiles.rs`:
@@ -96,17 +101,17 @@ owning mobile platform's verification responsibility.
 
 | P3 feature group | Linux observable behavior criteria (reference contract) | Automated status | Manual desktop status |
 | :--- | :--- | :--- | :--- |
-| 1. Advanced subtitle tools | Transcript sidebar follows the selected external or embedded subtitle track and supports live search, click-to-seek, copy-all and sentence repeat; manual encoding override reloads the selected subtitle and reparses the transcript; delay write-back shifts `.srt`/`.vtt`/`.ass`/`.ssa` atomically with encoding preservation and returns `sub-delay` to zero, refusing extracted cache/read-only/zero-cue targets; secondary subtitle color/position/scale/bold style independently; visibility, `sub-seek` cue navigation and preferred audio/subtitle languages work; online OpenSubtitles search/download resolves safely with bounded redirects/DNS/proxy fail-closed; synchronized lyrics load from sidecar/embedded/online/plain cache with offset controls only for synced lyrics. | Verified/partial (see test mapping) | NOT executed in this headless change (unverified; needs Wayland/X11 + audio output for rendered pixels, dialogs, network/API key and lyrics UI). |
-| 2. Audio engine (EQ/crossfade/gapless/ReplayGain/channel mix) | Session-persistent 10-band ISO EQ with presets/custom presets, loudness normalization (`dynaudnorm`/`loudnorm`), channel mix (`Auto`/`StereoDownmix`/`Mono`/`NightMode`), ReplayGain mode/preamp, gapless modes (`Off`/`Weak`/`On`) and audio delay apply live and persist; crossfade ramps audio-only tracks and is bypassed for video, Repeat One and contiguous CUE tracks; CUE sheets expand into tracks with constrained seeks/restarts, track-relative timeline and seamless same-file switching; audio visualizer/analysis runs only for local audio when enabled and pauses/stops cleanly. | Verified/partial (see test mapping) | NOT executed in this headless change (unverified; needs real audio output for audible EQ/crossfade/gapless/CUE smoothness and device switching). |
-| 3. Video transforms / crop / rotate / deinterlace | Per-file rotation (90/180/270), horizontal/vertical flip, aspect override, zoom/pan reset on load while session color adjustments persist; crop modes `Off`/`AutoDetect`/`2.35:1`/`16:9`/`4:3`/`Custom` apply through `@lumina_crop`, compose with flips and source-coordinate rotation, and reset per load; deinterlace `Off`/`Auto`/`On`; frame stepping while paused; chapters and A-B loop; screenshots (subtitles/video-only) write valid PNG/JPEG and report failures. | Verified/partial (see test mapping) | NOT executed in this headless change (unverified; needs Wayland/X11 + GPU/audio for visible transform/crop/deinterlace, screenshots and gestures). |
-| 4. HDR / tone mapping / color | All tone-mapping modes (`Auto`/`Clip`/`Hable`/`Reinhard`/`BT.2390`/`Spline`) serialize/apply with `hdr-compute-peak=auto`; color adjustments (brightness/contrast/saturation/gamma/hue) persist for the session; diagnostics/snapshot expose color/HDR transfer (`pq`/`hlg`), active deinterlace and tone mapping. macOS SDR-only v1 is a documented `Partial` progress gap, not an exemption. | Verified/partial (see test mapping) | NOT executed in this headless change (unverified; real HDR PQ/HLG content, display tone-mapping appearance and GPU color output need a Linux HDR-capable display session). |
-| 5. GLSL shaders / mpv-only filters | Shader stack applies `.glsl`/`.hook` files through `change-list glsl-shaders`, skips missing files with a non-fatal warning and exposes active count/presets; deband and motion interpolation toggle live; extra mpv options apply at startup with the safety blocklist rejecting core options with non-fatal warnings. Mobile is exempt only for the owner-approved mpv/GLSL filter carve-out with capability degradation. | Verified/partial (see test mapping) | NOT executed in this headless change (unverified; GPU shader visuals need a real EGL/GPU session; software renderer shows the OSD hint). |
-| 6. Seek thumbnails | Hovering the seek bar shows a floating preview with timestamp, active chapter and nearest bookmark; local videos lazily render isolated `200x112` BGRA thumbnails with bucket quantization, coalescing, cache/LRU eviction and clean shutdown; network/audio sources skip thumbnails and show timestamp/chapter pill; toggle respects `seek_thumbnails`. | Verified/partial (see test mapping) | NOT executed in this headless change (unverified; interactive hover card, visual thumbnail smoothness and cache memory behavior need a desktop session). |
-| 7. Danmaku | Bilibili XML and simple JSON danmaku parse with UTF-8/GB18030 and XML entity handling; sidecar `<video-stem>.xml`, manual picker and drag/drop load danmaku; deterministic anti-overlap lane layout for scrolling and top/bottom fixed comments honors opacity, font scale, region, scroll duration and keyword blocklist; disabled/empty/paused overlays do no work. | Verified/partial (see test mapping) | NOT executed in this headless change (unverified; rendered overlay motion/legibility and interactive picker/drop need a desktop session). |
-| 8. yt-dlp stream resolution | Direct HTTP/HTTPS/HLS/RTSP/RTMP works without yt-dlp; configured/PATH yt-dlp detection, quality presets, proxy/User-Agent/Referer/headers (private owner-only config file, never argv/logs) and async bounded playlist resolution produce titled/duration queue items; stream-quality changes reload active URI at current position preserving paused state, CUE title/range and clearing stale metadata; mobile yt-dlp resolution is exempt with capability degradation and direct URLs still required. | Verified/partial (see test mapping) | NOT executed in this headless change (unverified; external network, live HLS/yt-dlp playlists and real resolver timeouts need network access). |
-| 9. ffmpeg export / contact sheets / subtitle burn-in / embedded transcript extraction | Copy MKV, audio-only MKA, H.264 MP4, GIF and WebP exports stream progress, honor cooperative cancel/bounded timeout, reserve output atomically and never clobber existing files; burn-in supports external/embedded text subtitles, delay, encoding, styles, ASS override and bilingual secondary tracks; contact sheets render 3x3/4x4/5x5 PNGs with headers/timestamps; embedded transcript extraction uses deterministic cache, atomic publication, cancellation and stale-generation rejection. Mobile ffmpeg CLI features are exempt with capability degradation; external transcript parsing/search/copy/repeat and delay write-back are not exempt. | Verified/partial (see test mapping) | NOT executed in this headless change (unverified; interactive export modal, progress bar/cancel buttons, output playback and native dialogs need a desktop session; headless real-ffmpeg tests skip if codecs/tools are absent). |
-| 10. Playback profiles / smart chapter skip / bookmarks | Profiles AND-match conditions with specificity/config-order tie-breaking, manual-only empty conditions, validated/clamped overrides that layer without mutating base config and restore cleanly, auto-match on load/first height/HDR stats unless pinned, cycle/capture/editor/duplicate/reorder/templates; chapter classification supports EN/CJK/word-boundary markers with Prompt/Auto-Skip/Off, dismiss/anti-loop state and final-outro watched/resume handling; timestamp and segment bookmarks persist in SQLite, jump/rename/delete/load-as-A-B, and export Anki TSV/CSV/Markdown atomically. | Verified/partial (see test mapping) | NOT executed in this headless change (unverified; profile editor/badges, skip pill, bookmark modal and export dialogs need a desktop session). |
-| 11. Sleep timer / watch stats / continue watching | Countdown presets/extend/cancel and EOF interception support Pause/Quit/Suspend/Lock actions, amber title-bar/HUD/context-menu indicators and safe non-fatal fallback when suspend/lock backends are unavailable; watch time accumulates only while playing (seek jumps ignored), Stats summary/reset works, and the Welcome Continue Watching shelf shows up to four resumable cards with title/progress/remaining and click-to-resume. | Verified/partial (see test mapping) | NOT executed in this headless change (unverified; live countdown UI, system suspend/lock integration, Stats layout and Welcome shelf interaction need a desktop session). |
+| 1. Advanced subtitle tools | Transcript sidebar follows the selected external or embedded subtitle track and supports live search, click-to-seek, copy-all and sentence repeat; manual encoding override reloads the selected subtitle and reparses the transcript; delay write-back shifts `.srt`/`.vtt`/`.ass`/`.ssa` atomically with encoding preservation and returns `sub-delay` to zero, refusing extracted cache/read-only/zero-cue targets; secondary subtitle position/scale style independently (secondary color/bold warn non-fatally on current libmpv 0.42 and are not enforceable); visibility, `sub-seek` cue navigation and preferred audio/subtitle languages work; online OpenSubtitles search/download resolves safely with bounded redirects/DNS/proxy fail-closed; synchronized lyrics load from sidecar/embedded/online/plain cache with offset controls only for synced lyrics. | Automated tests pass (see test mapping) | Not fully executed; partial live-session observations only (see Local manual verification record): rendered pixels/fonts, Transcript UI, Settings widgets, OpenSubtitles/LRCLIB network/API-key flows and secondary color/bold enforcement unverified. |
+| 2. Audio engine (EQ/crossfade/gapless/ReplayGain/channel mix) | Session-persistent 10-band ISO EQ with presets/custom presets, loudness normalization (`dynaudnorm`/`loudnorm`), channel mix (`Auto`/`StereoDownmix`/`Mono`/`NightMode`), ReplayGain mode/preamp, gapless modes (`Off`/`Weak`/`On`) and audio delay apply live and persist; crossfade ramps audio-only tracks and is bypassed for video, Repeat One and contiguous CUE tracks; CUE sheets expand into tracks with constrained seeks/restarts, track-relative timeline and seamless same-file switching; audio visualizer/analysis runs only for local audio when enabled and pauses/stops cleanly. | Automated tests pass (see test mapping) | Not fully executed; partial live-session observations only: PipeWire `mpv` sink-input and tagged-artwork metadata observed; audible EQ/crossfade/gapless/CUE smoothness, device switching and visualizer/backdrop visuals unverified. |
+| 3. Video transforms / crop / rotate / deinterlace | Per-file rotation (90/180/270), horizontal/vertical flip, aspect override, zoom/pan reset on load while session color adjustments persist; crop modes `Off`/`AutoDetect`/`2.35:1`/`16:9`/`4:3`/`Custom` apply through `@lumina_crop`, compose with flips and source-coordinate rotation, and reset per load; deinterlace `Off`/`Auto`/`On`; frame stepping while paused; chapters and A-B loop; screenshots (subtitles/video-only) write valid PNG/JPEG and report failures. | Automated tests pass (see test mapping) | Not fully executed; partial live-session observations only: visible rotation/flip/crop/deinterlace, frame-step smoothness, A-B UI, screenshot viewing and gesture input unverified. |
+| 4. HDR / tone mapping / color | All tone-mapping modes (`Auto`/`Clip`/`Hable`/`Reinhard`/`BT.2390`/`Spline`) serialize/apply with `hdr-compute-peak=auto`; color adjustments (brightness/contrast/saturation/gamma/hue) persist for the session; diagnostics/snapshot expose color/HDR transfer (`pq`/`hlg`), active deinterlace and tone mapping. macOS SDR-only v1 is a documented `Partial` progress gap, not an exemption. | Automated tests pass (see test mapping) | Not fully executed; partial live-session observations only: default EGL renderer used an NVIDIA SDR `Bgra8` FBO/PBO path; real HDR PQ/HLG content, display tone-mapping appearance and GPU HDR color output unverified (no HDR-capable display session; Linux EGL output is SDR Bgra8). |
+| 5. GLSL shaders / mpv-only filters | Shader stack applies `.glsl`/`.hook` files through `change-list glsl-shaders`, skips missing files with a non-fatal warning and exposes active count/presets; deband and motion interpolation toggle live; extra mpv options apply at startup with the safety blocklist rejecting core options with non-fatal warnings. Mobile is exempt only for the owner-approved mpv/GLSL filter carve-out with capability degradation. | Automated tests pass (see test mapping) | Not fully executed; partial live-session observations only: default EGL and forced software renderer launches logged the expected renderer; GPU shader visuals, preset-pill UI, software-renderer OSD hint and advanced-options restart behavior unverified. |
+| 6. Seek thumbnails | Hovering the seek bar shows a floating preview with timestamp, active chapter and nearest bookmark; local videos lazily render isolated `200x112` BGRA thumbnails with bucket quantization, coalescing, cache/LRU eviction and clean shutdown; network/audio sources skip thumbnails and show timestamp/chapter pill; toggle respects `seek_thumbnails`. | Automated tests pass (see test mapping) | Not fully executed; partial live-session observations only: interactive hover card, chapter/bookmark marker alignment, smooth hover scrolling and GPU image cleanup unverified. |
+| 7. Danmaku | Bilibili XML and simple JSON danmaku parse with UTF-8/GB18030 and XML entity handling; sidecar `<video-stem>.xml`, manual picker and drag/drop load danmaku; deterministic anti-overlap lane layout for scrolling and top/bottom fixed comments honors opacity, font scale, region, scroll duration and keyword blocklist; disabled/empty/paused overlays do no work. | Automated tests pass (see test mapping) | Not fully executed; partial live-session observations only: rendered overlay motion/legibility, manual picker/drag-drop XML and Settings controls unverified. |
+| 8. yt-dlp stream resolution | Direct HTTP/HTTPS/HLS/RTSP/RTMP works without yt-dlp; configured/PATH yt-dlp detection, quality presets, proxy/User-Agent/Referer/headers (private owner-only config file, never argv/logs) and async bounded playlist resolution produce titled/duration queue items; stream-quality changes reload active URI at current position preserving paused state, CUE title/range and clearing stale metadata; mobile yt-dlp resolution is exempt with capability degradation and direct URLs still required. | Automated tests pass (see test mapping) | Not fully executed; partial live-session observations only: local loopback HTTP playback/seek via MPRIS OpenUri observed; external HTTPS/HLS/yt-dlp playlists (yt-dlp absent), resolver UX and network settings masking unverified. |
+| 9. ffmpeg export / contact sheets / subtitle burn-in / embedded transcript extraction | Copy MKV, audio-only MKA, H.264 MP4, GIF and WebP exports stream progress, honor cooperative cancel/bounded timeout, reserve output atomically and never clobber existing files; burn-in supports external/embedded text subtitles, delay, encoding, styles, ASS override and bilingual secondary tracks; contact sheets render 3x3/4x4/5x5 PNGs with headers/timestamps; embedded transcript extraction uses deterministic cache, atomic publication, cancellation and stale-generation rejection. Mobile ffmpeg CLI features are exempt with capability degradation; external transcript parsing/search/copy/repeat and delay write-back are not exempt. | Automated tests pass (see test mapping) | Not fully executed; partial live-session observations only: interactive Export modal/progress/cancel, contact-sheet preview/open, native dialogs, exported-clip playback and GUI burn-in visual comparison unverified (headless real-ffmpeg tests passed; ffmpeg had libx264/libwebp/gif/aac). |
+| 10. Playback profiles / smart chapter skip / bookmarks | Profiles AND-match conditions with specificity/config-order tie-breaking, manual-only empty conditions, validated/clamped overrides that layer without mutating base config and restore cleanly, auto-match on load/first height/HDR stats unless pinned, cycle/capture/editor/duplicate/reorder/templates; chapter classification supports EN/CJK/word-boundary markers with Prompt/Auto-Skip/Off, dismiss/anti-loop state and final-outro watched/resume handling; timestamp and segment bookmarks persist in SQLite, jump/rename/delete/load-as-A-B, and export Anki TSV/CSV/Markdown atomically. | Automated tests pass (see test mapping) | Not fully executed; partial live-session observations only: profile editor/badges, skip pill, bookmark modal/edit/rename and native export dialogs unverified. |
+| 11. Sleep timer / watch stats / continue watching | Countdown presets/extend/cancel and EOF interception support Pause/Quit/Suspend/Lock actions, amber title-bar/HUD/context-menu indicators and safe non-fatal fallback when suspend/lock backends are unavailable; watch time accumulates only while playing (seek jumps ignored), Stats summary/reset works, and the Welcome Continue Watching shelf shows up to four resumable cards with title/progress/remaining and click-to-resume. | Automated tests pass (see test mapping) | Not fully executed; partial live-session observations only: live countdown UI, HUD/context-menu sleep controls, Stats layout/reset confirmation, Welcome shelf interaction and real system suspend/lock unverified (real suspend/lock intentionally NOT triggered). |
 
 Cross-cutting P3 feature surfaces in `docs/FEATURES.md` that are mapped into the groups or listed
 separately below: synchronized lyrics/online LRC/plain cache, CUE sheet multi-track playback and
@@ -359,7 +364,7 @@ flow, LRCLIB network fetch and lyrics toolbar interactions are manual and not ex
   `audiophile_replaygain_gapless_eq_and_channel_mix_apply_cleanly`,
   `crossfade_gain_scales_volume_without_spurious_volume_events`,
   `phase5_av_controls_subtitle_styling_normalization_and_audio_devices`,
-  `phase_6_shaders_enhancements_visibility_sub_seek_languages_and_stats`,
+  `phase6_shaders_enhancements_visibility_sub_seek_languages_and_stats`,
   `same_file_cue_style_seeks_resume_without_reloading`,
   `visualizer_analysis_tracks_enabled_flag_while_playing_audio`,
   `audio_only_file_reports_no_video_and_produces_no_frames`,
@@ -883,29 +888,31 @@ cards/progress/click behavior and tray integration are manual and not executed h
 
 ## Commands verified and test-run boundaries
 
-Existing evidence on `main` at baseline commit `e182583` (Linux CI `CI` run `50341567137`,
-Ubuntu 24.04, `ffmpeg`/libmpv/dbus installed by CI setup) includes
-`cargo test --workspace --locked`, which runs the core/UI/backend/platform tests cited above
-(including real-ffmpeg tests when codecs are present). This docs-only W0 change did not modify
-tests and did not rerun Linux suites on its Windows host; the only local checks performed are
-`git diff --check` and the repository documentation/format checks available for docs-only changes.
-To reproduce the Linux P3 automated contract from the repository root on Linux:
+Existing evidence was produced on a Linux reference host at baseline commit
+`8d85e37d81e19fbcfc397960f42bf276817e9de6` (2026-12-19, `ffmpeg` with libx264/libwebp, libmpv
+0.42.0, dbus-daemon) with all commands below exiting 0:
 
 ```bash
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test -p lumina-core --lib --locked
 cargo test -p lumina-backend-mpv --lib --locked
 cargo test -p lumina-backend-mpv --test headless_playback --locked -- --nocapture
+LUMINA_RENDERER=sw cargo test -p lumina-backend-mpv --test headless_playback --locked -- --nocapture
 cargo test -p lumina-ui --lib --locked
 cargo test -p lumina-platform --lib --locked
 cargo test --workspace --locked
 git diff --check
 ```
 
-Headless `ffmpeg` tests skip cleanly when `ffmpeg`/`libx264`/`libwebp` is unavailable; report
-skips rather than treating them as passes. Mobile device/simulator/HAP runtime, Windows/macOS
-runtime and Linux interactive desktop behavior are unverified by these commands.
+Results: `lumina-core` lib 587 passed; `lumina-backend-mpv` lib 93 passed; `headless_playback` 36
+passed in both default EGL and forced software-renderer runs; `lumina-ui` lib 278 passed, 2
+intentional ignored asset-regeneration tests; `lumina-platform` lib 168 passed; workspace 1509
+passed, 0 failed, 2 intentional ignored. No skips occurred on this host. Historical W0 baseline
+was `e18258358ee7daeba3a63639dc74dafd9279f93f` (CI run `50341567137`). Headless `ffmpeg` tests
+skip cleanly when `ffmpeg`/`libx264`/`libwebp` is unavailable; report skips rather than treating
+them as passes. Mobile device/simulator/HAP runtime, Windows/macOS runtime and Linux interactive
+desktop behavior are unverified by these commands.
 
 ## Manual P3 acceptance checklist
 
@@ -946,9 +953,10 @@ or the packaged binary from `dist/`).
    all copies matching cues in subtitle order. Select an embedded text subtitle track (for example
    an MKV with two embedded subtitles) and verify the Extract embedded transcript action and
    extracted document states; bitmap tracks show an unsupported state.
-2. In Settings → Subtitles, change secondary subtitle color/position/scale/bold, subtitle
-   visibility/`U`, cue navigation `Ctrl+Left`/`Ctrl+Right`, preferred languages and manual
-   encoding override; confirm live visual changes and a clean restart. Adjust delay with `Z`/`X`
+2. In Settings → Subtitles, change primary subtitle style and secondary subtitle position/scale
+   (secondary color/bold warn non-fatally on current libmpv 0.42), subtitle visibility/`U`, cue
+   navigation `Ctrl+Left`/`Ctrl+Right`, preferred languages and manual encoding override; confirm
+   live visual changes and a clean restart. Adjust delay with `Z`/`X`
    and use Write Delay to Subtitle File on an `.srt`/`.vtt`/`.ass` sidecar: expected atomic
    timestamp shift, reload, `sub-delay` returns to zero, and a read-only/extracted-cache/zero-cue
    target is refused with a localized message.
@@ -1065,6 +1073,36 @@ or the packaged binary from `dist/`).
    favorites/bookmarks/Top 5 values, reset confirmation and reset result; exit and relaunch, then
    verify Welcome Continue Watching shows up to four clickable resume cards with progress and
    remaining duration.
+
+## Local manual verification record (2026-12-19, GNOME Wayland/Mutter)
+
+Environment: Arch Linux x86_64; live GNOME/Mutter Wayland (`DISPLAY=:0`,
+`WAYLAND_DISPLAY=wayland-0`), NVIDIA RTX 3050/Intel GPUs, libmpv 0.42.0, ffmpeg
+(libx264/libwebp/gif/aac), dbus-daemon, PipeWire-Pulse; `yt-dlp`, `playerctl`, `niri` and a
+StatusNotifier tray watcher host were absent. The release binary was launched with isolated
+`LUMINA_CONFIG_DIR`/`LUMINA_DATA_DIR`/`LUMINA_SOCKET`; evidence logs/sessions are under
+`/tmp/anchor-linux-verify/manual/session{1..5}/` and `/tmp/anchor-linux-verify/logs/`. The full
+P1/P2 observations are recorded in `docs/LINUX_P1_ACCEPTANCE.md` and
+`docs/LINUX_P2_ACCEPTANCE.md`.
+
+P3-relevant observations from the running app:
+
+- Default renderer logged `renderer="EGL/OpenGL (FBO + double PBO)"` with OpenGL 3.3.0 on the
+  NVIDIA RTX 3050 and continuous frame publication; `LUMINA_RENDERER=sw` logged
+  `Software (libmpv SW)` and played/quit cleanly.
+- Local file, tagged audio, local HTTP loopback and queue playback worked through MPRIS/CLI with
+  active PipeWire `mpv` sink-input, metadata/artwork publication and clean shutdown. No audible
+  quality, GPU-shader/HDR visuals, subtitle rendering or export GUI was observed.
+- Local libmpv 0.42 startup warns (non-fatally) that `secondary-sub-color`/`secondary-sub-bold`
+  are unavailable and logs deprecated `video-aspect-override`/missing `@lumina_eq`/`@lumina_norm`
+  filter labels; playback and styling commands continued without backend failure.
+- Not executed/observed: real hardware decode (VA-API/NVDEC/Vulkan), HDR PQ/HLG appearance or
+  display tone mapping, GPU shader visual effect, rendered subtitle/danmaku/thumbnail pixels, video
+  transforms/crop/deinterlace/screenshot visuals, external HTTPS/HLS/yt-dlp/OpenSubtitles/LRCLIB,
+  Export modal/contact-sheet UI, profile/skip-pill/bookmark dialogs, sleep-timer/stats/Welcome UI,
+  real suspend/lock (intentionally not triggered), desktop shell media widget/hardware media keys,
+  and compositor/window/mouse/keyboard interactions (no screenshot or synthetic-input capability
+  was available to this worker).
 
 ## Known automated coverage gaps and platform comparison notes
 
