@@ -253,6 +253,12 @@ impl FromStr for UiFeature {
 }
 
 /// Typed hardware-decoding mode mirroring `lumina_core::HwDecMode`.
+///
+/// Canonical identifiers match `HwDecMode::as_str` (`auto-safe`, `vaapi`,
+/// `nvdec`, `vulkan`, `videotoolbox`, `d3d11va`, `off`). Parsing also accepts
+/// the same aliases as the core mirror, trimmed, case-insensitive and with
+/// underscores normalized to hyphens; old six-mode payloads keep parsing
+/// unchanged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum UiHwDecMode {
     /// Let the platform pick a safe hardware path with software fallback.
@@ -266,18 +272,22 @@ pub enum UiHwDecMode {
     Vulkan,
     /// Apple VideoToolbox copy-back mode.
     VideoToolbox,
+    /// Microsoft Direct3D 11 Video Acceleration copy-back mode (mirrors
+    /// `lumina_core::HwDecMode::D3d11va`).
+    D3d11va,
     /// Software decoding only.
     Off,
 }
 
 impl UiHwDecMode {
     /// All modes in canonical T2 menu order.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::AutoSafe,
         Self::VaApi,
         Self::NvDec,
         Self::Vulkan,
         Self::VideoToolbox,
+        Self::D3d11va,
         Self::Off,
     ];
 
@@ -289,6 +299,7 @@ impl UiHwDecMode {
             Self::NvDec => "nvdec",
             Self::Vulkan => "vulkan",
             Self::VideoToolbox => "videotoolbox",
+            Self::D3d11va => "d3d11va",
             Self::Off => "off",
         }
     }
@@ -313,9 +324,10 @@ impl FromStr for UiHwDecMode {
             "videotoolbox" | "videotoolbox-copy" | "vt" | "vtb" | "h264-videotoolbox" => {
                 Ok(Self::VideoToolbox)
             }
+            "d3d11va" | "d3d11va-copy" | "d3d11" | "d3d11-va" => Ok(Self::D3d11va),
             "off" | "no" | "none" | "sw" | "software" => Ok(Self::Off),
             other => Err(format!(
-                "unknown hwdec mode '{other}' (expected auto-safe, vaapi, nvdec, vulkan, videotoolbox or off)"
+                "unknown hwdec mode '{other}' (expected auto-safe, vaapi, nvdec, vulkan, videotoolbox, d3d11va or off)"
             )),
         }
     }
@@ -1980,6 +1992,190 @@ mod tests {
         assert_eq!((snapshot.volume_min, snapshot.volume_max), (0.0, 100.0));
         assert_eq!((snapshot.speed_min, snapshot.speed_max), (0.5, 2.0));
         assert_eq!(snapshot.revision, 3);
+    }
+
+    #[test]
+    fn hwdec_modes_canonical_order_strings_and_aliases_match_core() {
+        assert_eq!(
+            UiHwDecMode::ALL
+                .iter()
+                .map(|mode| mode.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "auto-safe",
+                "vaapi",
+                "nvdec",
+                "vulkan",
+                "videotoolbox",
+                "d3d11va",
+                "off",
+            ]
+        );
+        let d3d11va_index = UiHwDecMode::ALL
+            .iter()
+            .position(|mode| *mode == UiHwDecMode::D3d11va)
+            .expect("D3d11va must be in ALL");
+        let off_index = UiHwDecMode::ALL
+            .iter()
+            .position(|mode| *mode == UiHwDecMode::Off)
+            .expect("Off must be in ALL");
+        assert_eq!(d3d11va_index + 1, off_index);
+        assert_eq!(UiHwDecMode::D3d11va.as_str(), "d3d11va");
+        assert_eq!(UiHwDecMode::D3d11va.to_string(), "d3d11va");
+
+        for mode in UiHwDecMode::ALL {
+            assert_eq!(mode.as_str().parse::<UiHwDecMode>().unwrap(), mode);
+            assert_eq!(format!("{mode}").parse::<UiHwDecMode>().unwrap(), mode);
+        }
+        for (raw, mode) in [
+            ("auto", UiHwDecMode::AutoSafe),
+            ("auto_safe", UiHwDecMode::AutoSafe),
+            ("va-api", UiHwDecMode::VaApi),
+            ("vaapi-copy", UiHwDecMode::VaApi),
+            ("cuda", UiHwDecMode::NvDec),
+            ("vulkan-video", UiHwDecMode::Vulkan),
+            ("vt", UiHwDecMode::VideoToolbox),
+            ("h264-videotoolbox", UiHwDecMode::VideoToolbox),
+            ("d3d11va", UiHwDecMode::D3d11va),
+            ("d3d11va-copy", UiHwDecMode::D3d11va),
+            ("d3d11va_copy", UiHwDecMode::D3d11va),
+            ("D3D11VA", UiHwDecMode::D3d11va),
+            ("D3D11VA-COPY", UiHwDecMode::D3d11va),
+            ("d3d11", UiHwDecMode::D3d11va),
+            ("d3d11_va", UiHwDecMode::D3d11va),
+            (" D3d11-Va ", UiHwDecMode::D3d11va),
+            ("no", UiHwDecMode::Off),
+            ("software", UiHwDecMode::Off),
+        ] {
+            assert_eq!(raw.parse::<UiHwDecMode>().unwrap(), mode, "alias {raw:?}");
+        }
+        let unknown = "metal".parse::<UiHwDecMode>().unwrap_err();
+        assert_eq!(
+            unknown,
+            "unknown hwdec mode 'metal' (expected auto-safe, vaapi, nvdec, vulkan, videotoolbox, d3d11va or off)"
+        );
+        assert!("metal".parse::<UiHwDecMode>().is_err());
+        assert!("".parse::<UiHwDecMode>().is_err());
+    }
+
+    #[test]
+    fn old_six_mode_payloads_stay_compatible_and_d3d11va_capabilities_work() {
+        // Payloads produced before D3d11va existed parse with the same modes
+        // and never gain D3d11va support implicitly.
+        let legacy = UiCapabilitySnapshot::from_parts(
+            ["local_path_source"],
+            ["auto-safe", "videotoolbox", "off"],
+            0.0,
+            150.0,
+            0.25,
+            4.0,
+            2,
+        );
+        assert_eq!(
+            legacy.hwdec_modes,
+            vec![
+                UiHwDecMode::AutoSafe,
+                UiHwDecMode::VideoToolbox,
+                UiHwDecMode::Off,
+            ]
+        );
+        assert!(legacy.supports_hwdec_mode(UiHwDecMode::AutoSafe));
+        assert!(legacy.supports_hwdec_mode(UiHwDecMode::VideoToolbox));
+        assert!(legacy.supports_hwdec_mode(UiHwDecMode::Off));
+        assert!(!legacy.supports_hwdec_mode(UiHwDecMode::D3d11va));
+        assert_eq!(
+            legacy.resolve_hwdec_mode(UiHwDecMode::D3d11va),
+            UiHwDecMode::AutoSafe
+        );
+
+        // Alias strings parse and deduplicate in canonical ALL order with
+        // D3d11va immediately before Off.
+        let with_d3d = UiCapabilitySnapshot::from_parts(
+            std::iter::empty::<&str>(),
+            ["off", "D3D11VA_COPY", "d3d11", "auto-safe", "off"],
+            0.0,
+            150.0,
+            0.25,
+            4.0,
+            0,
+        );
+        assert_eq!(
+            with_d3d.hwdec_modes,
+            vec![
+                UiHwDecMode::AutoSafe,
+                UiHwDecMode::D3d11va,
+                UiHwDecMode::Off,
+            ]
+        );
+        assert!(with_d3d.supports_hwdec_mode(UiHwDecMode::D3d11va));
+        assert!(!with_d3d.supports_hwdec_mode(UiHwDecMode::VaApi));
+        assert_eq!(
+            with_d3d.effective_hwdec_modes(),
+            vec![
+                UiHwDecMode::AutoSafe,
+                UiHwDecMode::D3d11va,
+                UiHwDecMode::Off,
+            ]
+        );
+        assert_eq!(
+            with_d3d.resolve_hwdec_mode(UiHwDecMode::D3d11va),
+            UiHwDecMode::D3d11va
+        );
+        assert_eq!(
+            with_d3d.resolve_hwdec_mode(UiHwDecMode::VaApi),
+            UiHwDecMode::AutoSafe
+        );
+        assert!(with_d3d.supports_command(&UiCommand::SetHwDecMode(UiHwDecMode::D3d11va)));
+        let normalized = with_d3d.normalize_command(&UiCommand::SetHwDecMode(UiHwDecMode::D3d11va));
+        assert_eq!(
+            normalized.normalized().unwrap().hwdec_mode,
+            Some(UiHwDecMode::D3d11va)
+        );
+        let rejected = legacy.normalize_command(&UiCommand::SetHwDecMode(UiHwDecMode::D3d11va));
+        assert!(matches!(
+            rejected,
+            UiCommandResolution::Unsupported(UiCommandRejection::UnsupportedHwDecMode(
+                UiHwDecMode::D3d11va
+            ))
+        ));
+
+        // Unknown strings remain safely ignored by from_parts and forward
+        // compatible without panicking.
+        let with_unknown = UiCapabilitySnapshot::from_parts(
+            std::iter::empty::<&str>(),
+            ["d3d11va", "future-hwdec-mode", "off"],
+            0.0,
+            150.0,
+            0.25,
+            4.0,
+            0,
+        );
+        assert_eq!(
+            with_unknown.hwdec_modes,
+            vec![UiHwDecMode::D3d11va, UiHwDecMode::Off]
+        );
+
+        // Sanitizing manual hwdec lists keeps canonical order with D3d11va
+        // before Off.
+        let sanitized = UiCapabilitySnapshot {
+            hwdec_modes: vec![
+                UiHwDecMode::Off,
+                UiHwDecMode::D3d11va,
+                UiHwDecMode::AutoSafe,
+                UiHwDecMode::D3d11va,
+            ],
+            ..UiCapabilitySnapshot::default()
+        }
+        .sanitized();
+        assert_eq!(
+            sanitized.hwdec_modes,
+            vec![
+                UiHwDecMode::AutoSafe,
+                UiHwDecMode::D3d11va,
+                UiHwDecMode::Off,
+            ]
+        );
+        assert_eq!(UiHwDecMode::ALL.len(), 7);
     }
 
     #[test]

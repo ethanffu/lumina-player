@@ -278,7 +278,10 @@ pub struct UiMobileCapabilitiesWire {
     /// `UiCapabilitySnapshot::unknown_features` on decode and re-emitted
     /// separately to match existing Android/OHOS payloads.
     pub unknown_features: Vec<String>,
-    /// Raw hardware-decoding mode identifiers.
+    /// Raw hardware-decoding mode identifiers parsed from the wire payload.
+    /// Accepted canonical ids match [`crate::UiHwDecMode::as_str`] (`auto-safe`,
+    /// `vaapi`, `nvdec`, `vulkan`, `videotoolbox`, `d3d11va`, `off`) plus core
+    /// aliases; canonicalization happens in [`Self::to_view`] and encoding.
     pub hwdec_modes: Vec<String>,
     /// Minimum volume percentage.
     pub volume_min: f64,
@@ -365,8 +368,9 @@ impl UiMobileCapabilitiesWire {
     /// Parse into a sanitized combined capability view.
     ///
     /// T2/parity feature strings are parsed forward-compatibly (unknown strings
-    /// are preserved), hwdec aliases are parsed, invalid numeric bounds are
-    /// clamped/defaulted by [`UiCapabilitySnapshot::from_parts`], and all
+    /// are preserved), hwdec aliases (including the `d3d11va` family) are
+    /// parsed while unknown mode strings are safely ignored, invalid numeric
+    /// bounds are clamped/defaulted by [`UiCapabilitySnapshot::from_parts`], and all
     /// parity/P2/P3 flags default to off/false.
     pub fn to_view(&self) -> UiP2P3CapabilityView {
         let base = UiCapabilitySnapshot::from_parts(
@@ -1101,6 +1105,151 @@ mod tests {
         assert!(roundtrip_json.contains("future_parity_feature"));
         assert!(roundtrip_json.contains("volume_min"));
         assert!(roundtrip_json.contains("videotoolbox"));
+    }
+
+    #[test]
+    fn wire_hwdec_modes_include_d3d11va_aliases_and_stay_backward_compatible() {
+        let schema_text = include_str!("../docs/mobile-p2p3-ffi-schema.json");
+        let schema = JsonValue::parse(schema_text).expect("schema must be valid JSON");
+        let defs = schema
+            .as_object()
+            .unwrap()
+            .get("$defs")
+            .unwrap()
+            .as_object()
+            .unwrap();
+        let mut canonical_modes_it = UiHwDecMode::ALL.iter().map(|mode| mode.as_str());
+        assert_eq!(
+            canonical_modes_it.by_ref().collect::<Vec<_>>(),
+            vec![
+                "auto-safe",
+                "vaapi",
+                "nvdec",
+                "vulkan",
+                "videotoolbox",
+                "d3d11va",
+                "off",
+            ]
+        );
+        let modes_items = defs
+            .get("UiCapabilitySnapshot")
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .get("properties")
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .get("hwdec_modes")
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .get("items")
+            .unwrap()
+            .as_object()
+            .unwrap();
+        let schema_examples = modes_items
+            .get("examples")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            schema_examples,
+            UiHwDecMode::ALL.map(|mode| mode.as_str()).to_vec()
+        );
+        assert!(schema_text.contains("d3d11va"));
+
+        let payload = r#"{
+            "uiCapabilities": {
+                "features": ["external_subtitles"],
+                "hwdec_modes": [
+                    "off",
+                    "D3D11VA_COPY",
+                    "d3d11",
+                    "auto-safe",
+                    "unknown-mode"
+                ],
+                "volume_min": 0,
+                "volume_max": 150,
+                "speed_min": 0.25,
+                "speed_max": 4.0,
+                "revision": 1
+            }
+        }"#;
+        let wire = UiMobileCapabilitiesWire::from_json_str(payload).unwrap();
+        assert!(wire.hwdec_modes.iter().any(|mode| mode == "D3D11VA_COPY"));
+        let view = wire.to_view();
+        assert_eq!(
+            view.core.hwdec_modes,
+            vec![
+                UiHwDecMode::AutoSafe,
+                UiHwDecMode::D3d11va,
+                UiHwDecMode::Off,
+            ]
+        );
+        assert!(view.core.supports_hwdec_mode(UiHwDecMode::D3d11va));
+        assert!(!view.core.supports_hwdec_mode(UiHwDecMode::VaApi));
+        assert_eq!(
+            view.core.resolve_hwdec_mode(UiHwDecMode::VaApi),
+            UiHwDecMode::AutoSafe
+        );
+
+        let normalized = UiMobileCapabilitiesWire::from_view(&view);
+        assert_eq!(
+            normalized.hwdec_modes,
+            vec![
+                "auto-safe".to_string(),
+                "d3d11va".to_string(),
+                "off".to_string()
+            ]
+        );
+        for naming in [UiWireNaming::SnakeCase, UiWireNaming::CamelCase] {
+            let json_text = wire.to_json_string(naming);
+            // Existing `uiCapabilities` keys stay snake_case for every bridge.
+            assert!(json_text.contains("\"hwdec_modes\":[\"auto-safe\",\"d3d11va\",\"off\"]"));
+            assert!(!json_text.contains("unknown-mode"));
+            let reparsed = UiMobileCapabilitiesWire::from_json_str(&json_text).unwrap();
+            assert_eq!(reparsed.to_view(), view);
+        }
+
+        // Old six-mode payload without D3d11va keeps parsing to the same modes
+        // and remains compatible with existing readers/encoders.
+        let legacy_payload = r#"{
+            "uiCapabilities": {
+                "hwdec_modes": ["auto-safe", "videotoolbox", "off"]
+            }
+        }"#;
+        let legacy_wire = UiMobileCapabilitiesWire::from_json_str(legacy_payload).unwrap();
+        let legacy_view = legacy_wire.to_view();
+        assert_eq!(
+            legacy_view.core.hwdec_modes,
+            vec![
+                UiHwDecMode::AutoSafe,
+                UiHwDecMode::VideoToolbox,
+                UiHwDecMode::Off,
+            ]
+        );
+        assert!(!legacy_view.core.supports_hwdec_mode(UiHwDecMode::D3d11va));
+        let legacy_json = legacy_wire.to_json_string(UiWireNaming::SnakeCase);
+        assert!(legacy_json.contains("\"hwdec_modes\":[\"auto-safe\",\"videotoolbox\",\"off\"]"));
+        assert!(!legacy_json.contains("d3d11va"));
+
+        // Malformed hwdec wire values still return structured errors safely.
+        assert!(
+            UiMobileCapabilitiesWire::from_json_str(
+                r#"{"uiCapabilities": {"hwdec_modes": "d3d11va"}}"#
+            )
+            .is_err()
+        );
+        assert!(
+            UiMobileCapabilitiesWire::from_json_str(
+                r#"{"uiCapabilities": {"hwdec_modes": [123]}}"#
+            )
+            .is_err()
+        );
     }
 
     #[test]
