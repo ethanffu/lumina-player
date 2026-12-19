@@ -101,7 +101,7 @@ Design invariants:
 - **Kotlin/Compose is the Android UI.** GPUI (`lumina-ui`) is desktop-only and
   is not reused on Android. User-visible strings are resource-based
   (`res/values/strings.xml`, English first); reconciliation with
-  `lumina-ui::i18n` goes through Compass later, matching the OHOS precedent.
+  `lumina-ui::i18n` goes through Helm -> Prism later, matching the OHOS precedent.
 - **Rust owns playback core state; the Android shell owns Android content
   storage.** `PlaybackController`, `Config::load_from`, `LibraryDb::open`, and
   playback queue/history/metadata stay in `lumina-core`. The JNI bridge passes
@@ -1141,7 +1141,7 @@ and Helm's W2 scope addition:
       F-Droid NDK/Rust build support; no signing material or release workflow
       exists.
 - [ ] **i18n reconciliation** of Android `strings.xml` with `lumina-ui::i18n`
-      (English-only P1 strings; shared i18n work goes through Compass).
+      (English-only P1 strings; shared i18n work goes through Helm -> Prism).
 
 ### W-A2 P2-specific UNVERIFIED items
 
@@ -1180,7 +1180,7 @@ and Helm's W2 scope addition:
   from the Android-built `.so`, disabled/explained exemption card rendering,
   and JNI runtime behavior without an emulator/device.
 
-## 11. Pending shared-layer steps (owner: Compass / Beacon / Anchor / Helm)
+## 11. Pending shared-layer steps (owner: Compass / Prism / Beacon / Anchor / Helm)
 
 - **Compass / Keel:** workspace membership for the Android crates and
   `lumina-mobile-core` has landed on `main`. Pending P2 shared-layer gaps

@@ -79,8 +79,9 @@ Linux-owned tests added or strengthened for P1:
     volume/speed state, then `shutdown()` and reopens the database to assert the saved queue and
     cursor.
 
-Existing shared tests that cover the same P1 items (read-only references; owner Compass unless
-noted):
+Existing shared tests that cover the same P1 items (read-only references; owners Compass for
+core/platform/app/root manifests, Prism for shared UI, Chord for the shared playback engine,
+Anchor for Linux platform/EGL/headless-playback tests and Beacon for shared CI/docs unless noted):
 
 - Item 1 (open file/URL):
   - `crates/lumina-platform/src/lib.rs`: `source_from_arg_handles_paths_and_uris`,
@@ -320,10 +321,10 @@ Launch the app in another terminal with the same exported `LUMINA_CONFIG_DIR` / 
   not covered headlessly because tests force `ao=null`; covered by manual items 2–3.
 - Real compositor fullscreen behavior in `crates/lumina-ui/src/player/actions.rs::action_toggle_fullscreen`
   (GPUI `Window::toggle_fullscreen`) has only pure helper tests; a window-level GPUI test is
-  Compass-owned. Covered by manual item 5.
+  Prism-owned. Covered by manual item 5.
 - Settings UI save/apply wiring in `crates/lumina-ui/src/modals/settings.rs` and the Open URL modal
   flow in `crates/lumina-ui/src/player/actions.rs` are not widget-tested; proposed UI-level tests
-  belong to Compass. Core config/controller tests and the new Linux acceptance test cover the
+  belong to Prism. Core config/controller tests and the new Linux acceptance test cover the
   persistence and command paths.
 - The shared Linux manual verification checklist is in Beacon-owned `docs/TESTING.md`; a cross-link
   to this Linux-owned P1 checklist requires a Beacon change (reported separately).

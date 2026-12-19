@@ -11,7 +11,14 @@ OHOS, mobile-core, Windows and macOS paths as existing and keep only genuinely f
 planned; updated 2026-12-18 (Item 5) to add active module leads Prism (shared UI,
 `crates/lumina-ui/**`) and Chord (shared `lumina-backend-mpv` core), moving those paths out of
 Compass ownership while Compass retains `lumina-core`, the `lumina-platform` façade,
-`lumina-app`, root manifests, interface contracts and icons.
+`lumina-app`, root manifests, interface contracts and icons; refreshed 2026-12-19 against current
+`main` `4bd2cea` (PRs through #151) to record landed `docs/OHOS.md` (Lantern), Windows/macOS
+platform renderers, macOS menu bar/notifications/native power wiring, `HwDecMode::D3d11va`, the
+iOS simulator LuminaCoreKit XCTest in `cross-platform.yml`, Beacon-owned living
+`docs/VERIFICATION.md`, and explicit root-manifest, shared engine, app and Linux packaging
+ownership.
+
+Current baseline: `main` `4bd2cea` (2026-12-19).
 
 This document records who writes each path and the shared contracts that platform work must
 respect. Paths marked **planned** do not exist yet; they describe the agreed location for future
@@ -25,17 +32,22 @@ shared `lumina-backend-mpv` core; and Beacon writes shared CI workflows and shar
 ### Compass — shared core, platform façade, app and contracts (sole writer)
 
 - `crates/lumina-core/**` — all shared core, including `backend.rs` (`PlaybackBackend`,
-  `HwDecMode` and future capability work), `playlist.rs`/`backend.rs` path and URI helpers,
-  `process.rs`, `config.rs`, storage and tests.
+  `HwDecMode` including `D3d11va`, and future capability work), `playlist.rs`/`backend.rs` path
+  and URI helpers, `process.rs`, `config.rs`, storage and tests.
 - `crates/lumina-platform/` shared façade: `Cargo.toml`, `src/lib.rs` (`PlatformBridge`,
   `PlatformCommand`, `PlatformError`), `src/dialog.rs`, `src/power.rs`, `src/ipc.rs` (shared
   protocol and Unix transport), and future `cfg` wiring/transport changes.
-- `crates/lumina-app/src/main.rs` — shared startup, CLI and platform wiring; Compass adds `cfg`
-  arms and `mod` declarations. Platform owners may add new modules under
-  `crates/lumina-app/src/<os>.rs` or `src/platform/<os>.rs` by agreement.
-- `crates/lumina-app/Cargo.toml` — Compass owns, except Anchor's scoped packaging exception
-  below.
-- Root `Cargo.toml`, `Cargo.lock`, `.cargo/**`.
+- `crates/lumina-app` — shared entry and wiring: `src/main.rs` (startup, CLI and platform
+  wiring) plus Compass-owned shared manifest/build files; Compass adds `cfg` arms and `mod`
+  declarations. Tiller owns the landed `crates/lumina-app/src/macos.rs`; dedicated Windows app
+  paths (`crates/lumina-app/src/windows.rs` / `src/platform/windows/**`) are **planned** under
+  Rudder. Any new app platform path is added by agreement, with the platform owner writing its
+  owned path and Compass wiring the shared `mod`/`cfg` declaration in `src/main.rs`.
+- `crates/lumina-app/Cargo.toml` — Compass owns, except Anchor's scoped Linux metadata exception
+  documented below.
+- Root `Cargo.toml`, `Cargo.lock`, workspace membership and `.cargo/**` — Compass owns; platform
+  bots route root-manifest, workspace-membership, lockfile or `.cargo/**` changes via Helm ->
+  Compass.
 - Shared interface contracts (source-level types and behavior documented below).
 - `assets/icons/**`.
 
@@ -48,8 +60,11 @@ shared `lumina-backend-mpv` core; and Beacon writes shared CI workflows and shar
 
 - `crates/lumina-backend-mpv/**` shared core: `Cargo.toml`, `src/lib.rs`, `src/frame.rs`,
   `src/engine/**`, `src/thumbnail.rs`, `src/video_probe.rs`, `src/renderer_sw.rs`
-  (cross-platform software fallback). Shared playback-engine changes go via Helm -> Chord;
-  Anchor keeps `src/renderer_egl.rs`, `src/analysis.rs` and `tests/headless_playback.rs`.
+  (cross-platform software fallback). Shared playback-engine changes go via Helm -> Chord. The
+  remaining engine files have non-overlapping platform ownership: Anchor owns
+  `src/renderer_egl.rs`, `src/analysis.rs` and `tests/headless_playback.rs`; Rudder owns
+  `src/renderer_windows.rs`; Tiller owns `src/renderer_macos.rs`; any other platform-specific
+  renderer files belong to their platform owner.
 
 ### Beacon — CI, quality gates and shared documentation (sole writer)
 
@@ -62,8 +77,9 @@ shared `lumina-backend-mpv` core; and Beacon writes shared CI workflows and shar
   `windows-latest` compile check, macOS `macos-15` compile check plus headless
   software-renderer tests for `lumina-platform` and `lumina-backend-mpv`, `windows-test`
   running `lumina-platform` tests on `windows-latest`, and `ios-simulator` on `macos-15` running
-  host format/locked Clippy/tests for `lumina-backend-ios` and `lumina-ios-bridge` plus an
-  unsigned `xcodebuild` simulator build with `CODE_SIGNING_ALLOWED=NO`),
+  host format/locked Clippy/tests for `lumina-backend-ios` and `lumina-ios-bridge`, an unsigned
+  `xcodebuild` simulator build with `CODE_SIGNING_ALLOWED=NO`, and the unsigned LuminaCoreKit
+  SwiftPM XCTest on an iOS simulator landed in PR #119),
   `.github/workflows/ohos.yml` (unsigned Ubuntu 24.04 OHOS `aarch64-unknown-linux-ohos` cargo check over `lumina-core`,
   `lumina-backend-ohos` and `lumina-ohos-bridge` with an extensible `CRATES` list, plus an
   unsigned ArkTS/HAP build job that builds `lumina-ohos-bridge`, runs `ohpm install --all` and
@@ -85,15 +101,17 @@ shared `lumina-backend-mpv` core; and Beacon writes shared CI workflows and shar
   uploaded, and Android device/JNI/Media3 runtime remains **UNVERIFIED**).
   `ios-simulator` is present in `.github/workflows/cross-platform.yml` (macos-15 host format,
   locked Clippy and tests for `lumina-backend-ios` and `lumina-ios-bridge`, plus an unsigned
-  `xcodebuild` simulator build with `CODE_SIGNING_ALLOWED=NO`; read-only, no secrets, signing,
-  simulator tests or artifact upload; simulator/device runtime, AVFoundation behavior and
-  signing remain **UNVERIFIED**). The OHOS unsigned HAP build in `.github/workflows/ohos.yml`
+  `xcodebuild` simulator build with `CODE_SIGNING_ALLOWED=NO` and the unsigned LuminaCoreKit
+  SwiftPM XCTest on an iOS simulator added in PR #119; read-only, no secrets, signing or
+  artifact upload; CI simulator XCTest is landed, while simulator/device app runtime,
+  AVFoundation behavior and signing remain **UNVERIFIED**). The OHOS unsigned HAP build in `.github/workflows/ohos.yml`
   has also landed. `.github/workflows/release-android.yml` stays with Skiff (**planned** and
   requiring later approval); `.github/workflows/release-ios.yml` stays with Sextant and is a
   landed gated draft workflow on `main` whose signing/release use requires later owner approval.
 - Shared docs: `README*.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, `AGENTS.md`,
   `NOTICE`, `LICENSE`, `docs/ARCHITECTURE.md`, `docs/CONFIGURATION.md`, `docs/FEATURES.md`,
-  `docs/KEYBINDINGS.md`, `docs/PARITY.md`, `docs/TESTING.md`, `.agents/skills/**`,
+  `docs/KEYBINDINGS.md`, `docs/PARITY.md`, `docs/TESTING.md`,
+  `docs/VERIFICATION.md` (the Beacon-owned living verification register), `.agents/skills/**`,
   `.github/ISSUE_TEMPLATE/**`, `.github/PULL_REQUEST_TEMPLATE.md`.
 - Shared interface/ownership docs, including this `docs/OWNERSHIP.md`.
 
@@ -103,8 +121,11 @@ shared `lumina-backend-mpv` core; and Beacon writes shared CI workflows and shar
   and `crates/lumina-platform/tests/mpris_metadata_signals.rs`.
 - Linux EGL/headless integration: `crates/lumina-backend-mpv/src/renderer_egl.rs`,
   `crates/lumina-backend-mpv/src/analysis.rs`, `crates/lumina-backend-mpv/tests/headless_playback.rs`.
-- Packaging: current Linux content under `packaging/**` (`arch/`, `appimage/`, `docker/`,
-  `scripts/`); future `packaging/linux/**` (**planned**).
+- Packaging: current Linux packaging directories `packaging/arch/`, `packaging/appimage/`,
+  `packaging/docker/` and `packaging/scripts/`; future `packaging/linux/**` (**planned**).
+  Existing platform packaging trees (`packaging/android/`, `packaging/ios/`, `packaging/macos/`,
+  `packaging/windows/`) belong to their platform owners; `packaging/ohos/**` is **planned** and
+  belongs to Lantern.
 - `.github/workflows/release-linux.yml`, `.github/scripts/check-release-versions.sh` (release
   tooling owner; Beacon reviews changes affecting shared CI workflows).
 - `crates/lumina-app/debian/**`. Scoped exception: Anchor may edit only the
@@ -121,24 +142,31 @@ shared `lumina-backend-mpv` core; and Beacon writes shared CI workflows and shar
   implementation, SMTC/media keys, tray, notifications, idle inhibit, power), wired behind the
   shared façade. `crates/lumina-platform/Cargo.toml` target dependencies remain Compass-owned;
   Rudder supplies manifest requests.
-- Windows tests under `crates/lumina-platform/tests/windows_*.rs` are landed;
-  `crates/lumina-backend-mpv/src/renderer_windows.rs` and the Windows analysis branch remain
-  **planned** (the Windows baseline uses the shared software renderer).
+- Landed: `crates/lumina-backend-mpv/src/renderer_windows.rs` (Rudder-owned Windows
+  WGL/OpenGL FBO + double-PBO renderer; wired into the shared engine dispatch and
+  `RendererKind::WglPbo` by Chord in PR #143, with `SwRenderer` fallback; Windows GPU/WGL runtime
+  remains **UNVERIFIED**). Windows tests under `crates/lumina-platform/tests/windows_*.rs` are
+  landed. The Windows named-pipe PCM analysis branch in Anchor-owned `analysis.rs` has also
+  landed (Windows runtime remains **UNVERIFIED**).
 - `crates/lumina-app/src/windows.rs` / `src/platform/windows/**` remain **planned** as dedicated
-  modules; current Windows startup wiring lives in shared `crates/lumina-app/src/main.rs` via
-  Compass-owned `cfg` arms (Compass wires the `mod` in `main.rs`).
+  Rudder-owned modules; current Windows startup wiring lives in shared
+  `crates/lumina-app/src/main.rs` via Compass-owned `cfg` arms (Compass wires the `mod` in
+  `main.rs`).
 - Landed: `assets/windows/**`, `packaging/windows/**`, `.github/workflows/release-windows.yml`,
   `docs/WINDOWS.md`.
 
 ### Tiller — macOS platform lead
 
 - Landed modules: `crates/lumina-platform/src/macos/**` (Now Playing/MPRemoteCommandCenter,
-  IOPMAssertion idle inhibit, always-on-top and Apple Event/file-open). Menu bar
-  (`NSStatusItem`), notifications and native power actions remain deferred/planned per
-  `docs/MACOS.md`; `crates/lumina-app/src/macos.rs` is landed, while
-  `crates/lumina-app/src/platform/macos/**` remains **planned**.
-- `crates/lumina-backend-mpv/src/renderer_macos.rs` remains **planned** (macOS uses the shared
-  software renderer plus VideoToolbox-copy), with macOS tests in owned files landed where
+  IOPMAssertion idle inhibit, always-on-top, Apple Event/file-open, menu bar `NSStatusItem`,
+  track-change notifications and native power actions). The menu bar, notifications and native
+  power actions are wired into shared `PlatformBridge`/`power.rs` in PR #126; all device/runtime
+  behavior remains **UNVERIFIED** on Mac hardware. `crates/lumina-app/src/macos.rs` is landed and
+  Tiller-owned, while `crates/lumina-app/src/platform/macos/**` remains **planned**.
+- Landed: `crates/lumina-backend-mpv/src/renderer_macos.rs` (Tiller-owned macOS
+  VideoToolbox-copy + IOSurface/Metal EDR renderer; wired into the shared engine dispatch and
+  `RendererKind::Metal` by Chord in PR #139, with `SwRenderer` fallback; real-Mac Metal/EDR/
+  VideoToolbox runtime remains **UNVERIFIED**), with macOS tests in owned files landed where
   present.
 - Landed: `assets/macos/**`, `packaging/macos/**` (Info.plist template, entitlements,
   bundle/DMG/signing scripts, cask template), `.github/workflows/release-macos.yml`,
@@ -147,8 +175,9 @@ shared `lumina-backend-mpv` core; and Beacon writes shared CI workflows and shar
 ### Skiff — Android platform lead (phone/tablet)
 
 - Landed paths: `android/**`, `crates/lumina-backend-android/**`,
-  `crates/lumina-android-bridge/**`, `packaging/android/**`, `docs/ANDROID.md`, and root
-  workspace membership for both Android crates.
+  `crates/lumina-android-bridge/**`, `packaging/android/**` and `docs/ANDROID.md`. Root workspace
+  membership for both Android crates is Compass-owned; route any root-manifest changes via Helm ->
+  Compass.
 - Still **planned**: `assets/android/**` and `.github/workflows/release-android.yml` (stays
   Skiff-owned and requires later approval).
 
@@ -157,9 +186,10 @@ shared `lumina-backend-mpv` core; and Beacon writes shared CI workflows and shar
 - iOS and iPadOS share one Swift/SwiftUI codebase; macOS stays Rust GPUI under Tiller with
   Tiller's scope unchanged.
 - Landed paths: `ios/**`, `crates/lumina-backend-ios/**`, `crates/lumina-ios-bridge/**`,
-  `packaging/ios/**`, `docs/IOS.md`, root workspace membership for both iOS crates, and
-  `.github/workflows/release-ios.yml` (gated draft workflow; stays Sextant-owned and requires
-  later approval for signing/release).
+  `packaging/ios/**`, `docs/IOS.md` and `.github/workflows/release-ios.yml` (gated draft
+  workflow; stays Sextant-owned and requires later approval for signing/release). Root workspace
+  membership for both iOS crates is Compass-owned; route any root-manifest changes via Helm ->
+  Compass.
 - Still **planned**: `assets/ios/**` (future icon source is Compass-owned
   `assets/icons/lumina-player.svg`).
 
@@ -175,8 +205,9 @@ shared `lumina-backend-mpv` core; and Beacon writes shared CI workflows and shar
   Skiff/Sextant; `lumina-ohos-bridge` under Lantern).
 - Root `Cargo.toml`/`Cargo.lock`, workspace membership and existing shared interface contracts
   remain Compass-owned; existing shared crates stay with their owners (`crates/lumina-core/**`,
-  `crates/lumina-platform/**` façade and `crates/lumina-app/**` with Compass, `crates/lumina-ui/**`
-  with Prism, and the shared `crates/lumina-backend-mpv/**` core with Chord).
+  `crates/lumina-platform/**` façade and shared `crates/lumina-app` entry/wiring with Compass
+  (Tiller owns `crates/lumina-app/src/macos.rs`), `crates/lumina-ui/**` with Prism, and the shared
+  `crates/lumina-backend-mpv/**` core with Chord).
 - Keel proposals for shared crates, manifests or contracts go via Helm to the owning lead
   (Compass for core/platform/app/root manifests/contracts, Prism for UI, Chord for the shared
   playback engine); Keel never edits shared crates or root manifests directly.
@@ -188,11 +219,12 @@ shared `lumina-backend-mpv` core; and Beacon writes shared CI workflows and shar
 
 - Landed: `ohos/**` Stage project (ArkTS/ArkUI, EntryAbility, resources, hvigor files, native
   glue), `crates/lumina-ohos-bridge/**` and `crates/lumina-backend-ohos/**` as root workspace
-  members.
+  members, and `docs/OHOS.md` (Lantern-owned platform summary; shared verification entries remain
+  Beacon-owned via the W-D register flow).
 - `crates/lumina-platform-ohos/**` remains **planned**; workspace membership and root manifests
   are edited by Compass after Helm/owner approval.
-- Still **planned**: `packaging/ohos/**`, `assets/ohos/**`, future
-  `.github/workflows/release-ohos.yml` (after approval), `docs/OHOS.md`. The landed shared
+- Still **planned**: `packaging/ohos/**`, `assets/ohos/**` and future
+  `.github/workflows/release-ohos.yml` (after approval). The landed shared
   `.github/workflows/ohos.yml` compile-check workflow is Beacon-owned.
 - OHOS-only ArkTS strings first; i18n reconciliation goes through Helm -> Prism later.
 
@@ -206,8 +238,11 @@ shared `lumina-backend-mpv` core; and Beacon writes shared CI workflows and shar
 
 Platform bots never edit these directly:
 
-- Compass-written core, platform, app and root manifests: `crates/lumina-core/**`, the
-  `crates/lumina-platform/**` shared façade, `crates/lumina-app/**`, root
+- Compass-written core, platform, app entry/wiring and root manifests: `crates/lumina-core/**`,
+  the `crates/lumina-platform/**` shared façade, shared `crates/lumina-app` entry/wiring
+  (`src/main.rs` and shared manifest/build files; `crates/lumina-app/src/macos.rs` is
+  Tiller-owned, and Anchor's scoped `[package.metadata.deb]`/`[package.metadata.generate-rpm]`
+  exception in `crates/lumina-app/Cargo.toml` is documented above), root
   `Cargo.toml`/`Cargo.lock`, workspace membership and existing shared interface contracts;
   core/platform/app/root manifests/contracts requests go via Helm -> Compass. New mobile-only
   crates and mobile FFI contracts inside Keel-owned crates are Keel-owned; Keel changes touching
@@ -216,17 +251,24 @@ Platform bots never edit these directly:
   UI requests go via Helm -> Prism.
 - Chord-written shared playback engine:
   `crates/lumina-backend-mpv/{Cargo.toml,src/lib.rs,src/engine/**,src/frame.rs,src/renderer_sw.rs,src/thumbnail.rs,src/video_probe.rs}`;
-  shared playback-engine requests go via Helm -> Chord. Anchor keeps
-  `crates/lumina-backend-mpv/{src/renderer_egl.rs,src/analysis.rs,tests/headless_playback.rs}`.
+  shared playback-engine requests go via Helm -> Chord. Platform-specific engine files are
+  non-overlapping: Anchor owns `crates/lumina-backend-mpv/{src/renderer_egl.rs,src/analysis.rs,tests/headless_playback.rs}`,
+  Rudder owns `crates/lumina-backend-mpv/src/renderer_windows.rs`, Tiller owns
+  `crates/lumina-backend-mpv/src/renderer_macos.rs`, and any other platform-specific renderer
+  files belong to their platform owner.
 - Beacon-written shared CI and docs: `.github/workflows/ci.yml`, `.github/workflows/cross-platform.yml`,
-  `.github/workflows/ohos.yml`, Phase 1 mobile CI (`android-check` and `android-build` in
-  `ci.yml`; `ios-simulator` in `cross-platform.yml`), shared CI quality gates/configs, and shared docs
-  (including `docs/OWNERSHIP.md`; list in the Beacon section above).
+  `.github/workflows/ohos.yml`, `.github/workflows/quality.yml`, Phase 1 mobile CI
+  (`android-check` and `android-build` in `ci.yml`; `ios-simulator` with LuminaCoreKit XCTest in
+  `cross-platform.yml`), shared CI quality gates/configs, shared docs including the Beacon-owned
+  living verification register `docs/VERIFICATION.md`, and `docs/OWNERSHIP.md` (full list in the
+  Beacon section above).
   `.github/workflows/release-android.yml` stays with Skiff (**planned**, requiring later
   approval); `.github/workflows/release-ios.yml` stays with Sextant (landed gated draft on
   `main`; signing/release use requires later approval).
 - `crates/lumina-platform/{Cargo.toml,src/lib.rs,src/dialog.rs,src/power.rs,src/ipc.rs}`.
-- `crates/lumina-app/{Cargo.toml,src/main.rs}`.
+- `crates/lumina-app/{Cargo.toml,src/main.rs}` (shared entry/wiring Compass-owned;
+  `crates/lumina-app/src/macos.rs` is Tiller-owned, and Anchor's scoped `[package.metadata.deb]`/
+  `[package.metadata.generate-rpm]` blocks are the only allowed edit to `Cargo.toml`).
 - `assets/icons/**` (Compass-written). `.github/scripts/check-release-versions.sh` is Anchor-owned;
   cross-platform parity additions via Helm.
 
@@ -294,11 +336,11 @@ Platform bots never edit these directly:
   `FileDescriptor { fd, display_name }`. `storage_uri()` / `from_storage_uri()` define
   persisted identity; `file_uri()` uses the core file-URI encoder.
 - `HwDecMode` (line 198) exposes `AutoSafe`, `VaApi`, `NvDec`, `Vulkan`, `VideoToolbox`
-  (`hwdec=videotoolbox-copy`) and `Off`. `PlaybackBackend::hwdec_capabilities()` returns
-  `HwDecCapabilities { modes }` with a conservative `AutoSafe` + `Off` default; `MpvBackend`
-  reports target-appropriate modes. Explicit `D3d11va`/OHOS capability values remain **planned**
-  Compass-owned shared-contract work after platform surveys; platform bots do not add these in
-  core.
+  (`hwdec=videotoolbox-copy`), `D3d11va` (`d3d11va-copy`, landed in PR #140) and `Off`.
+  `PlaybackBackend::hwdec_capabilities()` returns `HwDecCapabilities { modes }` with a
+  conservative `AutoSafe` + `Off` default; `MpvBackend` reports target-appropriate modes.
+  Windows `MpvBackend` D3D11VA capability wiring and OHOS capability values remain follow-up
+  shared-contract work (platform bots do not add these in core).
 - `PlaybackCommand` (line 1375) covers load/transport, seek, volume/mute/speed, tracks,
   subtitles, `SetHwDecMode`, viewport resize, chapters/A-B loop, screenshot, frame stepping,
   transforms, deinterlace/tone mapping, audio delay/EQ/devices/normalization, network config,
@@ -313,9 +355,13 @@ Platform bots never edit these directly:
 - `lumina-core/src/process.rs` stays platform-agnostic; Windows process spawning uses
   target-gated minimal Win32 FFI or an approved target dependency handled by Compass after
   Rudder's W4 design.
-- Renderer baseline for Phase 4: Windows/macOS start on the shared software renderer plus
-  `hwdec=auto-safe`; EGL is gated to Linux desktop. macOS also exposes explicit
-  `HwDecMode::VideoToolbox`; hardware-specific renderers follow as separate approved items.
+- Renderer baseline: Linux desktop uses the EGL/OpenGL FBO + PBO renderer (`renderer_egl.rs`),
+  Windows uses the Rudder-owned WGL/OpenGL FBO + PBO renderer (`renderer_windows.rs`,
+  `RendererKind::WglPbo`, wired in PR #143), and macOS uses the Tiller-owned Metal/IOSurface EDR
+  renderer (`renderer_macos.rs`, `RendererKind::Metal`, wired in PR #139); each falls back to the
+  shared software renderer (`renderer_sw.rs`) when forced (`LUMINA_RENDERER=sw`) or setup fails.
+  Windows/macOS GPU, hardware-decode and EDR runtime remain **UNVERIFIED** on device/hardware;
+  macOS also exposes explicit `HwDecMode::VideoToolbox`.
 
 ### Frame, thumbnail and probe contracts
 
