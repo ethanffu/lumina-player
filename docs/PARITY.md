@@ -196,9 +196,10 @@ and HarmonyOS phone/tablet/PC (#147), shared W-A2 catalog keys (#149, #151), W-C
 notifications/power (#121, #126) plus Metal EDR renderer/HDR policy (#130, #139) and the headless
 Metal smoke-assertion fix (#141), and Windows shared engine/tray/helper/SMTC/GPU work (#127,
 #129, #131, #132, #135, #136, #137, #140, #142, #143, #146). W-A1 iOS #133 is merged; W-A2 iOS
-#150 is closed and not merged (branch kept for resumption), so iOS library/history/favorites/
-search cells stay `Planned`. Device/emulator runtime and signing/store distribution remain
-**UNVERIFIED**.
+#150 is closed and not merged, and open replacement PR #154 is active on branch
+`ethanffu/sextant-wa2-ios-p2-a2` at tip `09c09a6` with green CI but is not on `main`, so iOS
+library/history/favorites/search cells stay `Planned`. Device/emulator runtime and signing/store
+distribution remain **UNVERIFIED**.
 
 Program scope is all owner-approved parity work, including macOS HDR/10-bit/GPU renderer in W-C;
 only signing/store distribution and release credentials are owner-gated out of scope. Current
@@ -382,11 +383,13 @@ the shared 35-flag parity/exemption capability projection. PR #133 head `fb800ba
 shortcuts are `Unverified`: host Rust tests, simulator compile/link and LuminaCoreKit SwiftPM
 XCTest are CI-only and no simulator/device app runtime, styled overlay rendering, folder-picker
 security-scope retention or hardware-keyboard behavior was validated on Apple hardware.
-W-A2 iOS (#150, head `11a7a5d`) is **closed and not merged** (closed 2026-12-19T07:06:25Z;
-branch `ethanffu/sextant-wa2-ios-p2-a2` kept for resumption), so library/history/favorites/search
-stay `Planned` and are not on `main`. `Background audio / mini player` stays `Partial` (Info.plist
-mode declared only) and `System media session / integration` stays `Planned` (Now Playing not
-wired); `docs/IOS.md` owns platform limits.
+W-A2 iOS remains unmerged on `main`: PR #150 (head `11a7a5d`) is **closed and not merged**
+(closed 2026-12-19T07:06:25Z), while open replacement PR #154 is active on branch
+`ethanffu/sextant-wa2-ios-p2-a2`, whose tip is now `09c09a6` (rebased onto `8d85e37`), with all
+PR checks green; nothing from #150 or #154 is on `main`, so library/history/favorites/search stay
+`Planned`. `Background audio / mini player` stays `Partial` (Info.plist mode declared only) and
+`System media session / integration` stays `Planned` (Now Playing not wired); `docs/IOS.md` owns
+platform limits.
 
 HarmonyOS phone/tablet and 2-in-1 W-A1 (#134, merge `bffa71d`) implements external sidecar
 discovery/parsing via shared core, an ArkUI overlay with basic styling persisted to `config.toml`
@@ -403,10 +406,13 @@ and honest P2 capability projection; native video-frame thumbnails are absent
 Subtitle discovery/styling, themes/locale, shortcuts, media library and history/playlists/
 favorites/search are `Unverified` on both HarmonyOS columns; background audio/mini player,
 AVSession and media-session integration remain `Planned`. All device/NAPI/AVPlayer/sandbox
-persistence/multi-form runtime remains **UNVERIFIED**; `ohos/README.md` owns platform limits and
-`docs/OHOS.md` is the shared HarmonyOS summary. Shared catalog keys from #149/#151 are additive
-only and do not change desktop runtime. Desktop-only integrations map to mobile equivalents
-rather than requiring literal parity (see Mobile exemptions).
+persistence/multi-form runtime remains **UNVERIFIED**; `ohos/README.md` owns platform limits.
+[`docs/OHOS.md`](OHOS.md) is the shared HarmonyOS summary, but on `main` it predates #147 (last
+touched by #145) and still states that media library/history/playlists/favorites/search are not
+implemented; it is stale pending Lantern refresh and does not override the merged #147/#149/#151
+evidence above. Shared catalog keys from #149/#151 are additive only and do not change desktop
+runtime. Desktop-only integrations map to mobile equivalents rather than requiring literal
+parity (see Mobile exemptions).
 
 ### P3 — Feature parity
 
@@ -451,7 +457,7 @@ UI (#128/#134). The owner-approved mobile exemptions and their reasons are liste
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | Unsigned packaging / release pipeline | Done | Partial | Partial | Planned | Planned | Partial | Planned |
 | Signing / store distribution | Planned | Planned | Partial | Planned | Planned | Planned | Planned |
-| Verification checklist / platform docs | Done | Partial | Partial | Partial | Planned | Partial | Partial |
+| Verification checklist / platform docs | Done | Partial | Partial | Partial | Partial | Partial | Partial |
 
 Notes: Linux has `release-linux.yml` building unsigned `.deb`, `.rpm` and `.AppImage` artifacts
 and attaching them to tagged GitHub releases, plus `docs/TESTING.md`/`docs/PACKAGING.md`. Windows
@@ -459,17 +465,21 @@ has portable/NSIS scripts and resource assets but no release workflow or CI arti
 macOS has `build-app.sh`/`build-dmg.sh`, `Info.plist`, entitlements, cask template and draft
 `sign-and-notarize.sh`; nothing is signed/notarized/published, and no release workflow or secrets
 are on `main`. OHOS builds an unsigned HAP in CI in `ohos.yml` (no artifact upload/signing), with
-the local build still documented in `ohos/README.md` and the new [`docs/OHOS.md`](OHOS.md)
-status/verification summary; there is no signing/store path. Mobile release workflows, signing
-and store distribution require later owner approval (Phase 1 mobile CI is compile/build-only and
-does not sign, upload artifacts or release). Android's `Partial` for verification checklist/
-platform docs reflects `docs/ANDROID.md` (verified vs **UNVERIFIED** checklist) landing on `main`
-and the `android-build` Gradle test/lint/`assembleDebug` CI check in `ci.yml` (PR #93, merge
-`a743b83`; W-A1 #128 extends host/JVM/Robolectric tests); Android device/JNI/Media3 runtime,
-signing, store distribution and the release workflow remain **UNVERIFIED**/planned, and the
-unsigned debug APK is not uploaded or signed. HarmonyOS phone/tablet and PC verification docs are
-`Partial`: `ohos/README.md` and `docs/OHOS.md` cover the shared shell and unsigned HAP packaging
-only, with no device/PC validation, signing, install or store path.
+the local build still documented in `ohos/README.md` and the shared [`docs/OHOS.md`](OHOS.md)
+status/verification summary (which predates #147 and is pending Lantern refresh); there is no
+signing/store path. Mobile release workflows, signing and store distribution require later owner
+approval (Phase 1 mobile CI is compile/build-only and does not sign, upload artifacts or release).
+Android's `Partial` for verification checklist/platform docs reflects `docs/ANDROID.md` (verified
+vs **UNVERIFIED** checklist) landing on `main` and the `android-build` Gradle test/lint/`assembleDebug`
+CI check in `ci.yml` (PR #93, merge `a743b83`; W-A1 #128 and W-A2 #148 extend host/JVM/Robolectric
+tests); Android device/JNI/Media3 runtime, signing, store distribution and the release workflow
+remain **UNVERIFIED**/planned, and the unsigned debug APK is not uploaded or signed. iOS's
+`Partial` for verification checklist/platform docs reflects merged W-A1 #133 updating
+`docs/IOS.md` with an implemented-vs-**UNVERIFIED** capability matrix and checklist; simulator and
+device app runtime and signing remain **UNVERIFIED**. HarmonyOS phone/tablet and PC verification
+docs are `Partial`: `ohos/README.md` and `docs/OHOS.md` cover the shared shell and unsigned HAP
+packaging with no device/PC validation, signing, install or store path, though `docs/OHOS.md`
+predates #147 and is pending Lantern refresh.
 
 ## Mobile exemptions (owner-approved 2026-12-18)
 
