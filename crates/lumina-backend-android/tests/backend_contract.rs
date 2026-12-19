@@ -1547,11 +1547,24 @@ fn t4_capabilities_response_preserves_platform_json_and_projects_shared_shapes()
     // the three fixed owner-approved exemptions permanently unsupported.
     assert_eq!(
         value["parityCapabilities"]["features"],
-        serde_json::json!(["subtitle_basic_styling", "themes"])
+        serde_json::json!([
+            "subtitle_basic_styling",
+            "library_scan",
+            "library_resume",
+            "history",
+            "playlists",
+            "favorites",
+            "search",
+            "themes"
+        ])
     );
     assert_eq!(value["p2Capabilities"]["themesLocale"], false);
     assert_eq!(value["p2Capabilities"]["mediaSession"], false);
-    assert_eq!(value["p2Capabilities"]["mediaLibrary"], false);
+    assert_eq!(value["p2Capabilities"]["mediaLibrary"], true);
+    assert_eq!(
+        value["p2Capabilities"]["historyPlaylistsFavoritesSearch"],
+        true
+    );
     assert_eq!(value["p2Capabilities"]["keyboardPointerShortcuts"], false);
     assert_eq!(
         value["exemptions"]["glslShadersMpvFilters"]["supported"],

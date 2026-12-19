@@ -162,6 +162,30 @@ fn bridge_action_json_shapes_and_error_prefixes() {
             r#"{"action":"restore_saved_queue"}"#,
             BridgeAction::RestoreSavedQueue,
         ),
+        (
+            r#"{"action":"sort_queue","sort_by":"title_asc"}"#,
+            BridgeAction::SortQueue {
+                sort_by: lumina_core::QueueSortBy::TitleAsc,
+            },
+        ),
+        (
+            r#"{"action":"sort_queue","sort_by":"duration_desc"}"#,
+            BridgeAction::SortQueue {
+                sort_by: lumina_core::QueueSortBy::DurationDesc,
+            },
+        ),
+        (r#"{"action":"reverse_queue"}"#, BridgeAction::ReverseQueue),
+        (
+            r#"{"action":"deduplicate_queue"}"#,
+            BridgeAction::DeduplicateQueue,
+        ),
+        (
+            r#"{"action":"delete_history","uri":"content://docs/movie.mp4"}"#,
+            BridgeAction::DeleteHistory {
+                uri: "content://docs/movie.mp4".to_string(),
+            },
+        ),
+        (r#"{"action":"clear_history"}"#, BridgeAction::ClearHistory),
     ];
     for (json, expected) in cases {
         assert_eq!(parse_bridge_action(json).unwrap(), expected, "{json}");
@@ -381,6 +405,11 @@ fn execute_action_and_snapshot_projection_cover_core_state() {
             .any(|feature| feature == "subtitle_basic_styling")
     );
     assert_eq!(value["p2Capabilities"]["themesLocale"], false);
+    assert_eq!(value["p2Capabilities"]["mediaLibrary"], true);
+    assert_eq!(
+        value["p2Capabilities"]["historyPlaylistsFavoritesSearch"],
+        true
+    );
     assert_eq!(value["p2Capabilities"]["mediaSession"], false);
     assert_eq!(
         value["exemptions"]["glslShadersMpvFilters"]["supported"],
@@ -639,4 +668,394 @@ fn p1_queue_track_and_viewport_actions_drive_controller_and_ops() {
 
     // RestoreSavedQueue is a safe no-op on an empty in-memory DB.
     let _ = execute_action(&mut controller, BridgeAction::RestoreSavedQueue);
+}
+
+#[test]
+fn p2_queue_sort_reverse_and_deduplicate_persist_through_actions() {
+    let backend = Arc::new(ExoPlayerBackend::new());
+    let mut controller = controller(&backend);
+    let source = |name: &str| MediaSource::Uri(format!("file:///sandbox/{name}"));
+    let _ = execute_action(
+        &mut controller,
+        BridgeAction::OpenSources {
+            sources: vec![source("b.mp4"), source("a.mp4"), source("c.mp4")],
+        },
+    );
+    let _ = backend.drain_ops();
+    // Enqueue a duplicate entry after the initial open.
+    let _ = execute_action(
+        &mut controller,
+        BridgeAction::EnqueueSources {
+            sources: vec![source("a.mp4")],
+        },
+    );
+    let titles = |controller: &PlaybackController| -> Vec<String> {
+        controller
+            .playlist()
+            .items()
+            .iter()
+            .map(|item| item.title.clone())
+            .collect()
+    };
+    assert_eq!(
+        titles(&controller),
+        vec!["b.mp4", "a.mp4", "c.mp4", "a.mp4"]
+    );
+
+    let sorted = execute_action(
+        &mut controller,
+        parse_bridge_action(r#"{"action":"sort_queue","sort_by":"title_asc"}"#).unwrap(),
+    );
+    assert_eq!(
+        titles(&controller),
+        vec!["a.mp4", "a.mp4", "b.mp4", "c.mp4"]
+    );
+    assert!(
+        sorted
+            .iter()
+            .any(|event| matches!(event, ControllerEvent::PlaylistChanged))
+    );
+    // Cursor still tracks the originally selected source (b.mp4 -> index 2).
+    assert_eq!(controller.playlist().current_index(), Some(2));
+
+    let reversed = execute_action(&mut controller, BridgeAction::ReverseQueue);
+    assert_eq!(
+        titles(&controller),
+        vec!["c.mp4", "b.mp4", "a.mp4", "a.mp4"]
+    );
+    assert!(
+        reversed
+            .iter()
+            .any(|event| matches!(event, ControllerEvent::PlaylistChanged))
+    );
+    assert_eq!(controller.playlist().current_index(), Some(1));
+
+    let deduped = execute_action(&mut controller, BridgeAction::DeduplicateQueue);
+    assert_eq!(titles(&controller), vec!["c.mp4", "b.mp4", "a.mp4"]);
+    assert!(
+        deduped
+            .iter()
+            .any(|event| matches!(event, ControllerEvent::PlaylistChanged))
+    );
+    assert_eq!(controller.playlist().current_index(), Some(1));
+}
+
+#[test]
+fn android_bridge_resume_uses_core_rules_for_content_uri_sources() {
+    let make_controller = controller;
+    let backend = Arc::new(ExoPlayerBackend::new());
+    let mut controller = make_controller(&backend);
+    let rx = backend.subscribe_events();
+    let source = MediaSource::Uri("content://com.example.provider/doc/movie.mp4".to_string());
+
+    let _ = execute_action(
+        &mut controller,
+        BridgeAction::OpenSource {
+            source: source.clone(),
+        },
+    );
+    let ops = backend.drain_ops();
+    let load_op = ops
+        .iter()
+        .find(|op| matches!(op.op, ExoPlayerOpKind::Load { .. }))
+        .expect("initial load op");
+    let generation = load_op.generation;
+    for event in rx.try_iter() {
+        let _ = controller.handle_backend_event(event);
+    }
+    let translated = backend.handle_host_event(ExoPlayerEvent::new(
+        generation,
+        None,
+        ExoPlayerEventKind::Prepared {
+            duration_secs: 120.0,
+            width: Some(1280),
+            height: Some(720),
+            has_video: true,
+            has_audio: true,
+            title: None,
+        },
+    ));
+    for event in translated {
+        for controller_event in controller.handle_backend_event(event) {
+            let _ = controller_event;
+        }
+    }
+    // Simulate position samples crossing the 7s resumable zone and a switch
+    // away to another source (which flushes the current position).
+    for position in [7.4_f64, 30.0] {
+        let translated = backend.handle_host_event(ExoPlayerEvent::new(
+            generation,
+            None,
+            ExoPlayerEventKind::Position {
+                position_secs: position,
+                duration_secs: 120.0,
+            },
+        ));
+        for event in translated {
+            for controller_event in controller.handle_backend_event(event) {
+                let _ = controller_event;
+            }
+        }
+    }
+    let _ = execute_action(
+        &mut controller,
+        BridgeAction::OpenSource {
+            source: MediaSource::Uri("https://example.invalid/other.mp4".to_string()),
+        },
+    );
+    let _ = backend.drain_ops();
+    for event in rx.try_iter() {
+        let _ = controller.handle_backend_event(event);
+    }
+
+    // Reopening the SAF content:// source resumes from the core-saved position.
+    let _ = execute_action(
+        &mut controller,
+        BridgeAction::OpenSource {
+            source: source.clone(),
+        },
+    );
+    let ops = backend.drain_ops();
+    let resumed = ops
+        .iter()
+        .find_map(|op| match &op.op {
+            ExoPlayerOpKind::Load {
+                start_position_secs,
+                ..
+            } => Some(*start_position_secs),
+            _ => None,
+        })
+        .expect("resume load op");
+    assert_eq!(resumed, Some(30.0));
+
+    // Position inside the first 5 seconds is ignored by core's resume rule.
+    let early_backend = Arc::new(ExoPlayerBackend::new());
+    let mut early_controller = make_controller(&early_backend);
+    let early_rx = early_backend.subscribe_events();
+    let early_source = MediaSource::Uri("content://com.example.provider/doc/early.mp4".to_string());
+    let _ = execute_action(
+        &mut early_controller,
+        BridgeAction::OpenSource {
+            source: early_source.clone(),
+        },
+    );
+    let ops = early_backend.drain_ops();
+    let generation = ops
+        .iter()
+        .find(|op| matches!(op.op, ExoPlayerOpKind::Load { .. }))
+        .expect("load op")
+        .generation;
+    for event in early_rx.try_iter() {
+        let _ = early_controller.handle_backend_event(event);
+    }
+    let translated = early_backend.handle_host_event(ExoPlayerEvent::new(
+        generation,
+        None,
+        ExoPlayerEventKind::Prepared {
+            duration_secs: 120.0,
+            width: Some(1280),
+            height: Some(720),
+            has_video: true,
+            has_audio: true,
+            title: None,
+        },
+    ));
+    for event in translated {
+        for controller_event in early_controller.handle_backend_event(event) {
+            let _ = controller_event;
+        }
+    }
+    let translated = early_backend.handle_host_event(ExoPlayerEvent::new(
+        generation,
+        None,
+        ExoPlayerEventKind::Position {
+            position_secs: 3.0,
+            duration_secs: 120.0,
+        },
+    ));
+    for event in translated {
+        for controller_event in early_controller.handle_backend_event(event) {
+            let _ = controller_event;
+        }
+    }
+    // Pausing flushes the position; 3s is inside the ignored start margin.
+    let translated = early_backend.handle_host_event(ExoPlayerEvent::new(
+        generation,
+        None,
+        ExoPlayerEventKind::State {
+            state: lumina_backend_android::ExoPlayerState::Paused,
+        },
+    ));
+    for event in translated {
+        for controller_event in early_controller.handle_backend_event(event) {
+            let _ = controller_event;
+        }
+    }
+    let _ = execute_action(
+        &mut early_controller,
+        BridgeAction::OpenSource {
+            source: MediaSource::Uri("https://example.invalid/other2.mp4".to_string()),
+        },
+    );
+    let _ = early_backend.drain_ops();
+    let _ = execute_action(
+        &mut early_controller,
+        BridgeAction::OpenSource {
+            source: early_source,
+        },
+    );
+    let ops = early_backend.drain_ops();
+    let start = ops.iter().find_map(|op| match &op.op {
+        ExoPlayerOpKind::Load {
+            start_position_secs,
+            ..
+        } => Some(*start_position_secs),
+        _ => None,
+    });
+    assert_eq!(start, Some(None));
+}
+
+#[test]
+fn delete_and_clear_history_actions_remove_core_sqlite_resume_rows() {
+    let make_controller = controller;
+    let backend = Arc::new(ExoPlayerBackend::new());
+    let mut controller = make_controller(&backend);
+    let rx = backend.subscribe_events();
+
+    let play_to_position = |controller: &mut PlaybackController,
+                            backend: &ExoPlayerBackend,
+                            rx: &crossbeam_channel::Receiver<lumina_core::PlaybackEvent>,
+                            source: MediaSource,
+                            position_secs: f64|
+     -> u64 {
+        execute_action(controller, BridgeAction::OpenSource { source });
+        let ops = backend.drain_ops();
+        let generation = ops
+            .iter()
+            .find(|op| matches!(op.op, ExoPlayerOpKind::Load { .. }))
+            .expect("load op")
+            .generation;
+        for event in rx.try_iter() {
+            let _ = controller.handle_backend_event(event);
+        }
+        for event in backend.handle_host_event(ExoPlayerEvent::new(
+            generation,
+            None,
+            ExoPlayerEventKind::Prepared {
+                duration_secs: 120.0,
+                width: Some(1280),
+                height: Some(720),
+                has_video: true,
+                has_audio: true,
+                title: None,
+            },
+        )) {
+            for controller_event in controller.handle_backend_event(event) {
+                let _ = controller_event;
+            }
+        }
+        for event in backend.handle_host_event(ExoPlayerEvent::new(
+            generation,
+            None,
+            ExoPlayerEventKind::Position {
+                position_secs,
+                duration_secs: 120.0,
+            },
+        )) {
+            for controller_event in controller.handle_backend_event(event) {
+                let _ = controller_event;
+            }
+        }
+        // Pause flushes the current position into playback_history/resume.
+        for event in backend.handle_host_event(ExoPlayerEvent::new(
+            generation,
+            None,
+            ExoPlayerEventKind::State {
+                state: lumina_backend_android::ExoPlayerState::Paused,
+            },
+        )) {
+            for controller_event in controller.handle_backend_event(event) {
+                let _ = controller_event;
+            }
+        }
+        generation
+    };
+
+    let load_start_position = |controller: &mut PlaybackController,
+                               backend: &ExoPlayerBackend,
+                               rx: &crossbeam_channel::Receiver<lumina_core::PlaybackEvent>,
+                               source: MediaSource|
+     -> Option<f64> {
+        execute_action(controller, BridgeAction::OpenSource { source });
+        let ops = backend.drain_ops();
+        for event in rx.try_iter() {
+            let _ = controller.handle_backend_event(event);
+        }
+        ops.iter()
+            .find_map(|op| match &op.op {
+                ExoPlayerOpKind::Load {
+                    start_position_secs,
+                    ..
+                } => Some(*start_position_secs),
+                _ => None,
+            })
+            .expect("load op")
+    };
+
+    let source_a = MediaSource::Uri("content://com.example.provider/doc/a.mp4".to_string());
+    let source_b = MediaSource::Uri("content://com.example.provider/doc/b.mp4".to_string());
+    let source_c = MediaSource::Uri("https://example.invalid/c.mp4".to_string());
+    play_to_position(&mut controller, &backend, &rx, source_a.clone(), 30.0);
+    play_to_position(&mut controller, &backend, &rx, source_b.clone(), 45.0);
+    assert_eq!(
+        load_start_position(&mut controller, &backend, &rx, source_c.clone()),
+        None
+    );
+    assert!(
+        controller
+            .history(10)
+            .iter()
+            .any(|entry| entry.uri == source_a.storage_uri() && entry.position_secs == 30.0)
+    );
+    assert!(
+        controller
+            .history(10)
+            .iter()
+            .any(|entry| entry.uri == source_b.storage_uri() && entry.position_secs == 45.0)
+    );
+
+    // Deleting one history row removes its core resume and emits HistoryChanged.
+    let delete_events = execute_action(
+        &mut controller,
+        BridgeAction::DeleteHistory {
+            uri: source_a.storage_uri(),
+        },
+    );
+    assert!(
+        delete_events
+            .iter()
+            .any(|event| matches!(event, ControllerEvent::HistoryChanged))
+    );
+    assert_eq!(
+        load_start_position(&mut controller, &backend, &rx, source_a.clone()),
+        None
+    );
+    // Other histories keep their core resume rows.
+    assert_eq!(
+        load_start_position(&mut controller, &backend, &rx, source_b.clone()),
+        Some(45.0)
+    );
+
+    // Clearing history removes all core resume rows; reopening starts at 0.
+    let clear_events = execute_action(&mut controller, BridgeAction::ClearHistory);
+    assert!(
+        clear_events
+            .iter()
+            .any(|event| matches!(event, ControllerEvent::HistoryChanged))
+    );
+    assert!(controller.history(10).is_empty());
+    assert_eq!(
+        load_start_position(&mut controller, &backend, &rx, source_b),
+        None
+    );
 }

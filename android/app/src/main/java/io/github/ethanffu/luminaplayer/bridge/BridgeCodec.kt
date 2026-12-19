@@ -55,6 +55,21 @@ object BridgeCodec {
     fun clearPlaylist(): String = simple("clear_playlist")
     fun restoreSavedQueue(): String = simple("restore_saved_queue")
 
+    fun sortQueue(sortBy: String): String = JSONObject()
+        .put("action", "sort_queue")
+        .put("sort_by", sortBy)
+        .toString()
+
+    fun reverseQueue(): String = simple("reverse_queue")
+    fun deduplicateQueue(): String = simple("deduplicate_queue")
+
+    fun deleteHistory(uri: String): String = JSONObject()
+        .put("action", "delete_history")
+        .put("uri", uri)
+        .toString()
+
+    fun clearHistory(): String = simple("clear_history")
+
     fun seekAbsolute(seconds: Double): String = JSONObject()
         .put("action", "seek_absolute")
         .put("seconds", seconds)
@@ -128,7 +143,18 @@ object BridgeCodec {
     private fun sourcesArray(uris: List<String>): JSONArray {
         val sources = JSONArray()
         for (uri in uris) {
-            sources.put(JSONObject().put("uri", uri))
+            val trimmed = uri.trim()
+            if (trimmed.isEmpty()) continue
+            val source = JSONObject()
+            // Match core MediaSource storage keys: content/file/http URIs stay
+            // `uri` sources; plain absolute filesystem paths use `local_path`
+            // so history/resume keys match the library scanner's canonical path.
+            if (trimmed.contains("://")) {
+                source.put("uri", trimmed)
+            } else {
+                source.put("local_path", trimmed)
+            }
+            sources.put(source)
         }
         return sources
     }

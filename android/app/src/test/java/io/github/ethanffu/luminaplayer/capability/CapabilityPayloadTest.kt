@@ -365,3 +365,66 @@ class CapabilityPayloadTest {
         }
     }
 }
+
+class CapabilityPayloadWA2Test {
+    @Test
+    fun wa2ProjectionMarksLibraryHistoryGroupsSupportedAndKeepsPartialGroupsDegraded() {
+        val features = listOf(
+            "subtitle_basic_styling",
+            "library_scan",
+            "library_resume",
+            "history",
+            "playlists",
+            "favorites",
+            "search",
+            "themes",
+        )
+        val payload = """
+            {
+              "parityCapabilities": {"features": ${org.json.JSONArray(features)}},
+              "p2Capabilities": {
+                "mediaLibrary": true,
+                "historyPlaylistsFavoritesSearch": true,
+                "themesLocale": false,
+                "backgroundAudioMiniPlayer": false,
+                "mediaSession": false,
+                "keyboardPointerShortcuts": false
+              },
+              "degradeDecisions": [
+                {"shell":"android_kotlin","group":"subtitle_discovery_and_styling","supported":false,"action":"disable","reasonKey":"mobile.capability.unsupported"},
+                {"shell":"android_kotlin","group":"media_library","supported":true},
+                {"shell":"android_kotlin","group":"history_playlists_favorites_search","supported":true},
+                {"shell":"android_kotlin","group":"themes_locale","supported":false,"action":"disable","reasonKey":"mobile.capability.unsupported"},
+                {"shell":"android_kotlin","group":"media_session","supported":false,"action":"disable","reasonKey":"mobile.capability.unsupported"},
+                {"shell":"android_kotlin","group":"glsl_shaders_mpv_filters","supported":true,"exemption":"glsl_shaders_mpv_filters"}
+              ]
+            }
+        """.trimIndent()
+        val state = BridgeCodec.parseCapabilityState(payload)
+        assertEquals(features, state.parityFeatures)
+        assertTrue(state.p2Supports("media_library"))
+        assertTrue(state.p2Supports("history_playlists_favorites_search"))
+        assertFalse(state.p2Supports("themes_locale"))
+        assertFalse(state.p2Supports("background_audio_mini_player"))
+        assertFalse(state.p2Supports("media_session"))
+        assertFalse(state.p2Supports("keyboard_pointer_shortcuts"))
+        assertTrue(state.degradeDecision("media_library")!!.supported)
+        assertTrue(state.degradeDecision("history_playlists_favorites_search")!!.supported)
+        assertFalse(state.degradeDecision("subtitle_discovery_and_styling")!!.supported)
+        assertEquals("disable", state.degradeDecision("themes_locale")!!.action)
+        assertEquals(
+            listOf(
+                "subtitle_discovery_and_styling",
+                "themes_locale",
+                "media_session",
+                "glsl_shaders_mpv_filters",
+            ),
+            state.unsupportedDecisions().map { it.group },
+        )
+        // Fixed exemption cannot be claimed supported even in a W-A2 payload.
+        assertFalse(state.exemption(AndroidExemptions.GLSL_SHADERS_MPV_FILTERS).supported)
+        assertTrue(state.unsupportedDecisions().any {
+            it.group == "glsl_shaders_mpv_filters" && it.exemption == AndroidExemptions.GLSL_SHADERS_MPV_FILTERS
+        })
+    }
+}

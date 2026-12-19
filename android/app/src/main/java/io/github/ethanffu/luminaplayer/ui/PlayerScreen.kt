@@ -172,6 +172,7 @@ fun PlayerScreen(
     onUpdateSubtitleStyle: ((SubtitleStyle) -> SubtitleStyle) -> Unit,
     onShortcutAction: (ShortcutAction, Double, Double) -> Unit,
     onSetScreen: (AppScreen) -> Unit,
+    p2Actions: P2Actions = P2Actions(),
 ) {
     var showUrlDialog by rememberSaveable { mutableStateOf(false) }
     var showAudioDialog by rememberSaveable { mutableStateOf(false) }
@@ -242,6 +243,7 @@ fun PlayerScreen(
                 onApplySubtitleStylePreset = onApplySubtitleStylePreset,
                 onUpdateSubtitleStyle = onUpdateSubtitleStyle,
                 onSetScreen = onSetScreen,
+                p2Actions = p2Actions,
             )
         }
         }
@@ -315,6 +317,7 @@ private fun NormalContent(
     onApplySubtitleStylePreset: (SubtitleStylePreset) -> Unit,
     onUpdateSubtitleStyle: ((SubtitleStyle) -> SubtitleStyle) -> Unit,
     onSetScreen: (AppScreen) -> Unit,
+    p2Actions: P2Actions,
 ) {
     val snapshot = uiState.snapshot
     Column(
@@ -329,6 +332,7 @@ private fun NormalContent(
             style = MaterialTheme.typography.headlineSmall,
         )
         BridgeStatusBanner(uiState = uiState, onDismissMessage = onDismissMessage)
+        P2NoticeBanner(uiState = uiState, actions = p2Actions)
 
         Row(
             modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -433,7 +437,14 @@ private fun NormalContent(
                 )
             }
 
+            AppScreen.LIBRARY -> P2LibraryScreen(uiState = uiState, actions = p2Actions)
+            AppScreen.HISTORY -> P2HistoryScreen(uiState = uiState, actions = p2Actions)
+            AppScreen.PLAYLISTS -> P2PlaylistsScreen(uiState = uiState, actions = p2Actions)
+            AppScreen.FAVORITES -> P2FavoritesScreen(uiState = uiState, actions = p2Actions)
+            AppScreen.SEARCH -> P2SearchScreen(uiState = uiState, actions = p2Actions)
+
             AppScreen.QUEUE -> {
+                P2QueueOptionsRow(actions = p2Actions)
                 PlaylistCard(
                     playlist = snapshot.playlist,
                     onPlayIndex = onPlayIndex,

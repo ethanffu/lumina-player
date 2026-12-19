@@ -1,6 +1,7 @@
 package io.github.ethanffu.luminaplayer.bridge
 
 import android.content.Context
+import io.github.ethanffu.luminaplayer.content.LibraryViewMode
 import io.github.ethanffu.luminaplayer.i18n.LanguagePreference
 import io.github.ethanffu.luminaplayer.subtitle.SubtitleStyle
 import io.github.ethanffu.luminaplayer.theme.AccentPalette
@@ -63,6 +64,12 @@ class PlayerPreferences(context: Context) {
         prefs.edit().putString(KEY_SUBTITLE_STYLE, style.normalized().toJson()).apply()
     }
 
+    fun libraryViewMode(): LibraryViewMode =
+        LibraryViewMode.fromStorage(prefs.getString(KEY_LIBRARY_VIEW_MODE, null))
+    fun saveLibraryViewMode(mode: LibraryViewMode) {
+        prefs.edit().putString(KEY_LIBRARY_VIEW_MODE, mode.storageKey).apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "lumina_player_prefs"
         private const val KEY_VOLUME = "volume"
@@ -72,5 +79,6 @@ class PlayerPreferences(context: Context) {
         private const val KEY_ACCENT_PALETTE = "accent_palette"
         private const val KEY_LANGUAGE = "language"
         private const val KEY_SUBTITLE_STYLE = "subtitle_style"
+        private const val KEY_LIBRARY_VIEW_MODE = "library_view_mode"
     }
 }

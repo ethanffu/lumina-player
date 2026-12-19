@@ -185,13 +185,17 @@ object ShortcutMapping {
 /** Top-level in-app screens navigable with shortcuts and focus actions. */
 enum class AppScreen(val labelKey: String) {
     PLAYER("Play"),
+    LIBRARY("Library"),
+    HISTORY("History"),
+    PLAYLISTS("Saved"),
+    FAVORITES("Favorites"),
+    SEARCH("Search"),
     QUEUE("Queue"),
     SETTINGS("CtxSettings");
 
-    fun next(): AppScreen = when (this) {
-        PLAYER -> QUEUE
-        QUEUE -> SETTINGS
-        SETTINGS -> PLAYER
+    fun next(): AppScreen {
+        val order = entries
+        return order[(order.indexOf(this) + 1) % order.size]
     }
 }
 
