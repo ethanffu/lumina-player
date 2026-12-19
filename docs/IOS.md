@@ -76,7 +76,8 @@ signing/TestFlight/App Store, and macOS runner Xcode/SDK version specifics.
   `set_subtitle_style`, `set_appearance`) are modelled in the DTOs. XCTest
   fixtures cover JSON/gating/legacy fallback, divergent capability preference,
   subtitle/style snapshots, theme/locale lookup + English fallback, and
-  shortcut mapping; Swift XCTest runtime execution remains UNVERIFIED in CI.
+  shortcut mapping; the shared `ios-simulator` CI runs the SwiftPM XCTest suite
+  (passed on PR #133), while device/simulator UI runtime remains UNVERIFIED.
 - `Bridge/LuminaBridgeClient.swift`: `CABridgeClient` (typealias
   `LuminaBridgeClient`) replaces the P0 placeholder. It calls the 10
   `lumina_ios_*` C symbols through the bridging header, initializes with four
