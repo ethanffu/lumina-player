@@ -19,6 +19,12 @@
 		B10000000000000000000009 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000009 /* PrivacyInfo.xcprivacy */; };
 		B1000000000000000000000A /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000000A /* Assets.xcassets */; };
 		B1000000000000000000000B /* LuminaCoreKit in Frameworks */ = {isa = PBXBuildFile; productRef = 210000000000000000000001 /* LuminaCoreKit */; };
+		B10000000000000000000020 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000020 /* Theme.swift */; };
+		B10000000000000000000021 /* KeyboardShortcuts.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000021 /* KeyboardShortcuts.swift */; };
+		B10000000000000000000022 /* SubtitlePickerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000022 /* SubtitlePickerView.swift */; };
+		B10000000000000000000023 /* SubtitleStyleControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000023 /* SubtitleStyleControls.swift */; };
+		B10000000000000000000024 /* SubtitleOverlayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000024 /* SubtitleOverlayView.swift */; };
+		B10000000000000000000025 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000025 /* Localizable.xcstrings */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -36,6 +42,12 @@
 		F10000000000000000000009 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		F1000000000000000000000A /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		F10000000000000000000010 /* LuminaPlayer.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = LuminaPlayer.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		F10000000000000000000020 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
+		F10000000000000000000021 /* KeyboardShortcuts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardShortcuts.swift; sourceTree = "<group>"; };
+		F10000000000000000000022 /* SubtitlePickerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubtitlePickerView.swift; sourceTree = "<group>"; };
+		F10000000000000000000023 /* SubtitleStyleControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubtitleStyleControls.swift; sourceTree = "<group>"; };
+		F10000000000000000000024 /* SubtitleOverlayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubtitleOverlayView.swift; sourceTree = "<group>"; };
+		F10000000000000000000025 /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -67,6 +79,11 @@
 				F10000000000000000000004 /* LibraryView.swift */,
 				F10000000000000000000005 /* PlayerView.swift */,
 				F10000000000000000000006 /* SettingsView.swift */,
+				F10000000000000000000020 /* Theme.swift */,
+				F10000000000000000000021 /* KeyboardShortcuts.swift */,
+				F10000000000000000000022 /* SubtitlePickerView.swift */,
+				F10000000000000000000023 /* SubtitleStyleControls.swift */,
+				F10000000000000000000025 /* Localizable.xcstrings */,
 				A10000000000000000000003 /* Bridge */,
 				A10000000000000000000005 /* Player */,
 				F1000000000000000000000E /* LuminaPlayer-Bridging-Header.h */,
@@ -90,6 +107,7 @@
 			children = (
 				F1000000000000000000000C /* AVPlayerHost.swift */,
 				F1000000000000000000000D /* PlayerSurfaceView.swift */,
+				F10000000000000000000024 /* SubtitleOverlayView.swift */,
 			);
 			path = Player;
 			sourceTree = "<group>";
@@ -147,6 +165,7 @@
 			hasScannedForEncodings = 0;
 			knownRegions = (
 				en,
+				"zh-Hans",
 				Base,
 			);
 			mainGroup = A10000000000000000000001;
@@ -169,6 +188,7 @@
 			files = (
 				B1000000000000000000000A /* Assets.xcassets in Resources */,
 				B10000000000000000000009 /* PrivacyInfo.xcprivacy in Resources */,
+				B10000000000000000000025 /* Localizable.xcstrings in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -206,6 +226,11 @@
 				B10000000000000000000007 /* LuminaBridgeClient.swift in Sources */,
 				B1000000000000000000000C /* AVPlayerHost.swift in Sources */,
 				B1000000000000000000000D /* PlayerSurfaceView.swift in Sources */,
+				B10000000000000000000020 /* Theme.swift in Sources */,
+				B10000000000000000000021 /* KeyboardShortcuts.swift in Sources */,
+				B10000000000000000000022 /* SubtitlePickerView.swift in Sources */,
+				B10000000000000000000023 /* SubtitleStyleControls.swift in Sources */,
+				B10000000000000000000024 /* SubtitleOverlayView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

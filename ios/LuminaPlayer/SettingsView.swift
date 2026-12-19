@@ -18,128 +18,271 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            Section("Bridge") {
-                LabeledContent("Status") {
-                    Text(model.bridgeStatusText)
-                        .foregroundStyle(.secondary)
-                }
-                if !model.bridgeDetailText.isEmpty {
-                    LabeledContent("Detail") {
-                        Text(model.bridgeDetailText)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.trailing)
-                    }
-                }
-                LabeledContent("Capabilities") {
-                    Text(capabilitySummary)
-                        .foregroundStyle(.secondary)
-                }
-                if let generic = model.capabilities?.genericCapabilities {
-                    LabeledContent("Generic Features", value: "\(generic.features.count)")
-                    LabeledContent(
-                        "Volume Range",
-                        value: "\(Int(generic.volumeMin.rounded()))–\(Int(generic.volumeMax.rounded()))%"
-                    )
-                    LabeledContent(
-                        "Speed Range",
-                        value: String(
-                            format: "%.2g×–%.2g×",
-                            generic.speedRange.min,
-                            generic.speedRange.max
-                        )
-                    )
-                    LabeledContent(
-                        "HW Decode",
-                        value: generic.hwdec.modes.joined(separator: ", ")
-                    )
-                }
-            }
+            bridgeSection
+            appearanceSection
+            SubtitleStyleControls()
+            playbackDefaultsSection
+            shortcutsSection
+            platformFeaturesSection
+            exemptSection
+            aboutSection
+        }
+        .navigationTitle(model.t("SettingsTitle"))
+    }
 
-            Section("Playback Defaults") {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text("Default Volume")
-                        Spacer()
-                        Text("\(Int(model.defaultVolume.rounded()))%")
-                            .foregroundStyle(.secondary)
-                    }
-                    Slider(
-                        value: Binding(
-                            get: { model.defaultVolume },
-                            set: { model.updateDefaultVolume($0) }
-                        ),
-                        in: 0...max(model.maxVolume, 1.0)
-                    )
-                    .disabled(model.maxVolume <= 0)
-                }
-                Picker(
-                    "Default Speed",
-                    selection: Binding(
-                        get: { model.defaultSpeed },
-                        set: { model.updateDefaultSpeed($0) }
-                    )
-                ) {
-                    ForEach(speedOptions, id: \.self) { speed in
-                        Text(String(format: "%.2g×", speed)).tag(speed)
-                    }
-                }
-                Toggle(
-                    "Autoplay on Open",
-                    isOn: Binding(
-                        get: { model.autoPlay },
-                        set: { model.updateAutoPlay($0) }
+    private func settingRow(_ title: String, _ value: String) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Text(value)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.trailing)
+        }
+    }
+
+    private var bridgeSection: some View {
+        Section {
+            settingRow(model.t("StatsStatus"), model.bridgeStatusText)
+            if !model.bridgeDetailText.isEmpty {
+                settingRow(model.t("SettingsDetail"), model.bridgeDetailText)
+            }
+            settingRow(model.t("SettingsCapabilities"), capabilitySummary)
+            if let generic = model.capabilities?.genericCapabilities {
+                settingRow(model.t("SettingsGenericFeatures"), "\(generic.features.count)")
+                settingRow(
+                    model.t("SettingsVolumeRange"),
+                    "\(Int(generic.volumeMin.rounded()))–\(Int(generic.volumeMax.rounded()))%"
+                )
+                settingRow(
+                    model.t("SettingsSpeedRange"),
+                    String(
+                        format: "%.2g×–%.2g×",
+                        generic.speedRange.min,
+                        generic.speedRange.max
                     )
                 )
-                Picker(
-                    "Queue Mode",
-                    selection: Binding(
-                        get: { model.repeatMode },
-                        set: { model.updateRepeatMode($0) }
-                    )
-                ) {
-                    Text("Off (advance to next)").tag("off")
-                    Text("Repeat All").tag("repeat_all")
-                    Text("Repeat One").tag("repeat_one")
-                    Text("Shuffle").tag("shuffle")
+                settingRow(
+                    model.t("SettingsHwDecode"),
+                    generic.hwdec.modes.joined(separator: ", ")
+                )
+            }
+        } header: {
+            Text(model.t("SettingsBridge"))
+        }
+    }
+
+    private var appearanceSection: some View {
+        Section {
+            if model.supportsThemes {
+                Picker(selection: Binding(
+                    get: { model.themeMode },
+                    set: { model.updateThemeMode($0) }
+                )) {
+                    ForEach(AppThemeMode.allCases, id: \.self) { mode in
+                        Text(model.t(mode.catalogKey)).tag(mode)
+                    }
+                } label: {
+                    Text(model.t("SettingsThemeMode"))
                 }
+                Picker(selection: Binding(
+                    get: { model.accentPalette },
+                    set: { model.updateAccent($0) }
+                )) {
+                    ForEach(AccentPalette.allCases, id: \.self) { palette in
+                        HStack {
+                            Circle()
+                                .fill(ThemeTokens.accent(palette).solid.color)
+                                .frame(width: 14, height: 14)
+                            Text(model.t(palette.catalogKey))
+                        }
+                        .tag(palette)
+                    }
+                } label: {
+                    Text(model.t("SettingsAccent"))
+                }
+            } else {
+                Text(model.t("SettingsUnavailable"))
+                    .foregroundStyle(.secondary)
             }
-
-            Section("Platform Features") {
-                LabeledContent("Local playback", value: flag(.localPlayback))
-                LabeledContent("Direct URLs / HLS", value: flag(.networkPlayback))
-                LabeledContent("Embedded track selection", value: trackSelectionFlag)
-                LabeledContent("External subtitles", value: flag(.externalSubtitles))
-                LabeledContent("ASS styling", value: flag(.assStyling))
-                LabeledContent("Chapters", value: flag(.chapters))
-                LabeledContent("A-B loop", value: flag(.abLoop))
-                LabeledContent("Screenshots", value: flag(.screenshot))
-                LabeledContent("Audio equalizer", value: flag(.audioEqualizer))
-                LabeledContent("yt-dlp / ffmpeg", value: flag(.ytdl))
+            if model.supportsLocale {
+                Picker(selection: Binding(
+                    get: { model.appLocale },
+                    set: { model.updateLocale($0) }
+                )) {
+                    Text(model.t("SettingsLanguageEn")).tag(AppLocale.en)
+                    Text(model.t("SettingsLanguageZhCn")).tag(AppLocale.zhCn)
+                } label: {
+                    Text(model.t("SettingsLanguage"))
+                }
+            } else {
+                Text(model.t("ExemptActionUnavailable"))
+                    .foregroundStyle(.secondary)
             }
-
-            Section("About") {
-                LabeledContent("App", value: "Lumina Player")
-                LabeledContent("Version", value: "\(appVersion) (\(buildNumber))")
-                LabeledContent("Bundle ID", value: bundleIdentifier)
-                LabeledContent("Platform", value: "iOS / iPadOS 18.0+")
+        } header: {
+            Text(model.t("P2ThemeLocale"))
+        } footer: {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(model.t("P2ThemeLocaleHint"))
+                Text(model.t("P2ThemeHint"))
+                Text(model.t("P2LanguageHint"))
             }
         }
-        .navigationTitle("Settings")
+    }
+
+    private var playbackDefaultsSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(model.t("SettingsVolume"))
+                    Spacer()
+                    Text("\(Int(model.defaultVolume.rounded()))%")
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+                Slider(
+                    value: Binding(
+                        get: { model.defaultVolume },
+                        set: { model.updateDefaultVolume($0) }
+                    ),
+                    in: 0...max(model.maxVolume, 1.0)
+                )
+                .disabled(model.maxVolume <= 0)
+            }
+            Picker(selection: Binding(
+                get: { model.defaultSpeed },
+                set: { model.updateDefaultSpeed($0) }
+            )) {
+                ForEach(speedOptions, id: \.self) { speed in
+                    Text(String(format: "%.2g×", speed)).tag(speed)
+                }
+            } label: {
+                Text(model.t("SettingsSpeed"))
+            }
+            Toggle(isOn: Binding(
+                get: { model.autoPlay },
+                set: { model.updateAutoPlay($0) }
+            )) {
+                Text(model.t("SettingsAutoplay"))
+            }
+            Picker(selection: Binding(
+                get: { model.repeatMode },
+                set: { model.updateRepeatMode($0) }
+            )) {
+                Text(model.t("RepeatOff")).tag("off")
+                Text(model.t("RepeatAll")).tag("repeat_all")
+                Text(model.t("RepeatOne")).tag("repeat_one")
+                Text(model.t("Shuffle")).tag("shuffle")
+            } label: {
+                Text(model.t("SettingsQueueMode"))
+            }
+        } header: {
+            Text(model.t("SettingsPlaybackDefaults"))
+        }
+    }
+
+    private var shortcutsSection: some View {
+        Section {
+            if model.supportsShortcuts {
+                ForEach(ShortcutMapping.displayActions, id: \.self) { action in
+                    settingRow(
+                        model.t(action.catalogKey),
+                        ShortcutMapping.displayString(for: action)
+                    )
+                    .pointerFeedback()
+                }
+            } else {
+                Text(model.t("ShortcutUnavailable"))
+                    .foregroundStyle(.secondary)
+            }
+        } header: {
+            Text(model.t("P2KeyboardShortcuts"))
+        } footer: {
+            Text(model.t("P2ShortcutsHint"))
+        }
+    }
+
+    private var platformFeaturesSection: some View {
+        Section {
+            settingRow(model.t("SettingsLocalPlayback"), flag(.localPlayback))
+            settingRow(model.t("SettingsDirectUrls"), flag(.networkPlayback))
+            settingRow(model.t("SettingsEmbeddedTrackSelection"), trackSelectionFlag)
+            settingRow(model.t("SettingsExternalSubtitles"), flag(.externalSubtitles))
+            settingRow(model.t("P2SubtitleStyling"), flag(.subtitleStyle))
+            settingRow(model.t("SettingsAssStyling"), flag(.assStyling))
+            settingRow(model.t("Chapters"), flag(.chapters))
+            settingRow(model.t("SettingsAbLoop"), flag(.abLoop))
+            settingRow(model.t("SettingsScreenshots"), flag(.screenshot))
+            settingRow(model.t("SettingsAudioEqualizer"), flag(.audioEqualizer))
+            settingRow(model.t("SettingsYtdlFfmpeg"), flag(.ytdl))
+        } header: {
+            Text(model.t("SettingsPlatformFeatures"))
+        }
+    }
+
+    private var exemptSection: some View {
+        Section {
+            ForEach(ExemptionId.allCases, id: \.self) { exemption in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Label(model.t(exemption.titleKey), systemImage: "nosign")
+                        Spacer()
+                        Text(model.t("ExemptActionUnavailable"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Text(model.t(exemption.unavailableKey))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text(model.tf("ExemptExplanation", model.t(exemption.titleKey)))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Text(model.t(exemption.hintKey))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 2)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(model.t(exemption.titleKey))
+                .accessibilityValue(model.t(exemption.unavailableKey))
+            }
+            Text(model.t("ExemptDisabledNote"))
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        } header: {
+            Text(model.t("ExemptSectionTitle"))
+        } footer: {
+            Text(model.t("ExemptExplanationHint"))
+        }
+    }
+
+    private var aboutSection: some View {
+        Section {
+            settingRow(model.t("SettingsApp"), model.t("AppName"))
+            settingRow(model.t("SettingsVersion"), "\(appVersion) (\(buildNumber))")
+            settingRow(model.t("SettingsBundleId"), bundleIdentifier)
+            settingRow(model.t("SettingsPlatform"), model.t("SettingsPlatformValue"))
+        } header: {
+            Text(model.t("SettingsAbout"))
+        }
     }
 
     private var capabilitySummary: String {
         guard let capabilities = model.capabilities else {
-            return "Not loaded"
+            return model.t("SettingsNotLoaded")
         }
         let generic = capabilities.genericCapabilities
         let featureCount = generic?.features.count ?? capabilities.supportedCommands.count
-        return "\(featureCount) features, volume ≤ \(capabilities.volumeMaxPercent)%"
+        return "\(featureCount) \(model.t("SettingsGenericFeatures")), \(model.t("Volume")) ≤ \(capabilities.volumeMaxPercent)%"
     }
 
     private var trackSelectionFlag: String {
         guard let capabilities = model.capabilities else { return "-" }
-        let audio = capabilities.supportsAudioTrackSelection ? "audio" : "audio unavailable"
-        let subtitle = capabilities.supportsSubtitleTrackSelection ? "subtitles" : "subtitles unavailable"
+        let audio = capabilities.supportsAudioTrackSelection
+            ? model.t("Audio")
+            : "\(model.t("Audio")) \(model.t("SettingsUnavailable"))"
+        let subtitle = capabilities.supportsSubtitleTrackSelection
+            ? model.t("TabSubtitles")
+            : "\(model.t("TabSubtitles")) \(model.t("SettingsUnavailable"))"
         return "\(audio), \(subtitle)"
     }
 
@@ -147,9 +290,11 @@ struct SettingsView: View {
         guard let capabilities = model.capabilities else {
             return "-"
         }
-        // Prefer generic playbackCapabilities.features with legacy flag
-        // fallback so degraded host features render as Unavailable.
-        return capabilities.supportsFeature(feature) ? "Supported" : "Unavailable"
+        // Prefer canonical/generic capabilities with legacy fallback so
+        // degraded host features render as Unavailable.
+        return capabilities.supportsFeature(feature)
+            ? model.t("SettingsSupported")
+            : model.t("SettingsUnavailable")
     }
 
     private var appVersion: String {

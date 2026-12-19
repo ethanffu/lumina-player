@@ -1,3 +1,5 @@
+import Foundation
+import LuminaCoreKit
 import SwiftUI
 
 struct ContentView: View {
@@ -5,17 +7,35 @@ struct ContentView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     var body: some View {
-        if horizontalSizeClass == .regular {
-            NavigationSplitView {
-                sidebar
-            } detail: {
-                detailView
+        Group {
+            if horizontalSizeClass == .regular {
+                NavigationSplitView {
+                    sidebar
+                } detail: {
+                    detailView
+                }
+            } else {
+                NavigationStack {
+                    compactList
+                        .navigationTitle(model.t("AppName"))
+                }
             }
-        } else {
-            NavigationStack {
-                compactList
-                    .navigationTitle("Lumina Player")
-            }
+        }
+        .tint(model.accentColor)
+        .preferredColorScheme(model.preferredColorScheme)
+        .environment(\.locale, Locale(identifier: model.appLocale.localeIdentifier))
+        .background(
+            ShortcutKeyBridge(model: model)
+                .frame(width: 1, height: 1)
+                .allowsHitTesting(false)
+        )
+    }
+
+    private func localizedTitle(_ section: AppSection) -> String {
+        switch section {
+        case .library: return model.t("Library")
+        case .player: return model.t("NowPlaying")
+        case .settings: return model.t("SettingsTitle")
         }
     }
 
@@ -25,37 +45,42 @@ struct ContentView: View {
                 Button {
                     model.select(section)
                 } label: {
-                    Label(section.title, systemImage: section.systemImage)
+                    Label(localizedTitle(section), systemImage: section.systemImage)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                 }
+                .pointerFeedback()
                 .listRowBackground(
                     model.selectedSection == section
-                        ? Color.accentColor.opacity(0.15)
+                        ? model.accentColor.opacity(0.18)
                         : Color.clear
                 )
             }
         }
         .listStyle(.sidebar)
-        .navigationTitle("Lumina Player")
+        .navigationTitle(model.t("AppName"))
     }
 
     private var compactList: some View {
         List {
-            Section("Browse") {
+            Section {
                 NavigationLink {
                     LibraryView()
                 } label: {
-                    Label("Library", systemImage: "music.note.list")
+                    Label(model.t("Library"), systemImage: "music.note.list")
                 }
                 NavigationLink {
                     PlayerView()
                 } label: {
-                    Label("Now Playing", systemImage: "play.circle")
+                    Label(model.t("NowPlaying"), systemImage: "play.circle")
                 }
                 NavigationLink {
                     SettingsView()
                 } label: {
-                    Label("Settings", systemImage: "gear")
+                    Label(model.t("SettingsTitle"), systemImage: "gear")
                 }
+            } header: {
+                Text(model.t("Library"))
             }
         }
     }

@@ -153,6 +153,519 @@ public struct PlaybackCapabilities: Codable, Equatable, Sendable {
     }
 }
 
+/// Existing T2 core snapshot emitted under `uiCapabilities` (snake_case inner
+/// keys fixed for every mobile bridge by the shared contract).
+public struct UiCapabilitySnapshot: Codable, Equatable, Sendable {
+    public let features: [String]
+    public let unknownFeatures: [String]
+    public let hwdecModes: [String]
+    public let volumeMin: Double
+    public let volumeMax: Double
+    public let speedMin: Double
+    public let speedMax: Double
+    public let revision: Int
+
+    public init(
+        features: [String] = [],
+        unknownFeatures: [String] = [],
+        hwdecModes: [String] = [],
+        volumeMin: Double = 0.0,
+        volumeMax: Double = 150.0,
+        speedMin: Double = 0.25,
+        speedMax: Double = 4.0,
+        revision: Int = 0
+    ) {
+        self.features = features
+        self.unknownFeatures = unknownFeatures
+        self.hwdecModes = hwdecModes
+        self.volumeMin = volumeMin
+        self.volumeMax = volumeMax
+        self.speedMin = speedMin
+        self.speedMax = speedMax
+        self.revision = revision
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        features = try container.decodeIfPresent([String].self, forKey: .features) ?? []
+        unknownFeatures = try container.decodeIfPresent([String].self, forKey: .unknownFeatures) ?? []
+        hwdecModes = try container.decodeIfPresent([String].self, forKey: .hwdecModes) ?? []
+        volumeMin = try container.decodeIfPresent(Double.self, forKey: .volumeMin) ?? 0.0
+        volumeMax = try container.decodeIfPresent(Double.self, forKey: .volumeMax) ?? 150.0
+        speedMin = try container.decodeIfPresent(Double.self, forKey: .speedMin) ?? 0.25
+        speedMax = try container.decodeIfPresent(Double.self, forKey: .speedMax) ?? 4.0
+        revision = try container.decodeIfPresent(Int.self, forKey: .revision) ?? 0
+    }
+
+    public func supportsFeature(_ feature: String) -> Bool {
+        features.contains(feature)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case features
+        case unknownFeatures = "unknown_features"
+        case hwdecModes = "hwdec_modes"
+        case volumeMin = "volume_min"
+        case volumeMax = "volume_max"
+        case speedMin = "speed_min"
+        case speedMax = "speed_max"
+        case revision
+    }
+}
+
+/// The 35 canonical shared `ParityFeature` snake_case identifiers mirrored by
+/// `lumina-mobile-core` (canonical order).
+public enum ParityFeatureId: String, CaseIterable, Codable, Hashable, Sendable {
+    case subtitleDiscovery = "subtitle_discovery"
+    case subtitleBasicStyling = "subtitle_basic_styling"
+    case advancedSubtitleTools = "advanced_subtitle_tools"
+    case libraryScan = "library_scan"
+    case libraryResume = "library_resume"
+    case history = "history"
+    case playlists = "playlists"
+    case favorites = "favorites"
+    case search = "search"
+    case themes = "themes"
+    case locale = "locale"
+    case shortcuts = "shortcuts"
+    case backgroundAudio = "background_audio"
+    case miniPlayer = "mini_player"
+    case mediaSession = "media_session"
+    case audioEqualizer = "audio_equalizer"
+    case audioCrossfade = "audio_crossfade"
+    case audioGapless = "audio_gapless"
+    case audioReplayGain = "audio_replay_gain"
+    case audioChannelMix = "audio_channel_mix"
+    case videoTransform = "video_transform"
+    case videoCrop = "video_crop"
+    case videoRotate = "video_rotate"
+    case videoDeinterlace = "video_deinterlace"
+    case hdr = "hdr"
+    case toneMapping = "tone_mapping"
+    case colorManagement = "color_management"
+    case seekThumbnails = "seek_thumbnails"
+    case danmaku = "danmaku"
+    case playbackProfiles = "playback_profiles"
+    case smartChapterSkip = "smart_chapter_skip"
+    case bookmarks = "bookmarks"
+    case sleepTimer = "sleep_timer"
+    case watchStats = "watch_stats"
+    case continueWatching = "continue_watching"
+
+    public static let allIDs: [String] = allCases.map(\.rawValue)
+}
+
+/// Canonical 35-flag parity capability list. Unknown/future strings are
+/// preserved in `features` rather than failing decoding.
+public struct ParityCapabilities: Codable, Equatable, Sendable {
+    public let features: [String]
+
+    public init(features: [String]) {
+        self.features = features
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        features = try container.decodeIfPresent([String].self, forKey: .features) ?? []
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case features
+    }
+
+    public func supports(_ feature: ParityFeatureId) -> Bool {
+        features.contains(feature.rawValue)
+    }
+
+    public func supports(_ rawFeature: String) -> Bool {
+        features.contains(rawFeature)
+    }
+
+    public var unknownFeatures: [String] {
+        features.filter { ParityFeatureId(rawValue: $0) == nil }
+    }
+
+    public var knownFeatures: [ParityFeatureId] {
+        let present = Set(features)
+        return ParityFeatureId.allCases.filter { present.contains($0.rawValue) }
+    }
+}
+
+/// Legacy six P2 platform aliases derived from the 35 parity flags.
+public struct P2PlatformCapabilities: Codable, Equatable, Sendable {
+    public let mediaLibrary: Bool
+    public let historyPlaylistsFavoritesSearch: Bool
+    public let themesLocale: Bool
+    public let backgroundAudioMiniPlayer: Bool
+    public let mediaSession: Bool
+    public let keyboardPointerShortcuts: Bool
+
+    public init(
+        mediaLibrary: Bool = false,
+        historyPlaylistsFavoritesSearch: Bool = false,
+        themesLocale: Bool = false,
+        backgroundAudioMiniPlayer: Bool = false,
+        mediaSession: Bool = false,
+        keyboardPointerShortcuts: Bool = false
+    ) {
+        self.mediaLibrary = mediaLibrary
+        self.historyPlaylistsFavoritesSearch = historyPlaylistsFavoritesSearch
+        self.themesLocale = themesLocale
+        self.backgroundAudioMiniPlayer = backgroundAudioMiniPlayer
+        self.mediaSession = mediaSession
+        self.keyboardPointerShortcuts = keyboardPointerShortcuts
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        mediaLibrary = try container.decodeIfPresent(Bool.self, forKey: .mediaLibrary) ?? false
+        historyPlaylistsFavoritesSearch = try container.decodeIfPresent(Bool.self, forKey: .historyPlaylistsFavoritesSearch) ?? false
+        themesLocale = try container.decodeIfPresent(Bool.self, forKey: .themesLocale) ?? false
+        backgroundAudioMiniPlayer = try container.decodeIfPresent(Bool.self, forKey: .backgroundAudioMiniPlayer) ?? false
+        mediaSession = try container.decodeIfPresent(Bool.self, forKey: .mediaSession) ?? false
+        keyboardPointerShortcuts = try container.decodeIfPresent(Bool.self, forKey: .keyboardPointerShortcuts) ?? false
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case mediaLibrary = "media_library"
+        case historyPlaylistsFavoritesSearch = "history_playlists_favorites_search"
+        case themesLocale = "themes_locale"
+        case backgroundAudioMiniPlayer = "background_audio_mini_player"
+        case mediaSession = "media_session"
+        case keyboardPointerShortcuts = "keyboard_pointer_shortcuts"
+    }
+}
+
+/// The three owner-approved mobile exemption ids (fixed deny flags).
+public enum ExemptionId: String, CaseIterable, Codable, Hashable, Sendable {
+    case glslShadersMpvFilters = "glsl_shaders_mpv_filters"
+    case ytdlpStreamResolution = "ytdlp_stream_resolution"
+    case ffmpegCliDependentFeatures = "ffmpeg_cli_dependent_features"
+
+    public var mobileReasonKey: String {
+        switch self {
+        case .glslShadersMpvFilters: return "mobile.exempt.glsl_shaders_mpv_filters"
+        case .ytdlpStreamResolution: return "mobile.exempt.ytdlp_stream_resolution"
+        case .ffmpegCliDependentFeatures: return "mobile.exempt.ffmpeg_cli_dependent_features"
+        }
+    }
+
+    public var titleKey: String {
+        switch self {
+        case .glslShadersMpvFilters: return "ExemptShadersTitle"
+        case .ytdlpStreamResolution: return "ExemptYtdlpTitle"
+        case .ffmpegCliDependentFeatures: return "ExemptFfmpegTitle"
+        }
+    }
+
+    public var unavailableKey: String {
+        switch self {
+        case .glslShadersMpvFilters: return "ExemptShadersUnavailable"
+        case .ytdlpStreamResolution: return "ExemptYtdlpUnavailable"
+        case .ffmpegCliDependentFeatures: return "ExemptFfmpegUnavailable"
+        }
+    }
+
+    public var hintKey: String {
+        switch self {
+        case .glslShadersMpvFilters: return "ExemptShadersHint"
+        case .ytdlpStreamResolution: return "ExemptYtdlpHint"
+        case .ffmpegCliDependentFeatures: return "ExemptFfmpegHint"
+        }
+    }
+
+    public var prismaTitleKey: String { titleKey }
+}
+
+/// Fixed deny status entry; `supported` is always coerced to false on decode.
+public struct ExemptionStatus: Codable, Equatable, Sendable {
+    public let supported: Bool
+    public let reason: String
+    public let reasonKey: String
+
+    public init(reason: String, reasonKey: String) {
+        self.supported = false
+        self.reason = reason
+        self.reasonKey = reasonKey
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        reason = try container.decodeIfPresent(String.self, forKey: .reason) ?? ""
+        reasonKey = try container.decodeIfPresent(String.self, forKey: .reasonKey)
+            ?? try container.decodeIfPresent(String.self, forKey: .reasonKeyCamel) ?? ""
+        // Any attempted supported: true claim is ignored.
+        supported = false
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(false, forKey: .supported)
+        try container.encode(reason, forKey: .reason)
+        try container.encode(reasonKey, forKey: .reasonKey)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case supported
+        case reason
+        case reasonKey = "reason_key"
+        case reasonKeyCamel = "reasonKey"
+    }
+}
+
+/// Fixed owner-approved mobile exemption deny flags.
+public struct Exemptions: Codable, Equatable, Sendable {
+    public let glslShadersMpvFilters: ExemptionStatus
+    public let ytdlpStreamResolution: ExemptionStatus
+    public let ffmpegCliDependentFeatures: ExemptionStatus
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        glslShadersMpvFilters = try container.decodeIfPresent(ExemptionStatus.self, forKey: .glslShadersMpvFilters)
+            ?? ExemptionStatus(reason: "mpv/GLSL filter graph not available on mobile backends", reasonKey: ExemptionId.glslShadersMpvFilters.mobileReasonKey)
+        ytdlpStreamResolution = try container.decodeIfPresent(ExemptionStatus.self, forKey: .ytdlpStreamResolution)
+            ?? ExemptionStatus(reason: "external yt-dlp CLI unavailable in the mobile sandbox", reasonKey: ExemptionId.ytdlpStreamResolution.mobileReasonKey)
+        ffmpegCliDependentFeatures = try container.decodeIfPresent(ExemptionStatus.self, forKey: .ffmpegCliDependentFeatures)
+            ?? ExemptionStatus(reason: "external ffmpeg CLI unavailable in the mobile sandbox", reasonKey: ExemptionId.ffmpegCliDependentFeatures.mobileReasonKey)
+    }
+
+    public func status(for id: ExemptionId) -> ExemptionStatus {
+        switch id {
+        case .glslShadersMpvFilters: return glslShadersMpvFilters
+        case .ytdlpStreamResolution: return ytdlpStreamResolution
+        case .ffmpegCliDependentFeatures: return ffmpegCliDependentFeatures
+        }
+    }
+
+    /// Exemptions can never be supported, regardless of payload claims.
+    public func isSupported(_ id: ExemptionId) -> Bool {
+        _ = status(for: id)
+        return false
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case glslShadersMpvFilters = "glsl_shaders_mpv_filters"
+        case ytdlpStreamResolution = "ytdlp_stream_resolution"
+        case ffmpegCliDependentFeatures = "ffmpeg_cli_dependent_features"
+    }
+}
+
+/// Persisted appearance/theme/locale snapshot.
+public struct AppearanceSnapshot: Codable, Equatable, Sendable {
+    public let language: String
+    public let themeMode: String
+    public let accentColor: String
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        language = try container.decodeIfPresent(String.self, forKey: .language) ?? "en"
+        themeMode = try container.decodeIfPresent(String.self, forKey: .themeMode) ?? "system"
+        accentColor = try container.decodeIfPresent(String.self, forKey: .accentColor) ?? "sky"
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case language
+        case themeMode = "theme_mode"
+        case accentColor = "accent_color"
+    }
+}
+
+/// Subtitle vertical alignment wire enum.
+public enum SubtitleAlignment: String, Codable, CaseIterable, Sendable {
+    case bottom
+    case middle
+    case top
+}
+
+/// Basic subtitle style DTO matching the merged mobile-core `SubtitleStyle`
+/// schema (`font_scale_percent`, `text_color_rgb`, ...).
+public struct SubtitleStyle: Codable, Equatable, Sendable {
+    public var fontFamily: String
+    public var fontScalePercent: Double
+    public var textColorRgb: UInt32
+    public var backgroundColorRgb: UInt32
+    public var backgroundOpacityPercent: Double
+    public var outlineColorRgb: UInt32
+    public var outlineEnabled: Bool
+    public var bold: Bool
+    public var italic: Bool
+    public var alignment: SubtitleAlignment
+    public var verticalMarginPercent: Double
+
+    public init(
+        fontFamily: String = "",
+        fontScalePercent: Double = 100.0,
+        textColorRgb: UInt32 = 0x00FF_FFFF,
+        backgroundColorRgb: UInt32 = 0x0000_0000,
+        backgroundOpacityPercent: Double = 50.0,
+        outlineColorRgb: UInt32 = 0x0000_0000,
+        outlineEnabled: Bool = false,
+        bold: Bool = false,
+        italic: Bool = false,
+        alignment: SubtitleAlignment = .bottom,
+        verticalMarginPercent: Double = 5.0
+    ) {
+        self.fontFamily = fontFamily
+        self.fontScalePercent = fontScalePercent
+        self.textColorRgb = textColorRgb
+        self.backgroundColorRgb = backgroundColorRgb
+        self.backgroundOpacityPercent = backgroundOpacityPercent
+        self.outlineColorRgb = outlineColorRgb
+        self.outlineEnabled = outlineEnabled
+        self.bold = bold
+        self.italic = italic
+        self.alignment = alignment
+        self.verticalMarginPercent = verticalMarginPercent
+    }
+
+    public static let `default` = SubtitleStyle()
+
+    /// Clamp values into the shared mobile contract ranges and derive
+    /// alignment from the vertical margin (matching the Rust bridge mapping).
+    public func clamped() -> SubtitleStyle {
+        var copy = self
+        copy.fontScalePercent = SubtitleStyle.finite(copy.fontScalePercent, fallback: 100.0, range: 50.0...300.0)
+        copy.backgroundOpacityPercent = SubtitleStyle.finite(copy.backgroundOpacityPercent, fallback: 50.0, range: 0.0...100.0)
+        copy.verticalMarginPercent = SubtitleStyle.finite(copy.verticalMarginPercent, fallback: 5.0, range: 0.0...50.0)
+        copy.textColorRgb &= 0x00FF_FFFF
+        copy.backgroundColorRgb &= 0x00FF_FFFF
+        copy.outlineColorRgb &= 0x00FF_FFFF
+        if copy.verticalMarginPercent >= 30.0 {
+            copy.alignment = .top
+        } else if copy.verticalMarginPercent >= 10.0 {
+            copy.alignment = .middle
+        } else {
+            copy.alignment = .bottom
+        }
+        return copy
+    }
+
+    private static func finite(_ value: Double, fallback: Double, range: ClosedRange<Double>) -> Double {
+        let base = value.isFinite ? value : fallback
+        let clamped = Swift.min(Swift.max(base, range.lowerBound), range.upperBound)
+        return (clamped * 100.0).rounded() / 100.0
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case fontFamily = "font_family"
+        case fontScalePercent = "font_scale_percent"
+        case textColorRgb = "text_color_rgb"
+        case backgroundColorRgb = "background_color_rgb"
+        case backgroundOpacityPercent = "background_opacity_percent"
+        case outlineColorRgb = "outline_color_rgb"
+        case outlineEnabled = "outline_enabled"
+        case bold
+        case italic
+        case alignment
+        case verticalMarginPercent = "vertical_margin_percent"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = SubtitleStyle.default
+        fontFamily = try container.decodeIfPresent(String.self, forKey: .fontFamily) ?? defaults.fontFamily
+        fontScalePercent = try container.decodeIfPresent(Double.self, forKey: .fontScalePercent) ?? defaults.fontScalePercent
+        textColorRgb = try container.decodeIfPresent(UInt32.self, forKey: .textColorRgb) ?? defaults.textColorRgb
+        backgroundColorRgb = try container.decodeIfPresent(UInt32.self, forKey: .backgroundColorRgb) ?? defaults.backgroundColorRgb
+        backgroundOpacityPercent = try container.decodeIfPresent(Double.self, forKey: .backgroundOpacityPercent) ?? defaults.backgroundOpacityPercent
+        outlineColorRgb = try container.decodeIfPresent(UInt32.self, forKey: .outlineColorRgb) ?? defaults.outlineColorRgb
+        outlineEnabled = try container.decodeIfPresent(Bool.self, forKey: .outlineEnabled) ?? defaults.outlineEnabled
+        bold = try container.decodeIfPresent(Bool.self, forKey: .bold) ?? defaults.bold
+        italic = try container.decodeIfPresent(Bool.self, forKey: .italic) ?? defaults.italic
+        alignment = try container.decodeIfPresent(SubtitleAlignment.self, forKey: .alignment) ?? defaults.alignment
+        verticalMarginPercent = try container.decodeIfPresent(Double.self, forKey: .verticalMarginPercent) ?? defaults.verticalMarginPercent
+    }
+}
+
+/// One discovered external sidecar subtitle candidate.
+public struct ExternalSubtitleCandidate: Codable, Equatable, Identifiable, Sendable {
+    public let uri: String
+    public let displayName: String
+    public let language: String
+    public let format: String
+    public let sizeBytes: UInt64
+    public let matchScore: UInt8
+
+    public var id: String { uri }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        uri = try container.decodeIfPresent(String.self, forKey: .uri) ?? ""
+        displayName = try container.decodeIfPresent(String.self, forKey: .displayName) ?? ""
+        language = try container.decodeIfPresent(String.self, forKey: .language) ?? ""
+        format = try container.decodeIfPresent(String.self, forKey: .format) ?? "other"
+        sizeBytes = try container.decodeIfPresent(UInt64.self, forKey: .sizeBytes) ?? 0
+        matchScore = try container.decodeIfPresent(UInt8.self, forKey: .matchScore) ?? 0
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case uri
+        case displayName = "display_name"
+        case language
+        case format
+        case sizeBytes = "size_bytes"
+        case matchScore = "match_score"
+    }
+}
+
+/// Discovery result returned by the `discover_external_subtitles` action.
+public struct SubtitleDiscoveryResult: Codable, Equatable, Sendable {
+    public let candidates: [ExternalSubtitleCandidate]
+    public let scannedDirectories: Int
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        candidates = try container.decodeIfPresent([ExternalSubtitleCandidate].self, forKey: .candidates) ?? []
+        scannedDirectories = try container.decodeIfPresent(Int.self, forKey: .scannedDirectories) ?? 0
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case candidates
+        case scannedDirectories = "scanned_directories"
+    }
+}
+
+/// Active subtitle cue computed by Rust from the playback position.
+public struct ActiveSubtitleCue: Codable, Equatable, Sendable {
+    public let index: Int
+    public let startSecs: Double
+    public let endSecs: Double
+    public let text: String
+
+    private enum CodingKeys: String, CodingKey {
+        case index
+        case startSecs = "start_secs"
+        case endSecs = "end_secs"
+        case text
+    }
+}
+
+/// Additive external subtitle document projection on `BridgeSnapshot`.
+public struct SubtitleOverlaySnapshot: Codable, Equatable, Sendable {
+    public let activePath: String?
+    public let format: String
+    public let cueCount: Int
+    public let revision: UInt64
+    public let activeCue: ActiveSubtitleCue?
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        activePath = try container.decodeIfPresent(String.self, forKey: .activePath)
+        format = try container.decodeIfPresent(String.self, forKey: .format) ?? "other"
+        cueCount = try container.decodeIfPresent(Int.self, forKey: .cueCount) ?? 0
+        revision = try container.decodeIfPresent(UInt64.self, forKey: .revision) ?? 0
+        activeCue = try container.decodeIfPresent(ActiveSubtitleCue.self, forKey: .activeCue)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case activePath = "active_path"
+        case format
+        case cueCount = "cue_count"
+        case revision
+        case activeCue = "active_cue"
+    }
+}
+
 /// Static capability matrix returned by `lumina_ios_capabilities` and the
 /// init response. Field names mirror `IosCapabilities` serde JSON.
 public struct BridgeCapabilities: Codable, Equatable, Sendable {
@@ -201,9 +714,18 @@ public struct BridgeCapabilities: Codable, Equatable, Sendable {
     public let supportsEmbeddedSubtitleExtraction: Bool
     public let supportsStats: Bool
     public let supportsHwdecControl: Bool
+    /// P2 additive legacy flags (optional for legacy bridge JSON).
+    public let supportsThemes: Bool?
+    public let supportsLocale: Bool?
+    public let supportsShortcuts: Bool?
     /// Generic core capability projection; optional so legacy bridge JSON
     /// without the field still decodes.
     public let playbackCapabilities: PlaybackCapabilities?
+    /// Additive mobile-core capability objects (optional for legacy JSON).
+    public let uiCapabilities: UiCapabilitySnapshot?
+    public let parityCapabilities: ParityCapabilities?
+    public let p2Capabilities: P2PlatformCapabilities?
+    public let exemptions: Exemptions?
 
     private enum CodingKeys: String, CodingKey {
         case apiVersion = "api_version"
@@ -251,7 +773,14 @@ public struct BridgeCapabilities: Codable, Equatable, Sendable {
         case supportsEmbeddedSubtitleExtraction = "supports_embedded_subtitle_extraction"
         case supportsStats = "supports_stats"
         case supportsHwdecControl = "supports_hwdec_control"
+        case supportsThemes = "supports_themes"
+        case supportsLocale = "supports_locale"
+        case supportsShortcuts = "supports_shortcuts"
         case playbackCapabilities
+        case uiCapabilities
+        case parityCapabilities
+        case p2Capabilities
+        case exemptions
     }
 }
 
@@ -354,6 +883,12 @@ public struct BridgeSnapshot: Codable, Equatable, Sendable {
     public let lastError: String?
     public let viewport: BridgeViewport
     public let playlist: BridgePlaylist
+    /// Additive subtitle style/overlay/candidates and appearance fields
+    /// (optional so legacy bridge JSON without them still decodes).
+    public let subtitleStyle: SubtitleStyle?
+    public let subtitleOverlay: SubtitleOverlaySnapshot?
+    public let subtitleCandidates: [ExternalSubtitleCandidate]?
+    public let appearance: AppearanceSnapshot?
 
     private enum CodingKeys: String, CodingKey {
         case status
@@ -378,6 +913,10 @@ public struct BridgeSnapshot: Codable, Equatable, Sendable {
         case lastError = "last_error"
         case viewport
         case playlist
+        case subtitleStyle = "subtitle_style"
+        case subtitleOverlay = "subtitle_overlay"
+        case subtitleCandidates = "subtitle_candidates"
+        case appearance
     }
 }
 
@@ -399,6 +938,14 @@ public struct BridgeEvent: Codable, Equatable, Sendable {
 /// Response envelope for `dispatch`, `poll_events` and `on_host_event`.
 public struct BridgeEventsResponse: Codable, Equatable, Sendable {
     public let events: [BridgeEvent]
+    /// Additive discovery result for `discover_external_subtitles`; omitted for
+    /// other responses.
+    public let subtitleDiscovery: SubtitleDiscoveryResult?
+
+    private enum CodingKeys: String, CodingKey {
+        case events
+        case subtitleDiscovery = "subtitle_discovery"
+    }
 }
 
 /// High-level bridge action JSON accepted by `lumina_ios_dispatch`.
@@ -426,6 +973,10 @@ public enum BridgeAction: Equatable, Sendable {
     case setRepeatMode(mode: String)
     case setHwdec(mode: String)
     case setAbLoop(a: Double?, b: Double?)
+    case discoverExternalSubtitles(mediaUri: String, extraSearchPaths: [String], preferredLanguages: [String])
+    case selectExternalSubtitle(path: String?)
+    case setSubtitleStyle(style: SubtitleStyle)
+    case setAppearance(language: String?, themeMode: String?, accentColor: String?)
 
     private enum CodingKeys: String, CodingKey {
         case action
@@ -442,6 +993,14 @@ public enum BridgeAction: Equatable, Sendable {
         case mode
         case a
         case b
+        case mediaUri = "media_uri"
+        case mediaPath = "media_path"
+        case extraSearchPaths = "extra_search_paths"
+        case preferredLanguages = "preferred_languages"
+        case style
+        case language
+        case themeMode = "theme_mode"
+        case accentColor = "accent_color"
     }
 }
 
@@ -498,6 +1057,25 @@ extension BridgeAction: Codable {
             self = .setAbLoop(
                 a: try container.decodeIfPresent(Double.self, forKey: .a),
                 b: try container.decodeIfPresent(Double.self, forKey: .b)
+            )
+        case "discover_external_subtitles":
+            let primaryUri = try container.decodeIfPresent(String.self, forKey: .mediaUri)
+            let aliasUri = try container.decodeIfPresent(String.self, forKey: .mediaPath)
+            let mediaUri = primaryUri ?? aliasUri ?? ""
+            self = .discoverExternalSubtitles(
+                mediaUri: mediaUri,
+                extraSearchPaths: try container.decodeIfPresent([String].self, forKey: .extraSearchPaths) ?? [],
+                preferredLanguages: try container.decodeIfPresent([String].self, forKey: .preferredLanguages) ?? []
+            )
+        case "select_external_subtitle":
+            self = .selectExternalSubtitle(path: try container.decodeIfPresent(String.self, forKey: .path))
+        case "set_subtitle_style":
+            self = .setSubtitleStyle(style: try container.decode(SubtitleStyle.self, forKey: .style))
+        case "set_appearance":
+            self = .setAppearance(
+                language: try container.decodeIfPresent(String.self, forKey: .language),
+                themeMode: try container.decodeIfPresent(String.self, forKey: .themeMode),
+                accentColor: try container.decodeIfPresent(String.self, forKey: .accentColor)
             )
         default:
             throw DecodingError.dataCorruptedError(
@@ -574,6 +1152,22 @@ extension BridgeAction: Codable {
             try container.encode("set_ab_loop", forKey: .action)
             try container.encodeIfPresent(a, forKey: .a)
             try container.encodeIfPresent(b, forKey: .b)
+        case .discoverExternalSubtitles(let mediaUri, let extraSearchPaths, let preferredLanguages):
+            try container.encode("discover_external_subtitles", forKey: .action)
+            try container.encode(mediaUri, forKey: .mediaUri)
+            try container.encode(extraSearchPaths, forKey: .extraSearchPaths)
+            try container.encode(preferredLanguages, forKey: .preferredLanguages)
+        case .selectExternalSubtitle(let path):
+            try container.encode("select_external_subtitle", forKey: .action)
+            try container.encodeIfPresent(path, forKey: .path)
+        case .setSubtitleStyle(let style):
+            try container.encode("set_subtitle_style", forKey: .action)
+            try container.encode(style, forKey: .style)
+        case .setAppearance(let language, let themeMode, let accentColor):
+            try container.encode("set_appearance", forKey: .action)
+            try container.encodeIfPresent(language, forKey: .language)
+            try container.encodeIfPresent(themeMode, forKey: .themeMode)
+            try container.encodeIfPresent(accentColor, forKey: .accentColor)
         }
     }
 }

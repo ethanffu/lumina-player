@@ -28,6 +28,12 @@ fn swift_host_source() -> String {
         .unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()))
 }
 
+fn read_repo_file(relative: &str) -> String {
+    let path = repo_root().join(relative);
+    fs::read_to_string(&path)
+        .unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()))
+}
+
 /// Parse the top-level `case .<opName>` arms of `execute(_ op: BridgeOp)` and
 /// return each case body keyed by op name.
 fn swift_execute_cases(source: &str) -> BTreeMap<String, String> {
@@ -115,6 +121,9 @@ fn command_handler_cases(kind: CommandKind) -> &'static [&'static str] {
         CommandKind::SeekChapter => &["seekChapter"],
         CommandKind::TakeScreenshot => &["takeScreenshot"],
         CommandKind::AddExternalSubtitle => &["addExternalSubtitle"],
+        // Style is applied from the additive snapshot; the host renders the
+        // styled overlay from snapshot.subtitle_style without a separate op.
+        CommandKind::UpdateSubtitleStyle => &[],
         CommandKind::SetVideoTransform => &["setVideoTransform"],
         CommandKind::SetVideoAdjustments => &["setVideoAdjustments"],
     }
@@ -139,6 +148,14 @@ fn assert_concrete_handler(cases: &BTreeMap<String, String>, op_name: &str) {
         !body.contains("screenshot_failed"),
         "advertised op '{op_name}' is only a screenshot failure stub: {body}"
     );
+    // Downgraded/unimplemented handlers must not be advertised as concrete
+    // (PR #118 Low finding): reject success-style no-op/stub bodies too.
+    for marker in ["not implemented", "is ignored", "unsupported"] {
+        assert!(
+            !body.contains(marker),
+            "advertised op '{op_name}' is a degraded stub containing '{marker}': {body}"
+        );
+    }
 }
 
 struct CapabilityFlag {
@@ -150,7 +167,7 @@ struct CapabilityFlag {
 
 /// Capability flags currently advertised as supported. Each maps to the
 /// generic feature(s) it projects and the command(s)/op handler(s) it exposes.
-fn true_flags(capabilities: &lumina_backend_ios::IosCapabilities) -> [CapabilityFlag; 6] {
+fn true_flags(capabilities: &lumina_backend_ios::IosCapabilities) -> [CapabilityFlag; 11] {
     [
         CapabilityFlag {
             name: "supports_local_playback",
@@ -188,6 +205,36 @@ fn true_flags(capabilities: &lumina_backend_ios::IosCapabilities) -> [Capability
             generic_features: &["ab_loop"],
             commands: &[CommandKind::SetAbLoop],
         },
+        CapabilityFlag {
+            name: "supports_external_subtitle",
+            value: capabilities.supports_external_subtitle,
+            generic_features: &["external_subtitles"],
+            commands: &[CommandKind::AddExternalSubtitle],
+        },
+        CapabilityFlag {
+            name: "supports_subtitle_style",
+            value: capabilities.supports_subtitle_style,
+            generic_features: &["subtitle_style"],
+            commands: &[CommandKind::UpdateSubtitleStyle],
+        },
+        CapabilityFlag {
+            name: "supports_themes",
+            value: capabilities.supports_themes,
+            generic_features: &[],
+            commands: &[],
+        },
+        CapabilityFlag {
+            name: "supports_locale",
+            value: capabilities.supports_locale,
+            generic_features: &[],
+            commands: &[],
+        },
+        CapabilityFlag {
+            name: "supports_shortcuts",
+            value: capabilities.supports_shortcuts,
+            generic_features: &[],
+            commands: &[],
+        },
     ]
 }
 
@@ -207,12 +254,6 @@ fn false_flags(capabilities: &lumina_backend_ios::IosCapabilities) -> Vec<Capabi
             value: capabilities.supports_picture_in_picture,
             generic_features: &[],
             commands: &[],
-        },
-        CapabilityFlag {
-            name: "supports_external_subtitle",
-            value: capabilities.supports_external_subtitle,
-            generic_features: &["external_subtitles"],
-            commands: &[CommandKind::AddExternalSubtitle],
         },
         CapabilityFlag {
             name: "supports_chapters",
@@ -272,12 +313,6 @@ fn false_flags(capabilities: &lumina_backend_ios::IosCapabilities) -> Vec<Capabi
             name: "supports_subtitle_delay",
             value: capabilities.supports_subtitle_delay,
             generic_features: &["subtitle_delay"],
-            commands: &[],
-        },
-        CapabilityFlag {
-            name: "supports_subtitle_style",
-            value: capabilities.supports_subtitle_style,
-            generic_features: &["subtitle_style"],
             commands: &[],
         },
         CapabilityFlag {
@@ -472,4 +507,90 @@ fn advertised_capabilities_match_swift_host_handlers() {
             );
         }
     }
+
+    // P2 parity projection honesty: only the implemented five features are
+    // advertised and the three exemptions are never supported/listed.
+    assert_eq!(
+        capabilities.parity_capabilities.features,
+        vec![
+            "subtitle_discovery".to_string(),
+            "subtitle_basic_styling".to_string(),
+            "themes".to_string(),
+            "locale".to_string(),
+            "shortcuts".to_string(),
+        ]
+    );
+    assert!(capabilities.p2_capabilities.themes_locale);
+    assert!(capabilities.p2_capabilities.keyboard_pointer_shortcuts);
+    assert!(!capabilities.p2_capabilities.media_library);
+    for exempt in lumina_mobile_core::UiExemptFeature::ALL {
+        assert!(!exempt.is_supported());
+        assert!(
+            !capabilities
+                .parity_capabilities
+                .features
+                .iter()
+                .any(|feature| feature == exempt.as_str())
+        );
+        assert!(
+            !capabilities
+                .ui_capabilities
+                .features
+                .iter()
+                .any(|feature| feature == exempt.as_str())
+        );
+    }
+    let exemptions = serde_json::to_value(&capabilities).unwrap();
+    for key in [
+        "glsl_shaders_mpv_filters",
+        "ytdlp_stream_resolution",
+        "ffmpeg_cli_dependent_features",
+    ] {
+        assert_eq!(exemptions["exemptions"][key]["supported"], false);
+    }
+
+    // New P2 capabilities are backed by real Swift implementation files, not
+    // just capability flags.
+    let theme_tokens = read_repo_file("ios/LuminaCoreKit/Sources/LuminaCoreKit/ThemeTokens.swift");
+    assert!(theme_tokens.contains("lumina-ui.theme-tokens.v1"));
+    for accent in [
+        "case sky",
+        "case violet",
+        "case emerald",
+        "case amber",
+        "case rose",
+        "case coral",
+    ] {
+        assert!(
+            theme_tokens.contains(accent),
+            "missing theme accent {accent}"
+        );
+    }
+    let localization = read_repo_file("ios/LuminaCoreKit/Sources/LuminaCoreKit/Localization.swift");
+    assert!(localization.contains("lumina-ui.i18n-catalog.v1"));
+    assert!(localization.contains("case zhCn = \"zh_cn\""));
+    let shortcuts = read_repo_file("ios/LuminaCoreKit/Sources/LuminaCoreKit/Shortcuts.swift");
+    assert!(shortcuts.contains("public enum ShortcutMapping"));
+    assert!(shortcuts.contains("case togglePlayPause"));
+    let settings = read_repo_file("ios/LuminaPlayer/SettingsView.swift");
+    for marker in [
+        "P2ThemeLocale",
+        "P2KeyboardShortcuts",
+        "ExemptSectionTitle",
+        "SubtitleStyleControls()",
+        "ShortcutMapping.displayActions",
+    ] {
+        assert!(settings.contains(marker), "SettingsView missing {marker}");
+    }
+    let overlay = read_repo_file("ios/LuminaPlayer/Player/SubtitleOverlayView.swift");
+    assert!(overlay.contains("struct SubtitleOverlayView"));
+    let picker = read_repo_file("ios/LuminaPlayer/SubtitlePickerView.swift");
+    assert!(picker.contains("P2SubtitleDiscovery"));
+    let keyboard = read_repo_file("ios/LuminaPlayer/KeyboardShortcuts.swift");
+    assert!(keyboard.contains("UIKeyCommand"));
+    assert!(keyboard.contains("ShortcutCommands"));
+    let model = read_repo_file("ios/LuminaPlayer/AppModel.swift");
+    assert!(model.contains("setSubtitleStyle"));
+    assert!(model.contains("setAppearance"));
+    assert!(model.contains("discoverExternalSubtitles"));
 }
