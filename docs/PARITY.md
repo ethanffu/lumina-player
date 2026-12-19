@@ -1,15 +1,16 @@
 # Cross-platform parity matrix (v1)
 
 Status baseline for this W-D parity/verification sync: main
-`76694a488b909ae69ed3cc2a7d47cb64f154abbe` (2026-12-19 UTC; superseded tracked baselines
+`09a6533f7ce61b84a230b7a9bbff0960c1b617a3` (2026-12-19 UTC; superseded tracked baselines
+`76694a488b909ae69ed3cc2a7d47cb64f154abbe`,
 `bf7dc3191620b003fabadf18c40ee5fe045eca06` and
 `8d85e37d81e19fbcfc397960f42bf276817e9de6`, prior W-D baseline
 `47a1be27f56aa85f06e1c8e97cca0c3ac99183bf`). This updates the W0 v1 tracking baseline
 `e18258358ee7daeba3a63639dc74dafd9279f93f` (2026-12-18) and historical v1 baseline
 `61864beb68f81a578fad9cfc1e182e5de67424bf` for merged W0/W-A1/W-A2/W-C wave PRs and shared
-catalog/docs work including W-A2 iOS #154, Windows D3d11va engine wiring #155 and macOS parity
-follow-up #156; statuses remain deliberately conservative and device/runtime/signing behavior
-stays **UNVERIFIED**.
+catalog/docs work including W-A2 iOS #154, Windows D3d11va engine wiring #155, macOS parity
+follow-up #156 and Windows custom manifest/embed-resource #158; statuses remain deliberately
+conservative and device/runtime/signing behavior stays **UNVERIFIED**.
 
 This is the v1 reference for platform feature parity. It records what is actually on `main` at
 the baseline commit, not planned intent. Statuses are deliberately conservative: CI compile or
@@ -192,17 +193,18 @@ above, which remain the status vocabulary for landed work. The execution waves a
 - **W-E — bug discovery and fixes**: defects found during waves are fixed by the owning bot with
   regression tests; Helm routes any needed status/evidence update back to Beacon (W-D).
 
-At the W-D sync baseline `76694a4` (2026-12-19; prior tracked baselines `bf7dc31` and `8d85e37`),
-merged wave PRs are recorded with CI evidence in [`docs/VERIFICATION.md`](VERIFICATION.md): W0
-docs/contracts (#114–#117, #120, #122, #124, #125), CI hooks (#119, #138), W-A1 Android (#128),
-iOS (#133) and HarmonyOS (#134), W-A2 Android (#148), HarmonyOS phone/tablet/PC (#147) and iOS
-(#154, replacing closed #150), shared W-A2 catalog keys (#149, #151), W-C macOS menu bar/
+At the W-D sync baseline `09a6533` (2026-12-19; prior tracked baselines `76694a4`, `bf7dc31` and
+`8d85e37`), merged wave PRs are recorded with CI evidence in [`docs/VERIFICATION.md`](VERIFICATION.md):
+W0 docs/contracts (#114–#117, #120, #122, #124, #125), CI hooks (#119, #138), W-A1 Android
+(#128), iOS (#133) and HarmonyOS (#134), W-A2 Android (#148), HarmonyOS phone/tablet/PC (#147)
+and iOS (#154, replacing closed #150), shared W-A2 catalog keys (#149, #151), W-C macOS menu bar/
 notifications/power (#121, #126), Metal EDR renderer/HDR policy (#130, #139), headless Metal
 smoke-assertion fix (#141) and macOS parity follow-up #156 (notification artwork, renderer
 capability honesty, docs refresh), Windows shared engine/tray/helper/SMTC/GPU work (#127, #129,
-#131, #132, #135, #136, #137, #140, #142, #143, #146) and Windows `D3d11va` hwdec capability
-wiring (#155). iOS W-A2 is merged via #154; #150 remains closed and not merged. Device/emulator
-runtime and signing/store distribution remain **UNVERIFIED**.
+#131, #132, #135, #136, #137, #140, #142, #143, #146), Windows `D3d11va` hwdec capability wiring
+(#155) and Windows custom application manifest/embed-resource build support (#158). iOS W-A2 is
+merged via #154; #150 remains closed and not merged. Device/emulator runtime and signing/store
+distribution remain **UNVERIFIED**.
 
 Program scope is all owner-approved parity work, including macOS HDR/10-bit/GPU renderer in W-C;
 only signing/store distribution and release credentials are owner-gated out of scope. Current
@@ -369,7 +371,7 @@ keyboard/pointer shortcuts, honest 35-flag parity/exemption capability projectio
 exemption UI. Android W-A2 (#148, merge `db35ea5`) adds SAF document-tree/local folder scanning
 and grid/list library with resume, history, saved playlists/M3U, favorites, global search, queue
 sort/reverse/deduplicate and honest P2 content capability projection. `ci.yml` current main run
-`50490676651` on `76694a4` has `Android crates check` and `Android Gradle build check` success;
+`50491570359` on `09a6533` has `Android crates check` and `Android Gradle build check` success;
 PR #148 head `aa29d88` checks pass (`ci.yml` `50450728119`, `cross-platform.yml` `50450728116`,
 `ohos.yml` `50450728107`, `quality.yml` `50450728171`). Subtitle discovery remains `Partial`
 (SAF/`content://` sidecar auto-discovery unsupported); themes/locale, shortcuts, media library and
@@ -383,8 +385,8 @@ iOS W-A1 (#133, merge `fc3932f`) implements external subtitle discovery/parsing 
 with a styled SwiftUI overlay, themes/locale catalog/accent tokens, keyboard/pointer shortcuts and
 the shared 35-flag parity/exemption capability projection. PR #133 head `fb800ba` checks pass
 (`ci.yml` `50443681411`, `cross-platform.yml` `50443681414`, `ohos.yml` `50443681395`,
-`quality.yml` `50443681458`), and current main `cross-platform.yml` run `50490676626` on
-`76694a4` passes `iOS simulator build check`. Subtitle discovery/styling, themes/locale and
+`quality.yml` `50443681458`), and current main `cross-platform.yml` run `50491570371` on
+`09a6533` passes `iOS simulator build check`. Subtitle discovery/styling, themes/locale and
 shortcuts are `Unverified`: host Rust tests, simulator compile/link and LuminaCoreKit SwiftPM
 XCTest are CI-only and no simulator/device app runtime, styled overlay rendering, folder-picker
 security-scope retention or hardware-keyboard behavior was validated on Apple hardware.
@@ -414,8 +416,8 @@ text-input/picker focus isolation, and additive parity/p2/platform/exemption cap
 preserving old wire fields. HarmonyOS W-A2 (#147, merge `c4fdfac`) adds Rust content contracts
 and ArkUI Library/History/Saved/Favorites/Search tabs, smart playlists, tags, M3U import/export
 and honest P2 capability projection; native video-frame thumbnails are absent
-(`thumbnail.available` false, placeholder tiles). `ohos.yml` current main run `50490676647` on
-`76694a4` has both jobs success; PR #147 head `888ddda` checks pass (`ci.yml` `50452121325`,
+(`thumbnail.available` false, placeholder tiles). `ohos.yml` current main run `50491570397` on
+`09a6533` has both jobs success; PR #147 head `888ddda` checks pass (`ci.yml` `50452121325`,
 `cross-platform.yml` `50452121306`, `ohos.yml` `50452121343`, `quality.yml` `50452121386`).
 Subtitle discovery/styling, themes/locale, shortcuts, media library and history/playlists/
 favorites/search are `Unverified` on both HarmonyOS columns; background audio/mini player,
@@ -449,7 +451,7 @@ VideoToolbox-copy. W-C adds the VideoToolbox-copy + IOSurface/Metal EDR renderer
 render/fallback policy (#130, merge `cc11941`) and wires `RendererKind::Metal` into the shared
 dispatch with software-renderer fallback (#139, merge `40fadfa`); #141 (merge `3cd70cd`) updates
 the headless smoke assertion to accept the Metal renderer. `macOS compile check` passes on
-current main `cross-platform.yml` run `50490676626` (`76694a4`), so macOS HDR/tone mapping/color
+current main `cross-platform.yml` run `50491570371` (`09a6533`), so macOS HDR/tone mapping/color
 is `Unverified` (code merged and CI-compiled, Mac hardware/EDR runtime **UNVERIFIED**). #156
 (head `1f2b2f4`, merge `76694a4`) adds pure `RendererRuntimeState` live capability reporting so
 detached/downgraded/fatal renderer states no longer claim HDR/EDR/10-bit output; device EDR/Metal
