@@ -5,10 +5,13 @@ Windows packaging/release skeleton merged in PR #78; P1, P2 and P3 manual verifi
 added (PR #92, #107, #123); WGL/OpenGL renderer wiring/reporting and SMTC artwork/`art_url`
 forwarding merged (PR #142, #143, #146); shared Windows parity fixes for locale/ACL/library
 scan/notifier activation/capability honesty, the `HwDecMode::D3d11va` contract and named-pipe PCM
-analysis landed (PR #129, #131, #132, #135, #137, #138, #140); WinRT toast notification artwork
-with balloon fallback added in the notification-artwork PR on this branch. Baseline `main`
-`e56e31e` (2026-12-19). All Windows
-runtime/device behavior remains UNVERIFIED on a real Windows 10/11 device.**
+analysis landed (PR #129, #131, #132, #135, #137, #138, #140); Windows `platform_hwdec_capabilities`
+now advertises `AutoSafe`/`D3d11va`/`Off` (PR #155); the single custom application manifest is
+embedded via the vendored `embed-resource` patch (PR #158); spawn-time Windows Job Object
+process-tree containment is merged (PR #159); gated WinRT toast artwork with
+balloon/async-failure fallback is added in the notification-artwork PR. Baseline
+`main` `0fd8d36` (2026-12-19). All Windows runtime/device behavior remains UNVERIFIED on a real
+Windows 10/11 device.**
 
 Automated verification covers compilation on a hosted Windows runner, the Linux pure-logic test
 suites, and the hosted Windows integration/pure-logic tests. **All Windows runtime/device
@@ -19,12 +22,10 @@ a real Windows 10/11 device.** The Windows release workflow
 and `v*` tag pushes; it uploads unsigned workflow artifacts only and does not create or update a
 GitHub Release. Signing, certificate/store publishing and winget are deferred.
 
-Open/blocked items that are not Windows-owned implementation work are listed under
-**Shared-change requests** below: the GPUI single-manifest settings
-(`longPathAware`/UTF-8 `activeCodePage`/root `assemblyIdentity`), Windows packaging/version-parity
-reach into shared PR CI, the Windows `D3d11va` hwdec capability wiring in the shared engine,
-unpackaged toast AUMID/COM-activator registration, and optional broader Windows CI coverage. Do
-not claim them done.
+Open/blocked items are listed under **Shared-change requests** below: Windows
+packaging/version-parity reach into shared PR CI, Beacon refresh of
+`docs/VERIFICATION.md`/`docs/PARITY.md`, unpackaged toast AUMID/shortcut and COM-activator
+registration in packaging, and optional broader Windows CI coverage. Do not claim them done.
 
 ## Merged work map
 
@@ -57,7 +58,10 @@ not claim them done.
 | #143 | Chord wires `renderer_windows.rs` (`Renderer::Windows` and `create_renderer` Windows arm respecting `force_software_renderer` with `SwRenderer` fallback) and adds GPU `RendererKind::WglPbo`. |
 | #146 | Rudder reports `RendererKind::WglPbo` from `renderer_windows.rs` and refreshes renderer docs. |
 | #152 | Beacon/shared docs pass that refreshed `docs/WINDOWS.md` ownership rows (Prism/Chord/Beacon ownership, Rudder landed paths). |
-| Notification-artwork PR (this branch) | Rudder notification artwork via WinRT toast XML with balloon fallback, stale notify/SMTC/asset comment fixes and a full `docs/WINDOWS.md` state/limitations refresh. |
+| #155 | Chord: Windows `platform_hwdec_capabilities()` advertises `AutoSafe`/`D3d11va` (`hwdec=d3d11va-copy` copy-back)/`Off` via target-independent platform enum and unit tests; copy-back remains valid with WGL/PBO or `SwRenderer`; hardware decode runtime unverified. |
+| #158 | Compass: embeds a single custom application manifest (`crates/lumina-app/lumina-player-manifest.rc` + `lumina-player.manifest.xml`) with vendored `embed-resource` patch suppressing GPUI's bundled manifest link; manifest includes `longPathAware`, UTF-8 `activeCodePage`, root `assemblyIdentity`, `asInvoker`, PerMonitorV2/SegmentHeap/Common-Controls v6 plus host static guard tests; `assets/windows/lumina-player.rc` still carries icon/`VERSIONINFO` only. |
+| #159 | Compass: spawns isolated Windows child processes suspended, assigns them to a kill-on-close Job Object before resuming, and terminates the spawn-time job first with a kill-time ToolHelp snapshot fallback (removes the pre-snapshot descendant-detach race); Windows runtime containment remains device-unverified. |
+| Notification-artwork PR | Rudder gated WinRT toast artwork path (only when COM initialized and Start Menu shortcut confirms `TOAST_APP_ID` registration; synchronous failure and async `ToastNotification::Failed` schedule balloon fallback; default/unregistered builds use balloons directly), capability-honest `ARTWORK_PATH_SUPPORTED = false`/`TOAST_ARTWORK_XML_SUPPORTED = true`, stale notify/SMTC/asset comment fixes and full `docs/WINDOWS.md` state/limitations refresh. |
 
 ## Current Windows state (verified from the Linux checkout)
 
@@ -86,10 +90,12 @@ not claim them done.
 - **Packaging/assets:** `assets/windows/**` (`.rc`, `.ico`, icon generator) and
   `packaging/windows/**` (portable stage script, NSIS/NSIS-compatible per-user installer, WiX
   MSI source, provisioning/version-parity scripts) are merged. The unsigned release skeleton
-  merged in PR #78 adds `.github/workflows/release-windows.yml`; the hosted `windows-latest`
-  release build linked the embedded icon/`VERSIONINFO` and GPUI's single manifest, but rendered
-  resource/manifest inspection, version metadata inspection and installer/portable/MSI behavior
-  on a real Windows 10/11 device remain **UNVERIFIED**.
+  merged in PR #78 adds `.github/workflows/release-windows.yml`. PR #158 now embeds a single
+  custom application manifest alongside the icon/`VERSIONINFO` (see below); host static manifest
+  guards (`crates/lumina-app/tests/windows_manifest_guard.rs`) and `build.rs` version checks cover
+  one `RT_MANIFEST` ID 1 and workspace version parity. Rendered resource/manifest inspection,
+  version metadata inspection, a full release link with the custom manifest and
+  installer/portable/MSI behavior on a real Windows 10/11 device remain **UNVERIFIED**.
 - **Dependencies (Compass-owned manifests; no new dependency in the notification-artwork PR):**
   - `lumina-platform`: target dependencies `notify`, `raw-window-handle`, `windows-sys 0.61.2`
     (`Win32_Foundation`, `Win32_Graphics_Gdi`, `Win32_Security`,
@@ -99,7 +105,9 @@ not claim them done.
     `Win32_UI_WindowsAndMessaging`) and `windows 0.61` (`Data_Xml_Dom`, `Media`,
     `Storage_Streams`, `UI_Notifications`, `Win32_System_WinRT`, `Win32_System_Com`,
     `Win32_Foundation`). The `UI_Notifications` and `Data_Xml_Dom` features (enabled by Compass
-    PR #131) power the WinRT toast artwork path; no Windows App SDK or new crate is required.
+    PR #131) power the WinRT toast path, and the toast-gating shortcut property-store probe uses
+    existing `Win32_UI_Shell`/`Win32_System_Com` bindings plus local raw Shell/OLE FFI; no Windows
+    App SDK, new crate or new manifest feature is required.
   - `lumina-core`: Windows `windows-sys 0.61.2` features for Job Object/ToolHelp/threading,
     file/ACL hardening and the Windows UI locale probe (PR #22/#131).
 - **Cross-platform gating:** `lumina-backend-mpv` gates EGL/GL dependencies and `renderer_egl`
@@ -122,11 +130,13 @@ not claim them done.
     renderer is GPU and the analysis backend is available. The Windows named-pipe runtime path
     is compile-checked and covered by Windows-target source logic, but actual spectrum/waveform
     rendering on Windows remains **UNVERIFIED**.
-  - **Hwdec:** `HwDecMode::D3d11va` (with `d3d11va-copy` mpv value, badge `D3D11`, aliases and
-    GPU-only capability handling) landed in the shared contract in PR #140. The shared engine
-    `platform_hwdec_capabilities()` Windows arm still reports only `AutoSafe`/`Off`; wiring
-    `D3d11va` there is an open Chord/shared-engine follow-up (listed under shared requests), and
-    all Windows hardware-decode runtime behavior is **UNVERIFIED**.
+  - **Hwdec:** `HwDecMode::D3d11va` (`d3d11va-copy` mpv value, badge `D3D11`, aliases and GPU-only
+    capability handling) landed in the shared contract in PR #140, and PR #155 makes the Windows
+    `hwdec_capabilities_for_platform`/`platform_hwdec_capabilities` arm advertise
+    `AutoSafe`/`D3d11va`/`Off`. D3D11VA is declared from the Windows decoder family without a
+    runtime probe; every advertised explicit mode is copy-back and valid with either WGL/PBO or
+    `SwRenderer`. Actual hardware decode/fallback behavior on Windows 10/11 remains
+    **UNVERIFIED**.
   - **Locale/font:** `lumina-app/src/main.rs` implements Windows CRT `setlocale(LC_NUMERIC, "C")`
     (PR #131); `Language::System` probes `GetUserDefaultUILanguage` (with
     `GetUserDefaultLocaleName` fallback and POSIX env override) (PR #131); `detect_subtitle_font`
@@ -181,58 +191,58 @@ not claim them done.
   builds are GUI subsystem while debug builds keep the console; configures numeric locale with
   `setlocale(LC_NUMERIC, c"C")` on Unix and the Windows CRT on Windows; inside the `open_window`
   closure it calls `platform.attach_window(&*window)` so SMTC attaches to the live Win32 window.
-- **Resource embedding and manifest:** `crates/lumina-app/build.rs` compiles
-  `assets/windows/lumina-player.rc` via the Windows-only `embed-resource` build dependency; the
-  `.rc` contains only the `.ico` and `VERSIONINFO` resources. GPUI's default `windows-manifest`
-  feature embeds the single application manifest (`gpui/resources/windows/gpui.manifest.xml`);
-  Lumina's `.rc` must not embed a second `RT_MANIFEST` resource (duplicate `MANIFEST` resource
-  causes `CVTRES` `CVT1100` / `LNK1123` at link time). The standalone PR #16 manifest was
-  removed; the active manifest is GPUI's (`asInvoker`, Windows 10 `supportedOS`, PerMonitorV2,
-  `SegmentHeap`, Common-Controls v6), so the earlier draft's
-  `longPathAware`/UTF-8 `activeCodePage`/root `assemblyIdentity` settings are absent unless
-  GPUI's manifest is customized upstream.
-  - **Open item — re-add manifest settings via an upstream-compatible single manifest (blocked
-    by GPUI 0.3.0 force-enabled `windows-manifest`):** exact needed change: either (a) upstream
-    GPUI customizes `resources/windows/gpui.manifest.xml` adding `longPathAware` (2016
-    `WindowsSettings`), UTF-8 `activeCodePage` (2019 `WindowsSettings`) and a root
-    `assemblyIdentity` (`type="win32" name="io.github.ethanffu.LuminaPlayer"
-    version="<workspace 4-part version>" processorArchitecture="*"`) while preserving
-    `asInvoker`, Windows 10 `supportedOS`, `PerMonitorV2`, `SegmentHeap` and Common-Controls v6,
-    or (b) vendor/patch the GPUI crates to disable `windows-manifest` and embed that single
-    manifest from `lumina-app/build.rs`. **Do not** re-embed an `RT_MANIFEST` resource in
-    `assets/windows/lumina-player.rc`. Until this open item is resolved (tracked via Helm ->
-    Compass/upstream GPUI), long-path (>260 characters) behavior, UTF-8 active code page
-    assumptions and any explicit assembly identity remain **UNVERIFIED** on Windows 10/11
-    devices.
+- **Resource embedding and single application manifest (PR #158):** `crates/lumina-app/build.rs`
+  compiles Rudder-owned `assets/windows/lumina-player.rc` (application icon + `VERSIONINFO` only;
+  no `RT_MANIFEST`) through `embed-resource`, and separately compiles Compass-owned
+  `crates/lumina-app/lumina-player-manifest.rc` referencing
+  `crates/lumina-app/lumina-player.manifest.xml`. PR #158 vendors a minimal `embed-resource`
+  3.0.12 patch under `vendor/embed-resource` (configured by `.cargo/config.toml`
+  `EMBED_RESOURCE_SKIP_LINK_PACKAGES=gpui`) so GPUI 0.3.0's bundled `RT_MANIFEST` link is
+  suppressed and the custom manifest is the executable's single type-24 ID-1 resource, avoiding
+  duplicate `MANIFEST` failure (`CVTRES` `CVT1100` / `LNK1123`). Do **not** add an `RT_MANIFEST`
+  resource to `assets/windows/lumina-player.rc`; the custom manifest carries `asInvoker`, Windows
+  10 `supportedOS`, PerMonitorV2 (with legacy `true/pm`), `SegmentHeap`, `longPathAware=true`,
+  UTF-8 `activeCodePage`, the root `assemblyIdentity`
+  (`type="win32" name="io.github.ethanffu.LuminaPlayer" version="<workspace version>.0"
+  processorArchitecture="*"`) and Common-Controls v6. `build.rs` asserts the manifest version
+  matches the workspace version, and host static tests in
+  `crates/lumina-app/tests/windows_manifest_guard.rs` guard the manifest content and single
+  `RT_MANIFEST` setup. Actual `rc.exe`/release linking with the custom manifest, `mt.exe`
+  inspection and rendering of long paths/UTF-8 active code page/assembly identity/DPI/version
+  metadata on a real Windows 10/11 device remain **UNVERIFIED**.
 - **Shared Windows fixes merged in PR #22/#131:** `lumina-core/src/playlist.rs` and
   `lumina-platform::source_from_arg` handle Windows drive/UNC `file://` URIs;
-  `lumina-core/src/process.rs` assigns a kill-on-close Job Object to child/descendants at kill
-  time (a descendant that detaches before the ToolHelp snapshot can still escape; spawn-time job
-  assignment remains a future contract change); `lumina-core/src/windows_acl.rs` creates
+  `lumina-core/src/process.rs` spawns isolated Windows child processes suspended, assigns them
+  to a kill-on-close Job Object before resuming, and terminates that spawn-time job first with a
+  kill-time ToolHelp snapshot/`TerminateProcess` fallback (PR #159 removes the earlier
+  pre-snapshot descendant-detach race); `lumina-core/src/windows_acl.rs` creates
   config/yt-dlp temp files with an owner-only protected DACL (falling back to inherited
   permissions with a warning on volumes without ACL support); `config.rs` probes the Windows UI
   language; `library.rs` tolerates inaccessible child entries and skips hidden/system entries on
   Windows (root errors still surface); `main.rs` sets the C numeric locale on Windows CRT.
   All of these remain compile/host-test verified only until validated on a Windows 10/11 device.
-- **Notifications (notification-artwork PR):** Windows track-change notifications attempt a WinRT
-  `ToastNotification` built with the existing `windows` crate (`UI_Notifications`,
-  `Data_Xml_Dom`, `Win32_System_Com`) using `ToastNotificationManager::CreateToastNotifierWithId`
-  with `TOAST_APP_ID = "io.github.ethanffu.luminaplayer"`. ToastGeneric XML embeds valid
-  artwork paths as percent-encoded `file://` URIs (`appLogoOverride`) and XML-escapes
-  title/body; `PlatformBridge` supplies the cached cover-art path through
-  `format_track_notification_with_fallback`. If COM initialization/notifier creation/XML
-  load/`Show` fails, the notifier falls back to the classic `Shell_NotifyIconW` `NIF_INFO`
-  balloon on the hidden top-level anchor window; balloons omit artwork. **Unpackaged identity
-  blocker (open):** Windows toast delivery for an unpackaged Win32 executable requires a
-  registered AppUserModelID (typically a Start Menu shortcut carrying
-  `System.AppUserModel.ID`, not set by the current NSIS/MSI/portable skeleton) and a
-  `ToastActivatorCLSID` COM local server for cold toast activation; the current installer only
-  creates ordinary shortcuts. The toast path attempts the explicit AUMID and falls back to
-  balloons when the OS rejects it, but until packaging registers the AUMID and COM activator,
-  actual toast/artwork display can be suppressed or unavailable on portable/unpackaged builds.
-  Device toast/artwork display and click activation remain **UNVERIFIED**. Toast click also
-  registers an in-process `Activated` handler for `PlatformCommand::Raise` best-effort; cold
-  activation routing is not guaranteed without COM registration.
+- **Notifications (notification-artwork PR follow-up):** Windows track-change notifications use
+  the hidden-anchor `Shell_NotifyIconW` `NIF_INFO` balloon path by default. A WinRT ToastGeneric
+  toast (`Windows.UI.Notifications`) is attempted only when the worker COM STA initialized and a
+  Start Menu shortcut in the per-user or all-users Programs folder confirms
+  `System.AppUserModel.ID == TOAST_APP_ID` (`io.github.ethanffu.luminaplayer`) through a raw Shell
+  property-store lookup using existing `shell32`/`ole32` bindings (no new crate feature). This
+  gating prevents an unpackaged/unregistered build from having Windows silently suppress a toast
+  while skipping the balloon metadata/click-to-raise path. The current NSIS/MSI/portable
+  packaging does not set that shortcut AUMID or register a `ToastActivatorCLSID` COM local
+  server, so default/portable builds use balloons directly; when a registered shortcut allows a
+  toast attempt, ToastGeneric XML embeds valid artwork paths as percent-encoded `file://` URIs
+  (`appLogoOverride`) and XML-escapes title/body. Synchronous COM/notifier/creation/XML/`Show`
+  failures and an asynchronous `ToastNotification::Failed` event schedule a balloon fallback for
+  the same notification (preserving its metadata and balloon click-to-raise); stale failures
+  from a replaced toast are ignored. `PlatformBridge` starts the notifier with
+  `start_with_commands` (PR #131), so balloon click-to-raise sends `PlatformCommand::Raise`;
+  the toast path also registers an in-process `Activated` handler for `Raise` best-effort, while
+  cold toast activation still needs COM `ToastActivatorCLSID` registration. Capability honesty:
+  `ARTWORK_PATH_SUPPORTED = false` for the delivered default path (balloons have no artwork),
+  `BALLOON_ARTWORK_PATH_SUPPORTED = false`, and `TOAST_ARTWORK_XML_SUPPORTED = true` only for the
+  toast XML builder. Actual toast/artwork/async-failure/activation display on Windows 10/11
+  remains **UNVERIFIED**.
 - **Still device-limited / unverified specifics:**
   - All GUI/GPUI rendering, `rfd` native dialogs, libmpv DLL loading/playback, WGL/OpenGL
     output/fallback, hardware decoding, HDR/tone-mapping presentation, GLSL/deband/interpolation
@@ -251,9 +261,9 @@ not claim them done.
     `RendererKind::WglPbo` (PR #143/#146); `create_renderer` selects it by default with
     `SwRenderer` fallback. Hosted Windows compile checks compile the module and unit tests, but
     GPU rendering/WGL context behavior, fallback behavior and device output remain **UNVERIFIED**.
-    `HwDecMode::D3d11va` is now in the shared contract (PR #140) but `platform_hwdec_capabilities`
-    on Windows still advertises only `AutoSafe`/`Off`; adding the Windows arm is an open Chord
-    follow-up.
+    `HwDecMode::D3d11va` is advertised on Windows alongside `AutoSafe`/`Off` as copy-back
+    `hwdec=d3d11va-copy` (shared contract PR #140, Windows capability arm PR #155); actual
+    hardware decode/fallback behavior remains **UNVERIFIED**.
   - `analysis.rs` at the shared engine level is Anchor-owned; `renderer_windows.rs` is
     Rudder-owned and already wired in PR #143/#146.
 
@@ -272,7 +282,7 @@ compiled on Linux via `#[path]` in integration tests (and recompiled/run on Wind
 | `app_icon` (P3) | `AppIcon::load()` prefers the embedded `1 ICON` resource (`LoadIconW(module, 1)`), then `ExtractIconW` from the running executable, then shared `IDI_APPLICATION`; tracks ownership so only extracted handles are destroyed via `DestroyIcon` on drop (shared resource/system icons are never destroyed). `AppIconSource` exposes the chosen source for debug logging. |
 | `window_visibility` / `window_visibility_logic` (#127) | `set_window_visible<W: raw_window_handle::HasWindowHandle>(window, visible) -> Result<(), String>` resolves the `RawWindowHandle::Win32` HWND, validates it with `IsWindow`, and calls `ShowWindow`: `SW_HIDE` when hiding, or `SW_RESTORE` for an iconic window / `SW_SHOW` otherwise followed by best-effort `SetForegroundWindow` when showing. `ShowWindow`'s zero return is not treated as an error; null/non-Win32/non-window handles return clean errors. Pure command-selection/HWND/error logic tested by `tests/windows_window_visibility_logic.rs`; a Windows-only unit test covers rejected handles. Real device tray hide/restore/foreground behavior remains UNVERIFIED. |
 | `tray` / `tray_logic` (#40, P3) | `TrayService::{start, update, is_watcher_active, shutdown}` on a dedicated hidden top-level window thread (created without `WS_VISIBLE`, never shown, and not an `HWND_MESSAGE` message-only window so Explorer broadcasts reach it) using `Shell_NotifyIconW`; menu actions Show/Hide, Play/Pause, Next, Previous and Quit map to `PlatformCommand`; localized tooltip/menu labels. Loads the app icon through `app_icon::AppIcon`, registers `RegisterWindowMessageW("TaskbarCreated")` and re-adds the icon with the latest/last state when the broadcast arrives (Explorer-restart recovery remains device-UNVERIFIED), and falls back to `NIM_ADD` when `NIM_MODIFY` fails. Pure message-dispatch/menu/icon logic tested by `tests/windows_tray_notify_logic.rs`. |
-| `notify` / `notify_logic` (#40, P3, plus notification-artwork PR) | `DesktopNotifier::{start, start_with_commands, notify, shutdown}` attempts a WinRT toast first (`ToastGeneric` XML from pure `notify_logic::toast_xml`, artwork path normalized to a percent-encoded `file://` URI in an `appLogoOverride` image, title/body XML-escaped) using `ToastNotificationManager::CreateToastNotifierWithId(TOAST_APP_ID)` on a COM STA worker; falls back to `Shell_NotifyIconW` balloons (`NIF_INFO`) anchored to a hidden top-level window when toast COM/creation/XML/`Show` fails. Balloons use Win32 buffer truncation, never display artwork (`BALLOON_ARTWORK_PATH_SUPPORTED = false`; `ARTWORK_PATH_SUPPORTED = true` only describes the toast path), and keep `TaskbarCreated` anchor reset, `app_icon::AppIcon`, and click-to-raise (`NIN_BALLOONUSERCLICK` / legacy `WM_LBUTTONUP`) via `PlatformCommand::Raise`; toast activation also registers an in-process `Activated` handler best-effort. Unpackaged AUMID/COM-activator registration is not yet provided by packaging, so OS toast delivery/artwork display may be unavailable and runtime behavior is device-UNVERIFIED. Pure formatting/truncation/toast-XML/artwork-URI/click logic tested by `tests/windows_tray_notify_logic.rs`. |
+| `notify` / `notify_logic` (#40, P3, plus notification-artwork PR) | `DesktopNotifier::{start, start_with_commands, notify, shutdown}` uses hidden-anchor `Shell_NotifyIconW` balloons (`NIF_INFO`) by default, preserving Win32 title/body truncation and click-to-raise (`NIN_BALLOONUSERCLICK` / `WM_LBUTTONUP` → `PlatformCommand::Raise`); balloon click-to-raise is wired via `start_with_commands` from `PlatformBridge` (PR #131). A WinRT toast is attempted only when COM STA initialization succeeds and a Start Menu shortcut (per-user/all-users Programs) confirms `System.AppUserModel.ID == TOAST_APP_ID` via raw Shell property-store lookup (no new feature); on a registered path, ToastGeneric XML from pure `notify_logic::toast_xml` embeds artwork as percent-encoded `file://` `appLogoOverride` and XML-escapes title/body, and synchronous creation/XML/`Show` errors or async `ToastNotification::Failed` schedule balloon fallback for the same notification (stale replaced-toast failures ignored). Current packaging does not register the shortcut AUMID/TOAST activator, so unpackaged/portable default uses balloons directly. Capability honesty: `ARTWORK_PATH_SUPPORTED = false` (delivered default path / fallback balloons have no artwork), `BALLOON_ARTWORK_PATH_SUPPORTED = false`, `TOAST_ARTWORK_XML_SUPPORTED = true` only for the toast XML builder. Pure formatting/truncation/toast-XML/artwork-URI/toast-gating/failure-fallback/click/dispatch logic tested by `tests/windows_tray_notify_logic.rs`; device runtime remains UNVERIFIED. |
 | `watcher` / `watcher_logic` (#35, P3) | `LibraryWatcher::{start, start_with_debounce, set_folders, shutdown}` using the `notify` crate recursive Windows watcher with a ~1.5 s debounce; emits `PlatformCommand::LibraryFolderChanged`. Resolves `MetadataExt::file_attributes` for event paths and their ancestors below the watched root and ignores `FILE_ATTRIBUTE_HIDDEN \| FILE_ATTRIBUTE_SYSTEM` entries (in addition to dot-prefixed components); injectable via `record_event_changes_with_attributes`/`WatchPathInfo`. Pure logic covers debounce, case-insensitive Windows root containment (including UNC/verbatim paths), hidden attributes/paths and event normalization (`tests/windows_watcher_logic.rs`); a Windows-only unit test in `watcher.rs` covers hidden/system ancestor directories and watched-root exclusion. Production runtime behavior remains device-UNVERIFIED on Windows when writing to real watched folders. |
 | `smtc` / `smtc_logic` (#44, P3) | `SmtcService::{start(hwnd, sender), update, update_with_media_type, update_with_media_type_and_artwork, shutdown}` obtains controls via `CLSID_SystemMediaTransportControlsInterop::GetForWindow` on a COM STA, updates metadata/playback status/timeline/rate/artwork only on significant changes, maps hardware/UI buttons (Play, Pause, Stop, Next, Previous) to `PlatformCommand`, and reports non-fatal classified errors. Also forwards `PlaybackPositionChangeRequested` → `SetPositionMicros`, `PlaybackRateChangeRequested` → `SetRate` (clamped), `ShuffleEnabledChangeRequested` → `SetShuffle`, and `AutoRepeatModeChangeRequested` → `SetLoopStatus` best-effort; SMTC has no volume-change-request event. `update` defaults to `SmtcMediaType::Music` for direct callers; shared `PlatformBridge::update` forwards `Video`/`Music` (`is_video_media`, Compass PR #131/#142). `update_with_media_type_and_artwork(state, media_type, artwork)` accepts an optional artwork path/URI; `smtc_logic::sanitize_artwork_url(Option<&str>)` trims, rejects empty/control chars/unsupported schemes/overlong values, normalizes Windows drive/UNC/POSIX paths to percent-encoded `file://` URIs and accepts `file://`/`http://`/`https://`, while `same_artwork` compares values in the cached update and metadata/significant change detection (`Some`/`None` or URI changes refresh metadata). `DisplayUpdater::SetThumbnail` (with `Storage_Streams` enabled by PR #131) applies artwork via `Windows::Foundation::Uri` + `RandomAccessStreamReference::CreateFromUri`, clears with `SetThumbnail(None)` when absent, and logs thumbnail failures non-fatally at debug level. Pure logic tested by `tests/windows_smtc_logic.rs`; shared `PlatformBridge::update` forwards `art_url` via `update_with_media_type_and_artwork(&SmtcState {...}, media_type, art_url)` since Compass PR #142 (merged `fb068e6`), so app-level artwork reaches `SmtcService` in code (device thumbnail behavior remains UNVERIFIED). |
 
@@ -316,7 +326,9 @@ and two jobs:
    parity including optional tag check) and `packaging/windows/check-version-parity.sh` (Cargo
    version vs `assets/windows/lumina-player.rc` / tag), checks shell syntax for the Windows
    packaging scripts, checks that `assets/windows/lumina-player.rc` embeds no `RT_MANIFEST`
-   resource (GPUI supplies the single application manifest), parses `lumina-player.wxs` as XML,
+   resource (the single custom manifest is embedded separately by
+   `crates/lumina-app/lumina-player-manifest.rc`/manifest XML from PR #158), parses
+   `lumina-player.wxs` as XML,
    and checks the `.ico` exists.
 2. **`windows`** (`windows-latest`, needs preflight): installs pinned NSIS 3.13 from the
    SourceForge zip (SHA-256 `ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8`) and
@@ -415,10 +427,9 @@ are committed to the repository; ffmpeg and yt-dlp remain optional user-provisio
   `create_renderer` (`Renderer::Windows`, `RendererKind::WglPbo`, `is_gpu() == true`; wired in
   PR #143, reported in PR #146) unless `force_software_renderer` is set or WGL/GL setup fails,
   in which case it falls back to `SwRenderer` + `hwdec=auto-safe`. WGL/GPU rendering runtime/
-  device behavior remains **UNVERIFIED**. The shared `HwDecMode::D3d11va` contract landed in
-  PR #140; the Windows `platform_hwdec_capabilities()` arm still reports only `AutoSafe`/`Off`
-  and needs a shared Chord follow-up (open request below). All hardware-decode runtime remains
-  **UNVERIFIED**.
+  device behavior remains **UNVERIFIED**. `HwDecMode::D3d11va` (`hwdec=d3d11va-copy` copy-back)
+  is advertised on Windows alongside `AutoSafe`/`Off` since PR #155 (shared contract PR #140);
+  all hardware-decode runtime remains **UNVERIFIED**.
 - **Platform integration:** all pilot modules (named-pipe IPC, SMTC/media keys, tray,
   notifications, idle inhibit via `SetThreadExecutionState`, power actions, always-on-top and
   library watching) are merged and wired behind `PlatformBridge`/`PlatformCommand`/
@@ -439,7 +450,8 @@ are committed to the repository; ffmpeg and yt-dlp remain optional user-provisio
   GitHub Release attachment, store/winget publishing and Windows device validation remain
   separate follow-ups. The installer shortcuts do not yet register an AppUserModelID or
   `ToastActivatorCLSID` COM server for unpackaged WinRT toast identity/activation (tracked open
-  item; current toast path attempts the AUMID and falls back to balloons).
+  item); the current code gates toast attempts off when no Start Menu shortcut confirms the
+  AUMID, so unregistered/portable builds use hidden-anchor balloons directly.
 
 ## Ownership boundaries
 
@@ -480,8 +492,10 @@ edited by this Windows PR.
   `Win32_System_LibraryLoader::GetModuleFileNameW`; the existing `windows 0.61` `Media`,
   `Storage_Streams`, `UI_Notifications`, `Data_Xml_Dom`, `Win32_System_WinRT`,
   `Win32_System_Com` and `Win32_Foundation` features (Compass PR #131) cover SMTC and the WinRT
-  toast path. WinRT toasts still need unpackaged AUMID/shortcut and COM activator registration
-  in packaging for reliable delivery/cold activation (open follow-up).
+  toast path; the runtime toast gate reads Start Menu shortcut properties through raw Shell/OLE
+  imports without adding a feature. WinRT toasts still need packaging shortcut AUMID
+  (`System.AppUserModel.ID`) and COM activator registration for delivery/cold activation (open
+  follow-up).
 
 ### Runtime payload
 
@@ -615,10 +629,15 @@ edited by this Windows PR.
 - [x] Windows notification artwork/toast pure-logic coverage (notification-artwork PR): `tests/windows_tray_notify_logic.rs`
   covers `format_track_notification_with_fallback`, XML escaping, Windows drive/UNC/POSIX
   artwork URI normalization, HTTP(S)/`file://` acceptance, invalid/overlong rejection, toast XML
-  `appLogoOverride` embedding, `ARTWORK_PATH_SUPPORTED = true` (toast path) with
-  `BALLOON_ARTWORK_PATH_SUPPORTED = false` (balloon fallback) and preserved balloon truncation.
-  The Windows-target compile check compiles the WinRT toast presenter and COM apartment;
-  actual toast/artwork display on a Windows 10/11 device remains **UNVERIFIED**.
+  `appLogoOverride` embedding, COM + Start-Menu AUMID registration gating
+  (`should_attempt_toast`, `matches_app_user_model_id`), async-failure generation guard
+  (`should_schedule_failed_fallback`, `WM_NOTIFY_FALLBACK` dispatch),
+  `ARTWORK_PATH_SUPPORTED = false` (delivered default path / balloon fallback),
+  `TOAST_ARTWORK_XML_SUPPORTED = true` (toast XML builder only),
+  `BALLOON_ARTWORK_PATH_SUPPORTED = false` and preserved balloon truncation. The Windows-target
+  compile check compiles the gated WinRT toast presenter, raw shortcut-registration probe, COM
+  apartment and failure-fallback message path; actual toast/artwork/async-failure display on a
+  Windows 10/11 device remains **UNVERIFIED**.
 
 ### Windows runner/device-only (hosted-runner build/packaging ran on PR #78; device/runtime NOT yet run — treat as UNVERIFIED)
 
@@ -636,16 +655,17 @@ edited by this Windows PR.
       portable zip/NSIS/MSI builds, artifact magic/layout checks, `SHA256SUMS` and artifact
       upload all passed. The `workflow_dispatch`/`v*` tag trigger paths and real Windows 10/11
       device runtime/install behavior remain UNVERIFIED.
-- [ ] Resource compilation via `build.rs`/`embed-resource` (`rc.exe` or `llvm-rc`): embedded
-      icon/version present and exactly one GPUI application manifest (`mt.exe
-      -inputresource:lumina-player.exe;#1`, Explorer Properties/Resource Hacker). Verify
-      PerMonitorV2/DPI, `supportedOS` and `asInvoker` from the GPUI manifest; confirm the
-      executable links without a duplicate `MANIFEST` resource (`CVT1100`/`LNK1123`). Note that the
-      removed draft manifest's `longPathAware`, UTF-8 `activeCodePage` and root `assemblyIdentity`
-      are not embedded unless GPUI's manifest is customized upstream (GPUI 0.3.0 force-enables
-      its `windows-manifest` default feature through transitive default features; see the tracked
-      open item above for the exact upstream/vendored-GPUI change). Confirm release double-click
-      shows no console window while debug builds keep the console and CLI diagnostics.
+- [ ] Resource compilation via `build.rs`/vendored `embed-resource` (`rc.exe` or `llvm-rc`):
+      embedded icon/version present and exactly one custom application manifest from
+      `crates/lumina-app/lumina-player-manifest.rc`/`lumina-player.manifest.xml` (PR #158;
+      `mt.exe -inputresource:lumina-player.exe;#1`, Explorer Properties/Resource Hacker).
+      Verify `PerMonitorV2` (with legacy `true/pm`), `supportedOS`, `asInvoker`, `SegmentHeap`,
+      Common-Controls v6, `longPathAware`, UTF-8 `activeCodePage` and root `assemblyIdentity`
+      `io.github.ethanffu.LuminaPlayer` version `<workspace version>.0` in the embedded manifest;
+      confirm the executable links without a duplicate `MANIFEST` resource
+      (`CVT1100`/`LNK1123`), and that `assets/windows/lumina-player.rc` stays icon/`VERSIONINFO`
+      only. Confirm release double-click shows no console window while debug builds keep the
+      console and CLI diagnostics.
 - [ ] Clean-VM portable zip smoke test (`stage-windows-portable.sh`): staged
       `Lumina Player/{lumina-player.exe,libmpv-2.dll,LICENSE,NOTICE}` and zip layout; window
       opens, local media plays through the WGL/OpenGL renderer by default (or the software
@@ -694,19 +714,22 @@ edited by this Windows PR.
       `art_url` since Compass PR #142 (merged `fb068e6`); app-level thumbnail rendering, clearing
       and stale-image behavior remain UNVERIFIED on a device.
 - [ ] Tray and notifications: tray icon/menu/actions/tooltip/localized labels, Explorer restart
-      re-add, `is_watcher_active`; track-change toasts attempt WinRT ToastGeneric delivery with
-      cover-art artwork and fall back to hidden-anchor balloons (expected truncation, no artwork)
-      when the toast path fails. Verify whether the unpackaged build's AUMID is accepted or
-      falls back (current packaging does not register the AppUserModelID/COM activator) and
-      record the actual toast/artwork/activation behavior honestly.
+      re-add, `is_watcher_active`; track changes use hidden-anchor balloons by default and a
+      WinRT ToastGeneric toast with cover-art artwork is attempted only when COM initialized and
+      a Start Menu shortcut confirms `System.AppUserModel.ID = io.github.ethanffu.luminaplayer`.
+      Synchronous toast failures and async `ToastNotification::Failed` schedule a balloon fallback
+      for the same notification (expected truncation, no artwork). Verify the unregistered/
+      portable build stays on balloons (current packaging does not set the shortcut AUMID/COM
+      activator), and after registration verify toast/artwork/async-failure/activation behavior
+      honestly.
 - [ ] Idle inhibit (`SetThreadExecutionState` active/release on the same UI thread), power
       suspend/lock screen from the sleep timer (clean non-fatal errors when rejected) and
       always-on-top (`WS_EX_TOPMOST` toggle preserving other ex-style bits).
 - [ ] Library watcher end-to-end on Windows: recursive watch, ~1.5 s debounce, folder change
       events reaching the UI, hidden-file filtering, UNC/verbatim paths.
 - [ ] Runtime path/URI and process-tree behavior: drive-letter/UNC/verbatim CLI/IPC arguments
-      and `file:///C:/...` handling; Job Object termination of ffmpeg/yt-dlp descendants on
-      cancel/timeout (and note the documented pre-snapshot detach caveat).
+      and `file:///C:/...` handling; spawn-time Job Object containment plus kill-time ToolHelp
+      snapshot fallback terminating ffmpeg/yt-dlp descendants on cancel/timeout (PR #159).
 - [ ] Locale/font/audio-visualizer/UI extras: libmpv C numeric locale behavior (Windows CRT
       `setlocale(LC_NUMERIC, "C")` path), subtitle font selection (Windows GDI font enumeration
       and CJK/system fallback), audio visualizer (Windows named-pipe PCM analysis worker), and
@@ -960,8 +983,9 @@ a person executes it on a real Windows 10/11 x64 host/device and records the evi
   run this section's local-file/URL/playback/settings/fullscreen/playlist flows from the portable
   folder and confirm the release build opens without a console window and loads the adjacent
   `libmpv-2.dll`; inspect executable icon/version properties and `mt.exe -inputresource:...;#1`
-  for exactly one GPUI manifest (expected `asInvoker`/supportedOS/PerMonitorV2/SegmentHeap/Common-
-  Controls v6, no duplicate manifest) and confirm Authenticode is absent/SmartScreen warning is
+  for exactly one custom Lumina manifest (expected `asInvoker`/supportedOS/PerMonitorV2/
+  SegmentHeap/Common-Controls v6/`longPathAware`/UTF-8 `activeCodePage`/root
+  `assemblyIdentity`, no duplicate manifest) and confirm Authenticode is absent/SmartScreen warning is
   observed; install via NSIS and via the MSI on clean snapshots (per-user, no elevation), launch
   from Start Menu, check ARP metadata/icon and install path under
   `%LOCALAPPDATA%\Programs\Lumina Player`, exercise upgrade/reinstall and uninstall/repair,
@@ -971,7 +995,7 @@ a person executes it on a real Windows 10/11 x64 host/device and records the evi
   runnable from a clean machine without missing-DLL errors; portable zip layout matches exactly and
   settings/database use the expected `%APPDATA%`/override paths with no writes beside the executable
   unless documented; release exe is GUI-subsystem (no console) while debug builds keep console; one
-  GPUI manifest renders expected settings and icon/version metadata is visible; NSIS and MSI install
+  the custom manifest renders expected settings and icon/version metadata is visible; NSIS and MSI install
   per-user without elevation, expose Start Menu/ARP entries, support the documented upgrade/repair/
   uninstall flows and leave no leftovers or elevation prompts; unsigned expectations (SmartScreen/
   Defender reputation) are recorded without treating them as signing approval; no GitHub Release,
@@ -1060,15 +1084,18 @@ executes it on a real Windows 10/11 x64 host/device and records the evidence.
     remains). Explorer-restart broadcast recovery is device-UNVERIFIED; verify by restarting
     Explorer and observing logs/icon. `PlatformBridge` now calls
     `DesktopNotifier::start_with_commands(sender.clone())` (Compass PR #131), so balloon
-    click-to-raise sends `PlatformCommand::Raise` in code. Track changes first attempt a WinRT
-    ToastGeneric toast with cover-art artwork (notification-artwork PR) and fall back to the hidden-anchor
-    balloon whose title/body truncate and omit artwork. **Open unpackaged-toast blocker:**
-    reliable WinRT toast delivery needs a registered AppUserModelID (Start Menu shortcut with
-    `System.AppUserModel.ID = io.github.ethanffu.luminaplayer`, not set by the current NSIS/MSI/
-    portable skeleton) and cold activation needs a `ToastActivatorCLSID` COM local server; the
-    toast path attempts the AUMID and falls back to balloons if the OS rejects it, so record
-    whether a toast with artwork appears or fallback balloons appear. Toast/artwork/activation
-    behavior is device-UNVERIFIED.
+    click-to-raise sends `PlatformCommand::Raise` in code. Track changes use hidden-anchor
+    balloons by default; a WinRT ToastGeneric toast with cover-art artwork is attempted only when
+    the COM apartment initialized and a Start Menu shortcut confirms `System.AppUserModel.ID =
+    io.github.ethanffu.luminaplayer` (notification-artwork PR follow-up). **Open unpackaged-toast
+    blocker:** packaging does not yet set that shortcut AppUserModelID (NSIS/MSI/portable
+    skeleton) or register a `ToastActivatorCLSID` COM local server, so default/portable builds
+    stay on balloons and never risk OS-silent toast suppression. When a registered shortcut
+    allows a toast attempt, synchronous errors and async `ToastNotification::Failed` schedule a
+    balloon fallback for the same notification (preserving metadata and click-to-raise); record
+    whether a toast with artwork appears, whether an async failure falls back, or whether the
+    unregistered build logs the balloon gate. Toast/artwork/activation behavior remains
+    device-UNVERIFIED.
   - **Close-to-tray hides via the Windows helper.** Prism's shared UI parity work (PR #132)
     wires `lumina_platform::windows::window_visibility::set_window_visible` under
     `cfg(target_os = "windows")` for `SW_HIDE` (removes the taskbar/Alt-Tab entry) and
@@ -1080,16 +1107,18 @@ executes it on a real Windows 10/11 x64 host/device and records the evidence.
     `mini_player_always_on_top` is true (default) and exit restores the pre-Mini pin state;
     pin toggles made while inside Mini are discarded on exit by design. Verify the OSD and
     actual z-order against another window.
-  - **GPUI-supplied manifest settings remain open (GPUI 0.3.0 force-enabled `windows-manifest`).**
-    `longPathAware`, UTF-8 `activeCodePage` and root `assemblyIdentity` from the removed draft
-    manifest are not embedded because GPUI 0.3.0's `windows-manifest` feature is force-enabled
-    through transitive default features and workspace `default-features = false` cannot disable
-    it; a duplicate `RT_MANIFEST` in `lumina-app/build.rs` recreates `CVTRES` `CVT1100` /
-    `LNK1123`. The exact upstream manifest-customization or vendored-GPUI change is tracked in
-    the open item above pending upstream/Helm decision. Long paths (>260 characters), UTF-8
-    active-code-page assumptions and assembly identity remain UNVERIFIED on Windows 10/11
-    devices. Release workflow gates, unsigned-only artifacts and signing/store/winget deferrals
-    above remain unchanged.
+  - **Single custom application manifest embedded (PR #158).**
+    `longPathAware=true`, UTF-8 `activeCodePage`, root `assemblyIdentity`
+    (`io.github.ethanffu.LuminaPlayer` version `<workspace version>.0`) plus `asInvoker`,
+    Windows 10 `supportedOS`, PerMonitorV2/SegmentHeap/Common-Controls v6 now live in the
+    Compass-owned `crates/lumina-app/lumina-player.manifest.xml` and are embedded through
+    `lumina-player-manifest.rc` while the vendored `embed-resource` patch suppresses GPUI's
+    bundled manifest link; `assets/windows/lumina-player.rc` must remain icon/`VERSIONINFO`-only.
+    Host static guards verify the manifest content/single `RT_MANIFEST`; actual long paths
+    (>260 characters), UTF-8 active-code-page behavior, DPI/assembly identity rendering and
+    release linking with the custom manifest remain UNVERIFIED on Windows 10/11 devices.
+    Release workflow gates, unsigned-only artifacts and signing/store/winget deferrals above
+    remain unchanged.
   - **Numeric locale, audio visualizer and rfd dialogs are implemented but device-UNVERIFIED.**
     `configure_numeric_locale()` sets CRT `LC_NUMERIC=C` on Windows (PR #131); the audio
     visualizer uses the Windows named-pipe PCM analysis worker (PR #135/#137) when a GPU renderer
@@ -1230,7 +1259,7 @@ logs, screenshots/short recording and pass criteria), prepare:
   5. Add a second overlapping/nested folder (and a UNC path if available); verify membership/
      counts on scan/removal and watcher rescans; remove a folder and verify its items drop without
      affecting another root. Try a non-ASCII/space folder path and note any long-path (>260
-     characters) behavior separately as the manifest limitation above.
+     characters) behavior separately as the custom manifest behavior above.
   6. Restart the app and confirm folders, indexed items, favorites, watched state, tags and
      edited metadata persist in `library.db`; confirm the Library tab reloads and watcher
      re-registers. Malformed/unreadable scan input should report an OSD error without corrupting
@@ -1340,9 +1369,9 @@ logs, screenshots/short recording and pass criteria), prepare:
      subtitle labels. Verify native Open File/Open Folder/Open URL/Load External Subtitle/Import-
      Export M3U dialogs show localized title/filter/confirm/cancel labels. Switch language and
      confirm tray menu/tooltip and a track-change toast/balloon (enable `Desktop notifications`
-     and change track) use the new locale; attempt a toast with cover-art artwork and record
-     whether WinRT toast artwork displays or the fallback balloon truncates/omits artwork per the
-     documented unpackaged-AUMID limitation.
+     and change track) use the new locale; record whether the default unregistered build uses
+     balloons directly with truncation/no artwork, or (when a Start-menu shortcut confirms the
+     AUMID) whether WinRT toast artwork or an async-failure balloon fallback appears.
 - **Expected result:** language preview is discarded on Cancel and applied/persisted on Save &
   Apply with immediate localized UI and `config.toml` persistence; `Follow System` follows the
   Windows UI-language probe (with POSIX env override) while explicit English/`简体中文` works;
@@ -1490,8 +1519,10 @@ hidden/system/entry errors + media-kind forwarding + notifier-sender wiring + `U
 PR #142); Windows GDI subtitle font fallback (Chord PR #129); Windows tray true hide/restore and
 `Raise` wiring + capability-gated menus/settings/shortcuts (Prism PR #132); Windows named-pipe
 PCM analysis worker and availability hook (Anchor PR #135, Chord PR #137); GPU-only capability
-honesty and `HwDecMode::D3d11va` contract (Compass PR #140). They remain CI/host-verified only
-until validated on a Windows 10/11 device.
+honesty and `HwDecMode::D3d11va` contract (Compass PR #140), Windows hwdec capability arm
+(Chord PR #155), and the single custom application manifest with vendored `embed-resource`
+patch/static guards (Compass PR #158). They remain CI/host-verified only until validated on a
+Windows 10/11 device.
 
 - **P2 flows that remain device-only without a shared change:** libmpv subtitle rendering/font/
   codepage/embedded-transcript extraction and online search; native `rfd` dialogs and library
@@ -1500,7 +1531,7 @@ until validated on a Windows 10/11 device.
   Player GPUI window resize/always-on-top/fullscreen restore; SMTC COM/WinRT activation, media
   overlay/lock screen/hardware keys and clean COM shutdown; WinRT toast unpackaged AUMID/COM
   activator registration. Pure-logic tests cover only the std-only state/mapping/formatting/
-  debounce layers; on this branch no shared test files are modified outside owned tests.
+  debounce layers; the notification-artwork PR does not modify shared test files outside owned tests.
 
 ## Windows P3 manual verification checklist
 
@@ -1562,11 +1593,10 @@ artifact SHA-256, exact fixtures/steps, observed result, screenshots/logs).
     `tone-mapping`, `hdr-compute-peak` and color adjustments are set in mpv options; the WGL
     renderer is wired and selected by default but its actual HDR/10-bit presentation has not
     been validated on a device, while `renderer_sw.rs` outputs only 8-bit `bgra`/`bgr0` and
-    omits `ToneMapping` from capabilities. `HwDecMode::D3d11va` landed in the shared contract
-    in PR #140 (`d3d11va-copy`), but the shared engine `platform_hwdec_capabilities()` Windows
-    arm still advertises only `AutoSafe`/`Off`; wiring it is an open Chord follow-up listed
-    below. Treat HDR/tone-mapping parity as UNVERIFIED until device validation and the Windows
-    D3d11va engine wiring land.
+    omits `ToneMapping` from capabilities. `HwDecMode::D3d11va` (`hwdec=d3d11va-copy` copy-back)
+    is advertised on Windows alongside `AutoSafe`/`Off` since PR #155 (shared contract PR #140);
+    actual D3D11VA decode/fallback behavior on Windows hardware remains UNVERIFIED. Treat
+    HDR/tone-mapping parity as UNVERIFIED until device validation.
   - **Audio visualizer uses the Windows named-pipe PCM worker (PR #135/#137).**
     `lumina-backend-mpv/src/analysis.rs` compiles a `cfg(windows)` byte-mode named-pipe worker
     with the same `AnalysisControl`/`PcmAnalysisHook` surface as the Unix FIFO, and
@@ -1582,22 +1612,23 @@ artifact SHA-256, exact fixtures/steps, observed result, screenshots/logs).
     device thumbnail apply/clear behavior remains UNVERIFIED. Media kind is forwarded by merged
     PR #131; SMTC has no volume-change-request event; position/rate/shuffle/auto-repeat handlers
     are best-effort and device-unverified.
-  - Notifications now attempt WinRT ToastGeneric toasts with artwork and fall back to legacy
-    `NIF_INFO` balloons (notification-artwork PR); shared `PlatformBridge` starts the notifier with
-    `start_with_commands` (PR #131) so balloon click-to-raise sends `PlatformCommand::Raise`.
-    **Unpackaged toast identity remains an open blocker:** packaging does not register the
-    `io.github.ethanffu.luminaplayer` AppUserModelID on Start Menu shortcuts or a
-    `ToastActivatorCLSID` COM local server, so toast/artwork delivery and cold activation may
-    be unavailable or suppressed on portable/unpackaged builds and fall back to balloons;
-    device behavior remains UNVERIFIED.
+  - Notifications use legacy `NIF_INFO` balloons by default; a WinRT ToastGeneric toast with
+    artwork is attempted only when COM initialized and a Start Menu shortcut confirms the
+    `io.github.ethanffu.luminaplayer` AppUserModelID (notification-artwork PR follow-up).
+    Synchronous toast failures and async `ToastNotification::Failed` schedule balloon fallback for
+    the same notification (preserving metadata/click-to-raise); shared `PlatformBridge` starts
+    the notifier with `start_with_commands` (PR #131) so balloon click-to-raise sends
+    `PlatformCommand::Raise`. **Unpackaged toast identity remains an open blocker:** packaging
+    does not register that shortcut AppUserModelID or a `ToastActivatorCLSID` COM local server,
+    so default/portable builds stay on balloons (avoiding silent toast suppression) and cold
+    toast activation is unavailable; device behavior remains UNVERIFIED.
   - Watcher hidden/system filtering (PR #123) and library scan hidden/system skipping/tolerant
     child-entry errors (PR #131) are implemented; device filesystem behavior and inaccessible
     system-directory handling remain UNVERIFIED.
   - Config/yt-dlp temp-file owner-only DACL creation (PR #131 with inherited-permission fallback
     and warning on volumes without ACL support), CRT numeric locale, Windows UI-locale probe,
-    GDI subtitle font fallback and named-pipe PCM analysis are implemented; device behavior
-    remains UNVERIFIED. The GPUI single-manifest settings follow-up remains open (see shared
-    requests below).
+    GDI subtitle font fallback, named-pipe PCM analysis and the single custom application
+    manifest (PR #158) are implemented; device rendering/runtime behavior remains UNVERIFIED.
 - **P3 prerequisites (in addition to P1/P2 prerequisites):**
   - Subtitle fixtures: a video with styled ASS + embedded text tracks plus sidecar `.srt`/`.ass`
     (including CJK/legacy codepage) and an optional OpenSubtitles API key/network for online
@@ -1689,9 +1720,9 @@ artifact SHA-256, exact fixtures/steps, observed result, screenshots/logs).
 - **Code-level status:** `tone-mapping`, `hdr-compute-peak` and color adjustments are shared mpv
   options (`engine/mod.rs`); Windows selects `WindowsRenderer` (WGL/OpenGL, `RendererKind::WglPbo`)
   unless forced to or falling back to `SwRenderer`, which outputs only 8-bit `bgra`/`bgr0` and
-  omits `ToneMapping` from advertised capabilities. `HwDecMode::D3d11va` exists in the shared
-  contract (PR #140) but the engine `platform_hwdec_capabilities()` Windows arm still reports only
-  `AutoSafe`/`Off` (open Chord follow-up).
+  omits `ToneMapping` from advertised capabilities. Windows `hwdec_capabilities_for_platform`
+  advertises `AutoSafe`/`D3d11va` (`d3d11va-copy` copy-back)/`Off` (PR #155; shared contract PR
+  #140); actual hardware-decode runtime remains device-UNVERIFIED.
 - **Steps:** With an HDR10/10-bit clip and an SDR clip, open Settings → Video/Playback and cycle
   tone-mapping modes (Auto/Clip/Hable/Reinhard/BT.2390/Spline) and color adjustments; observe the
   rendered image/colors and OSD; toggle deinterlace/color reset; check the stats/info overlay and
@@ -1702,8 +1733,7 @@ artifact SHA-256, exact fixtures/steps, observed result, screenshots/logs).
   WGL/OpenGL path is runtime/device UNVERIFIED for HDR/tone-mapping presentation, and the
   software fallback remains SDR 8-bit through `renderer_sw.rs` with no HDR/10-bit presentation;
   no black screen, wrong color matrix corruption beyond expected SDR conversion or filter error
-  spam. Do not mark HDR parity passed until device validation and the Windows `D3d11va` engine
-  capability wiring land.
+  spam. Do not mark HDR parity passed until device validation.
 - **Evidence/notes capture:** clip metadata (`ffprobe`), screenshots of each tone-mapping mode on
   both clips, stats/hwdec overlay, `config.toml` values and logs.
 
@@ -1848,7 +1878,7 @@ artifact SHA-256, exact fixtures/steps, observed result, screenshots/logs).
 - **Evidence/notes capture:** timer OSD/elapsed observations, `library.db`/`config.toml` relevant
   rows (redacted), History/Continue Watching screenshots, restart and exit timing evidence.
 
-### P3 shared-layer requests (current status; not edited by this Windows branch)
+### P3 shared-layer requests (current status; not edited by the notification-artwork PR)
 
 The earlier P3 requests in this document have largely landed on `main`: Compass Windows
 UI-language probe, CRT numeric locale, owner-only config/yt-dlp DACL creation, library scan
@@ -1856,69 +1886,51 @@ hidden/system + tolerant child-entry errors, media-kind forwarding, notifier-sen
 WinRT crate features (PR #131); SMTC `art_url` forwarding (PR #142); Chord/Anchor Windows GDI
 font fallback, named-pipe PCM analysis and availability hook, renderer/PCM hooks, honest
 SW-renderer capabilities and `HwDecMode::D3d11va` shared contract (PR #129/#135/#137/#140/#143);
-Prism Windows tray true hide/restore + `Raise` and capability-honest UI gating (PR #132). The
-items below are the **remaining OPEN shared/owner follow-ups**, in addition to the open
-single-manifest item already stated above.
+Prism Windows tray true hide/restore + `Raise` and capability-honest UI gating (PR #132); Chord
+Windows `AutoSafe`/`D3d11va`/`Off` hwdec capability arm (PR #155); and the single custom
+application manifest with vendored `embed-resource` patch/static guards (PR #158). This branch
+adds the toast-registration gate and async `Failed` balloon fallback. The items below are the
+**remaining OPEN shared/owner follow-ups**.
 
-1. **OPEN — Compass/upstream GPUI single-manifest settings (blocked by GPUI 0.3.0 force-enabled
-   `windows-manifest`).** `crates/lumina-app/build.rs` embeds `assets/windows/lumina-player.rc`
-   (icon + `VERSIONINFO` only; no `RT_MANIFEST`), while GPUI's default manifest supplies the
-   single application manifest. GPUI 0.3.0 force-enables its `windows-manifest` feature through
-   transitive default features (`gpui-component`, `gpui-base`, `gpui-kit-assets`,
-   `gpui_platform`, `gpui_platform_windows`), so workspace `default-features = false` cannot
-   disable it and no GPUI manifest exists in a Compass repo path. Re-add `longPathAware`
-   (2016 `WindowsSettings`), UTF-8 `activeCodePage` (2019 `WindowsSettings`) and a root
-   `assemblyIdentity` (`type="win32" name="io.github.ethanffu.LuminaPlayer"
-   version="<workspace 4-part>" processorArchitecture="*"`) via upstream GPUI's
-   `resources/windows/gpui.manifest.xml` (preserving `asInvoker`/Windows 10 `supportedOS`/
-   `PerMonitorV2`/`SegmentHeap`/Common-Controls v6) or vendor/patch GPUI to disable
-   `windows-manifest` and embed that single manifest from `lumina-app/build.rs`. **Do not** add a
-   second `RT_MANIFEST` resource to `assets/windows/lumina-player.rc`. Until this lands, long
-   path (>260 characters), UTF-8 active code page and explicit assembly-identity behavior remain
-   absent/dependent on GPUI and UNVERIFIED on Windows 10/11 devices.
-
-2. **OPEN — Chord: wire `HwDecMode::D3d11va` into the Windows engine capability arm.**
-   `crates/lumina-backend-mpv/src/engine/mod.rs` `platform_hwdec_capabilities()` currently pushes
-   `AutoSafe` and `Off` for all targets and never adds `D3d11va` on Windows, even though the
-   shared contract `HwDecMode::D3d11va` (`"d3d11va-copy"`, badge `D3D11`, canonical aliases) and
-   `HwDecCapabilities` GPU-only honesty landed in PR #140. Add `HwDecMode::D3d11va` on
-   `#[cfg(target_os = "windows")]` with unit-test coverage (and verify GPU-only capability/hwdec
-   behavior stays honest) so users can select/see D3D11VA alongside AutoSafe/Off. Runtime
-   hardware decode remains device-UNVERIFIED.
-
-3. **OPEN — Beacon: PR CI packaging preflight / Windows version-parity reach.**
+1. **OPEN — Beacon: PR CI packaging preflight / Windows version-parity reach.**
    `.github/workflows/release-windows.yml` runs an Ubuntu `preflight` job on
    `workflow_dispatch`/`v*` only (PR #78 removed the temporary `pull_request` trigger);
-   shared PR CI does not run Windows packaging preflight or validate `assets/windows/lumina-player.rc`
-   version parity. Extend `.github/scripts/check-release-versions.sh` (shared release tooling) to
-   include the Windows `.rc` `FILEVERSION`/`PRODUCTVERSION`/string version (matching
+   shared PR CI does not run Windows packaging preflight or validate
+   `assets/windows/lumina-player.rc`/custom manifest version parity. Extend
+   `.github/scripts/check-release-versions.sh` (shared release tooling) to include the Windows
+   `.rc` `FILEVERSION`/`PRODUCTVERSION`/string version (matching
    `packaging/windows/check-version-parity.sh`) and/or add a lightweight Ubuntu PR-CI preflight
-   step that runs shell/XML/icon checks, the `RT_MANIFEST` guard and Windows version parity
-   without running the full `windows-latest` packaging job. Keep `release-windows.yml` unsigned
-   and `workflow_dispatch`/`v*` gated; any full packaging PR job requires Beacon/owner approval.
+   step that runs shell/XML/icon checks, the `RT_MANIFEST` guard, custom-manifest/single-manifest
+   guards and Windows version parity without running the full `windows-latest` packaging job.
+   Keep `release-windows.yml` unsigned and `workflow_dispatch`/`v*` gated; any full packaging PR
+   job requires Beacon/owner approval.
 
-4. **OPEN — Beacon: broaden Windows CI coverage and refresh shared verification docs.**
+2. **OPEN — Beacon: broaden Windows CI coverage and refresh shared verification docs.**
    `cross-platform.yml` `windows-test` already runs fmt, targeted Clippy, Windows-clean
    `lumina-core` tests/integration targets, `lumina-platform` tests and `lumina-mobile-core`
    tests. Remaining: run `lumina-backend-mpv` unit tests in a hosted Windows job (needs
    libmpv import-library provisioning or a documented safe subset), consider full workspace
    Clippy once the pre-existing Windows cfg warnings in `lumina-core`/`lumina-platform` are
    fixed, and refresh Beacon-owned `docs/VERIFICATION.md` (still baselined at `47a1be2` with
-   stale Windows WGL/D3D11VA/packaging notes) and `docs/PARITY.md` (P4 Windows note still says
-   no release workflow or CI artifact build despite `release-windows.yml` from PR #78) after this
-   PR merges. Platform bots do not edit those Beacon-owned docs directly.
+   stale Windows WGL/D3D11VA/packaging notes) and `docs/PARITY.md` (the P3 note still says the
+   Windows `MpvBackend` hwdec capability wiring is a follow-up and the P4 note still says no
+   release workflow or CI artifact build despite `release-windows.yml` from PR #78; the
+   `HwDecMode` note also still says Windows advertises only `auto-safe`/`off`) after this PR
+   merges. Platform bots do not edit those Beacon-owned docs directly.
 
-5. **OPEN — Rudder/owner: unpackaged WinRT toast identity and activation registration.**
-   The notification-artwork PR implements the WinRT ToastGeneric artwork path with AUMID
-   `io.github.ethanffu.luminaplayer` and balloon fallback. For reliable delivery/cold activation
-   on unpackaged Win32 Windows 10/11, packaging/COM registration is still required: add
-   `System.AppUserModel.ID = io.github.ethanffu.luminaplayer` to the NSIS/MSI Start Menu shortcut
-   (portable zip cannot register a shortcut automatically), and register/implement a
-   `ToastActivatorCLSID` COM local server (`INotificationActivationCallback`) or adopt the
-   Windows App SDK `DesktopNotificationManagerCompat` path for toast activation. This needs
-   packaging/COM design, device validation and any signing/store consideration; until then the
-   toast calls attempt the AUMID and fall back to balloons when rejected. Device toast/artwork
-   and activation behavior remain **UNVERIFIED**.
+3. **OPEN — Rudder/owner: unpackaged WinRT toast identity and activation registration.**
+   The notification-artwork PR gates WinRT ToastGeneric toast attempts on COM initialization plus
+   a Start Menu shortcut confirming `System.AppUserModel.ID = io.github.ethanffu.luminaplayer`;
+   when unregistered (current NSIS/MSI/portable packaging) it uses classic balloons directly.
+   For reliable toast artwork delivery/cold activation on unpackaged Win32 Windows 10/11,
+   packaging/COM registration is still required: add that `System.AppUserModel.ID` to the
+   NSIS/MSI Start Menu shortcut (portable zip cannot register a shortcut automatically) and
+   register/implement a `ToastActivatorCLSID` COM local server
+   (`INotificationActivationCallback`) or adopt the Windows App SDK
+   `DesktopNotificationManagerCompat` path for toast activation. This needs packaging/COM design,
+   device validation and any signing/store consideration; after registration, async
+   `Failed`→balloon fallback and toast/artwork/activation behavior remain **UNVERIFIED** on
+   Windows 10/11.
 
 ## Shared-change requests (history and remaining follow-ups)
 
@@ -1930,46 +1942,45 @@ land changes.
 | # | Request | Status |
 | :--- | :--- | :--- |
 | 1 | Cross-platform compile-check jobs in `.github/workflows/cross-platform.yml` | **Merged (PR #14).** `Windows compile check` and `macOS compile check` pass `cargo check --workspace --all-targets --locked`. Follow-up `windows-test` job merged in PR #63; `cargo-deny` quality gate merged in PR #37 (advisories fixed in PR #55). |
-| 2 | Embed Windows resources and use the GUI subsystem (`crates/lumina-app/build.rs`, `Cargo.toml`, `main.rs`) | **Merged (PR #22).** `embed-resource` builds the `.rc`/icon and release builds use `windows_subsystem = "windows"`; GPUI's default `windows-manifest` feature supplies the single application manifest. PR #78 removed the duplicate `RT_MANIFEST` resource from `lumina-player.rc` (which caused `CVTRES` `CVT1100`/`LNK1123`) and the unused draft `lumina-player.manifest`. Resource rendering/version metadata remain unverified on Windows; `.rc` version parity (`0.1.0`) remains manual to bump but is now checked by `packaging/windows/check-version-parity.sh` in the Windows workflow; extending `.github/scripts/check-release-versions.sh` for the Windows `.rc`/tag check remains an OPEN Beacon/shared request. |
+| 2 | Embed Windows resources and use the GUI subsystem (`crates/lumina-app/build.rs`, `Cargo.toml`, `main.rs`) | **Merged (PR #22); single custom manifest merged in PR #158.** `embed-resource` builds the `.rc`/icon and release builds use `windows_subsystem = "windows"`; PR #158 adds `crates/lumina-app/lumina-player-manifest.rc` + `lumina-player.manifest.xml` (root `assemblyIdentity`, `asInvoker`, Windows 10 `supportedOS`, PerMonitorV2/SegmentHeap/Common-Controls v6, `longPathAware`, UTF-8 `activeCodePage`) and a vendored `embed-resource` patch suppressing GPUI's bundled `RT_MANIFEST` link. PR #78 removed the duplicate `RT_MANIFEST` from `assets/windows/lumina-player.rc` (which stays icon/`VERSIONINFO` only); host static guards cover the single manifest. Release link/rendering/version metadata remain unverified on Windows; extending `.github/scripts/check-release-versions.sh` for the Windows `.rc`/manifest/tag version parity and running packaging preflight in PR CI remain OPEN Beacon/shared requests. |
 | 3 | Fix Windows path/URI normalization (`lumina-core/src/playlist.rs`, `lumina-platform/src/lib.rs`) | **Merged (PR #22).** Drive-letter/UNC `file://` encoding/decoding, case-insensitive scheme and separator normalization, with pure tests. Runtime behavior on a device still to be validated. |
-| 4 | Windows process-tree isolation/termination (`lumina-core/src/process.rs`) | **Merged (PR #22).** Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` + `TerminateJobObject`) plus ToolHelp descendant discovery and direct `TerminateProcess` fallback; `windows-sys` target dependency added. Runtime cleanup on Windows still to be validated; spawn-time Job assignment remains a possible future contract change. |
+| 4 | Windows process-tree isolation/termination (`lumina-core/src/process.rs`) | **Merged (PR #22; spawn-time containment in PR #159).** PR #159 spawns isolated Windows children suspended, assigns them to a kill-on-close Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` + `TerminateJobObject`) before resuming, then applies the kill-time ToolHelp snapshot/`TerminateProcess` fallback; `windows-sys` target dependency added. Runtime cleanup on Windows still to be validated on a real device. |
 | 5 | Wire W3 named-pipe IPC and Windows target dependencies/modules | **Merged (PR #25 IPC wiring/re-export, PR #41 `windows` crate for SMTC, PR #56 expanded `windows-sys` features, PR #60 `PlatformBridge`/`main.rs` wiring for watcher, power, inhibit, always-on-top, tray, notifications and SMTC attach).** Phase A/B are done; Phase C device validation is pending. |
 
 ### Remaining requests/follow-ups (not yet implemented)
 
 - **Windows device validation (Rudder/owner):** execute the unchecked Phase C, Windows P1, P2
   and P3 manual verification checklists on real Windows 10/11 hosts and record results in
-  `docs/WINDOWS.md`; include WGL/OpenGL renderer runtime/fallback validation, named-pipe PCM
-  analysis/visualizer output, WinRT toast/artwork and unpackaged AUMID/COM activation behavior,
-  SMTC artwork thumbnail validation, tray/taskbar/hide-restore behavior, ACL/DACL and
-  locale/font behavior on real volumes/hosts, and packaging validation; fix any defects found.
-- **Open shared/owner requests (Helm -> Compass/Chord/Beacon/owner):** the current list is in
-  the P3 checklist's "P3 shared-layer requests" section above: Compass/upstream GPUI
-  single-manifest settings; Chord Windows `HwDecMode::D3d11va` engine capability wiring;
-  Beacon PR CI packaging preflight/version-parity reach, optional hosted Windows
-  `lumina-backend-mpv` test coverage/full Clippy follow-up, and Beacon-owned
-  `docs/VERIFICATION.md`/`docs/PARITY.md` refresh after merge; Rudder/owner unpackaged WinRT
-  toast AUMID/COM activator registration. Earlier P2/P3 shared requests for locale/ACL/library
-  scan/notifier-sender/font/PCM-analysis/capability-honesty/SMTC-art-tray-UI have landed
-  (PRs #129/#131/#132/#135/#137/#140/#142/#143) and only need device validation.
-- **Manifest settings follow-up (OPEN, GPUI 0.3.0 force-enabled `windows-manifest`):** re-add
-  `longPathAware`, UTF-8 `activeCodePage` and root `assemblyIdentity` via a single upstream-
-  compatible manifest as detailed in the open item above and shared request 1. Do not re-embed an
-  `RT_MANIFEST` in `assets/windows/lumina-player.rc`. Until it lands, these settings remain
-  absent and long-path/codepage/assembly-identity behavior remains UNVERIFIED.
-- **Unpackaged toast identity depth:** packaging must register the AppUserModelID shortcut
+  `docs/WINDOWS.md`; include WGL/OpenGL renderer runtime/fallback validation, D3D11VA hardware
+  decode capability behavior, named-pipe PCM analysis/visualizer output, toast gating/Start Menu
+  AUMID detection/WinRT toast artwork/async `Failed` balloon fallback and unpackaged AUMID/COM
+  activation behavior, SMTC artwork thumbnail validation, tray/taskbar/hide-restore behavior,
+  ACL/DACL and locale/font behavior on real volumes/hosts, custom manifest resource/DPI/UTF-8
+  active-code-page/long-path/assembly-identity rendering, and packaging validation; fix any
+  defects found.
+- **Open shared/owner requests (Helm -> Beacon/owner):** the current list is in the P3
+  checklist's "P3 shared-layer requests" section above: Beacon PR CI packaging
+  preflight/version-parity reach, optional hosted Windows `lumina-backend-mpv` test
+  coverage/full Clippy follow-up, and Beacon-owned `docs/VERIFICATION.md`/`docs/PARITY.md`
+  refresh after merge; Rudder/owner unpackaged WinRT toast shortcut AUMID/COM activator
+  registration. Earlier P2/P3 shared requests for locale/ACL/library-scan/notifier-sender/font/
+  PCM-analysis/capability-honesty/SMTC-art/tray-UI/Windows D3d11va capability arm/custom single
+  manifest and spawn-time process-tree Job containment have landed
+  (PRs #129/#131/#132/#135/#137/#140/#142/#143/#155/#158/#159) and only need device validation.
+- **Unpackaged toast identity depth:** the current code path gates toast attempts off when no
+  Start Menu shortcut confirms `TOAST_APP_ID`, so unregistered/portable builds use classic
+  balloons with no artwork. Packaging must register the `System.AppUserModel.ID` shortcut
   property and COM `ToastActivatorCLSID` local server (or adopt Windows App SDK
   `DesktopNotificationManagerCompat`) for reliable WinRT toast artwork delivery/cold activation;
-  the current code path (notification-artwork PR) attempts the explicit AUMID and falls back to
-  classic balloons with no artwork. Portable/unpackaged builds without registration may fall back; device behavior
-  remains UNVERIFIED.
+  after registration, async `Failed` fallback and device behavior remain UNVERIFIED.
 - **Signed/published Windows release:** `.github/workflows/release-windows.yml` provides the
   unsigned `workflow_dispatch`/`v*` skeleton (pinned NSIS/WiX/libmpv provisioning, portable
   zip/NSIS/MSI builds and workflow-artifact upload only). Authenticode signing, timestamping,
   certificate/secret wiring, GitHub Release asset publication, auto-update and winget/Store
   publishing remain deferred and require separate Helm/owner approval; the hosted `windows-latest`
-  workflow build/packaging job passed on PR #78, while real Windows 10/11 device validation and
-  the `workflow_dispatch`/`v*` trigger paths remain to be recorded.
+  workflow build/packaging job passed on PR #78 before PR #158's custom manifest, while real
+  Windows 10/11 device validation and the `workflow_dispatch`/`v*` trigger paths remain to be
+  recorded.
 - **MSI (WiX) installer:** unsigned WiX v5 per-user MSI source and `build-msi.sh` are added as a
   skeleton sharing the staged payload. Install/repair/upgrade/uninstall and enterprise/winget
   integration remain unvalidated; NSIS + portable zip remain the primary pilot formats (rationale
@@ -1984,14 +1995,15 @@ land changes.
   handlers. Remaining: validate app-level thumbnail apply/clear on a real Windows 10/11 device
   (UNVERIFIED).
 - **Resolved shared-layer additions for Windows (for history):** `HwDecMode::D3d11va` shared
-  contract (PR #140; Windows engine wiring still open above), Windows
-  audio-analysis/visualizer named-pipe worker + availability (PR #135/#137), Windows CRT numeric
-  locale (PR #131), Windows system-locale probe (PR #131), GDI subtitle font fallback (PR #129),
-  SW-renderer capability gating + UI wiring (PR #129/#132/#140), SMTC artwork/`art_url`
-  forwarding + notifier-sender wiring + WinRT crate features (PR #131/#142), Windows
-  config/yt-dlp owner-only DACL creation and tolerant library scan (PR #131), and WGL renderer
-  wiring/reporting (PR #143/#146). All remain compile/host-test verified only until device
-  validation.
+  contract (PR #140) and Windows `AutoSafe`/`D3d11va`/`Off` hwdec capability arm (PR #155),
+  Windows audio-analysis/visualizer named-pipe worker + availability (PR #135/#137), Windows CRT
+  numeric locale (PR #131), Windows system-locale probe (PR #131), GDI subtitle font fallback
+  (PR #129), SW-renderer capability gating + UI wiring (PR #129/#132/#140), SMTC artwork/`art_url`
+  forwarding + notifier-sender wiring + WinRT crate features (PR #131/#142), Windows config/
+  yt-dlp owner-only DACL creation and tolerant library scan (PR #131), WGL renderer wiring/
+  reporting (PR #143/#146), the single custom application manifest with vendored
+  `embed-resource` patch/static guards (PR #158), and spawn-time Windows Job Object process-tree
+  containment (PR #159). All remain compile/host-test verified only until device validation.
 
 ## Proposed next Windows task
 
@@ -1999,16 +2011,16 @@ Phase A and Phase B are complete (PR #25/#56/#60 compile-check wiring and PR #63
 job extended by PR #119/#138; hosted checks pass). The next task is Phase C plus packaging
 validation on a real Windows 10/11 device: run the Windows P1, P2 and P3 manual verification
 checklists above together with the detailed module checklist (named-pipe forwarding/isolation/
-stability, SMTC/media keys/artwork, tray/notifications/WinRT toast artwork and unpackaged
-AUMID behavior, idle inhibit, power, always-on-top, watcher/scan, ACL/DACL, locale/font,
-named-pipe PCM visualizer and path/URI/process-tree behavior), and repeat `release-windows.yml`'s
-steps to validate runtime DLL loading, resource/manifest rendering, unsigned portable zip smoke
-test, NSIS and MSI install/upgrade/uninstall behavior and optional-tool provisioning (the hosted
-`windows-latest` build/packaging job already ran green on PR #78); also exercise the
-`workflow_dispatch`/`v*` trigger paths (the temporary PR validation trigger has been removed).
-Record OS build/session/test commit and fix any defects found. Keep the open shared requests
-tracked separately: GPUI single-manifest settings (`longPathAware`/UTF-8 `activeCodePage`/root
-`assemblyIdentity`), PR CI packaging preflight/version parity and Beacon verification/PARITY
-refresh, Windows engine `D3d11va` capability wiring, and unpackaged toast AUMID/COM-activator
+stability, SMTC/media keys/artwork, tray/notifications/Start-Menu toast gating and WinRT toast
+artwork/failure fallback, idle inhibit, power, always-on-top, watcher/scan, ACL/DACL,
+locale/font, D3D11VA decode capability, named-pipe PCM visualizer and path/URI/process-tree
+behavior), and repeat `release-windows.yml`'s steps to validate runtime DLL loading, custom
+manifest/resource rendering, unsigned portable zip smoke test, NSIS and MSI
+install/upgrade/uninstall behavior and optional-tool provisioning (the hosted `windows-latest`
+build/packaging job already ran green on PR #78 before PR #158's custom manifest); also exercise
+the `workflow_dispatch`/`v*` trigger paths (the temporary PR validation trigger has been
+removed). Record OS build/session/test commit and fix any defects found. Keep the open shared
+requests tracked separately: PR CI packaging preflight/Windows version parity and Beacon
+`docs/VERIFICATION.md`/`docs/PARITY.md` refresh, and unpackaged toast shortcut AUMID/COM-activator
 registration. After validation, request approval for Authenticode signing, GitHub Release
 publication and store/winget distribution.

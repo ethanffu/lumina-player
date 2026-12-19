@@ -285,10 +285,14 @@ fn localized_fallback_and_artwork_are_preserved_for_toast_and_omitted_from_ballo
         notify_logic::TOAST_APP_ID,
         "io.github.ethanffu.luminaplayer"
     );
-    const { assert!(notify_logic::ARTWORK_PATH_SUPPORTED) };
+    // Capability honesty: the current unpackaged default path is balloons (no
+    // artwork); only the ToastGeneric XML builder supports artwork when a
+    // registered toast path is selected.
+    const { assert!(!notify_logic::ARTWORK_PATH_SUPPORTED) };
+    const { assert!(notify_logic::TOAST_ARTWORK_XML_SUPPORTED) };
     const { assert!(!notify_logic::BALLOON_ARTWORK_PATH_SUPPORTED) };
 
-    // The primary WinRT toast XML embeds the normalized artwork URI.
+    // The WinRT toast XML embeds the normalized artwork URI when built.
     let xml = notify_logic::toast_xml(&payload);
     assert!(xml.contains("<text>正在播放</text>"));
     assert!(xml.contains("<image placement=\"appLogoOverride\" src=\"file:///tmp/cover.png\"/>"));
@@ -309,6 +313,47 @@ fn localized_fallback_and_artwork_are_preserved_for_toast_and_omitted_from_ballo
     assert_eq!(blank_art.image_path, None);
     let blank_xml = notify_logic::toast_xml(&blank_art);
     assert!(!blank_xml.contains("<image "));
+}
+
+#[test]
+fn toast_path_is_gated_on_com_and_registered_app_user_model_id() {
+    assert!(!notify_logic::should_attempt_toast(false, false));
+    assert!(!notify_logic::should_attempt_toast(false, true));
+    assert!(!notify_logic::should_attempt_toast(true, false));
+    assert!(notify_logic::should_attempt_toast(true, true));
+
+    assert!(notify_logic::matches_app_user_model_id(
+        Some("io.github.ethanffu.luminaplayer"),
+        "io.github.ethanffu.luminaplayer"
+    ));
+    assert!(notify_logic::matches_app_user_model_id(
+        Some("  io.github.ethanffu.luminaplayer  "),
+        "io.github.ethanffu.luminaplayer"
+    ));
+    for registered in [
+        None,
+        Some(""),
+        Some("   "),
+        Some("io.github.ethanffu.luminaplayer.other"),
+        Some("io.github.ethanffu.luminaplaye"),
+    ] {
+        assert!(
+            !notify_logic::matches_app_user_model_id(registered, "io.github.ethanffu.luminaplayer"),
+            "{registered:?}"
+        );
+    }
+    assert!(!notify_logic::matches_app_user_model_id(
+        Some("io.github.ethanffu.luminaplayer"),
+        ""
+    ));
+
+    // Only the active toast generation may schedule a balloon fallback;
+    // zero means no active toast and stale/replaced failures are ignored.
+    assert!(notify_logic::should_schedule_failed_fallback(1, 1));
+    assert!(notify_logic::should_schedule_failed_fallback(7, 7));
+    assert!(!notify_logic::should_schedule_failed_fallback(0, 0));
+    assert!(!notify_logic::should_schedule_failed_fallback(1, 2));
+    assert!(!notify_logic::should_schedule_failed_fallback(2, 0));
 }
 
 #[test]
@@ -661,7 +706,8 @@ fn p2_localized_tray_state_track_changes_and_balloon_limits() {
         .expect("balloon body truncation must keep valid UTF-16");
     assert!(body_text.starts_with("艺术家"));
     assert_eq!(payload.image_path.as_deref(), Some(r"C:\Music\cover.jpg"));
-    const { assert!(notify_logic::ARTWORK_PATH_SUPPORTED) };
+    const { assert!(!notify_logic::ARTWORK_PATH_SUPPORTED) };
+    const { assert!(notify_logic::TOAST_ARTWORK_XML_SUPPORTED) };
     const { assert!(!notify_logic::BALLOON_ARTWORK_PATH_SUPPORTED) };
     assert!(!body_text.contains("cover.jpg"));
     assert!(notify_logic::toast_xml(&payload).contains("src=\"file:///C:/Music/cover.jpg\""));
@@ -757,6 +803,14 @@ fn p3_notify_window_dispatch_routes_show_callback_close_destroy_and_taskbar_crea
     assert_eq!(
         dispatch_notify_window_message(notify_logic::WM_NOTIFY_CALLBACK, 0),
         NotifyWindowDispatch::Callback
+    );
+    assert_eq!(
+        dispatch_notify_window_message(notify_logic::WM_NOTIFY_FALLBACK, 0),
+        NotifyWindowDispatch::Fallback
+    );
+    assert_ne!(
+        notify_logic::WM_NOTIFY_FALLBACK,
+        notify_logic::WM_NOTIFY_CALLBACK
     );
     assert_eq!(
         dispatch_notify_window_message(notify_logic::WM_CLOSE_MESSAGE, 0),

@@ -7,14 +7,17 @@
 //!
 //! The formatter mirrors `crate::notify_desktop` payload semantics (app name,
 //! title/summary, artist/album body with a localized "Now playing" fallback).
-//! `image_path` is preserved on [`TrackNotification`]. The primary Windows
-//! presenter is a WinRT toast (`Windows.UI.Notifications`) whose ToastGeneric
-//! XML embeds a valid artwork path as a percent-encoded `file://` URI; if the
-//! toast path is unavailable the notifier falls back to a classic
-//! `Shell_NotifyIconW` balloon (`NIF_INFO`), which has no arbitrary
+//! `image_path` is preserved on [`TrackNotification`]. The WinRT toast
+//! (`Windows.UI.Notifications`) builder can embed a valid artwork path as a
+//! percent-encoded `file://` URI in ToastGeneric XML, but the Windows notifier
+//! only attempts the toast path after COM initialization succeeds and a Start
+//! Menu shortcut confirms the app's AppUserModelID registration; otherwise it
+//! uses the classic `Shell_NotifyIconW` balloon (`NIF_INFO`) directly. The
+//! notifier also schedules a balloon fallback when a toast fails
+//! asynchronously (`ToastNotification::Failed`). Balloons have no arbitrary
 //! image-path field (only an `HICON` via `hBalloonIcon` + `NIIF_USER`) and
-//! therefore omits artwork. See [`ARTWORK_PATH_SUPPORTED`] and
-//! [`BALLOON_ARTWORK_PATH_SUPPORTED`].
+//! therefore omit artwork. See [`ARTWORK_PATH_SUPPORTED`] and
+//! [`TOAST_ARTWORK_XML_SUPPORTED`].
 
 /// Application name passed to the notification presenter.
 pub const APP_NAME: &str = "Lumina Player";
@@ -42,10 +45,20 @@ pub const BALLOON_BODY_BUFFER_LEN: usize = 256;
 /// Maximum UTF-16 code units usable for the balloon body (255 + NUL).
 pub const BALLOON_BODY_MAX_UTF16_UNITS: usize = BALLOON_BODY_BUFFER_LEN - 1;
 
-/// The WinRT toast path embeds an artwork path as a `file://` URI in the
-/// ToastGeneric XML (subject to OS toast availability); the balloon fallback
-/// does not display arbitrary artwork paths.
-pub const ARTWORK_PATH_SUPPORTED: bool = true;
+/// Whether the delivered Windows notification path claims arbitrary artwork
+/// path support. This stays `false` for capability honesty: the current
+/// unpackaged/unsigned packaging does not register the toast AppUserModelID or
+/// COM activator, so toast delivery is gated off and the balloon fallback is
+/// used directly; balloons have no artwork field, and even a registered toast
+/// can fail asynchronously and fall back to a balloon. The WinRT ToastGeneric
+/// XML builder itself can embed artwork when the toast path is selected (see
+/// [`TOAST_ARTWORK_XML_SUPPORTED`]), but actual toast/artwork display remains
+/// device-UNVERIFIED on Windows 10/11.
+pub const ARTWORK_PATH_SUPPORTED: bool = false;
+/// The ToastGeneric XML builder emits an `appLogoOverride` artwork image when
+/// given a valid path/URI; the Windows presenter only uses it on a registered
+/// toast path and never claims guaranteed OS display.
+pub const TOAST_ARTWORK_XML_SUPPORTED: bool = true;
 /// Classic `NIF_INFO` balloons have no arbitrary image-path field.
 pub const BALLOON_ARTWORK_PATH_SUPPORTED: bool = false;
 /// Maximum accepted toast artwork URI length, matching SMTC sanitization.
@@ -59,8 +72,9 @@ pub struct TrackNotification {
     pub body: String,
     pub icon: String,
     pub timeout_ms: i32,
-    /// Optional local path to cached cover artwork. The WinRT toast path
-    /// embeds it as a local `file://` image URI; balloon fallbacks ignore it.
+    /// Optional local path to cached cover artwork. The WinRT toast XML
+    /// builder can embed it as a local `file://` image URI; balloon fallbacks
+    /// (including the default unregistered build) ignore it.
     pub image_path: Option<String>,
 }
 
@@ -75,8 +89,8 @@ pub fn format_track_notification(
 }
 
 /// Build the notification payload with a localized fallback body and an
-/// optional local artwork path (rendered by the toast path, omitted from
-/// balloon fallbacks).
+/// optional local artwork path (encoded by the toast XML builder when that
+/// path is selected, omitted from balloon fallbacks).
 pub fn format_track_notification_with_fallback(
     title: &str,
     artist: Option<&str>,
@@ -275,6 +289,34 @@ pub fn toast_xml(notification: &TrackNotification) -> String {
     xml
 }
 
+/// Decide whether the notifier may attempt a WinRT toast. Toast delivery is
+/// attempted only when the worker COM apartment initialized successfully and a
+/// Start Menu shortcut confirms `System.AppUserModel.ID` registration for
+/// [`TOAST_APP_ID`]; otherwise the balloon path is used directly so an
+/// unregistered/unpackaged build cannot silently lose notifications to an
+/// OS-suppressed toast.
+pub fn should_attempt_toast(com_initialized: bool, app_id_registered: bool) -> bool {
+    com_initialized && app_id_registered
+}
+
+/// Compare a Start Menu shortcut's `System.AppUserModel.ID` property value with
+/// the expected toast AppUserModelID. Missing/blank values and non-matches do
+/// not register toast delivery.
+pub fn matches_app_user_model_id(registered: Option<&str>, expected: &str) -> bool {
+    let expected = expected.trim();
+    !expected.is_empty()
+        && registered
+            .map(str::trim)
+            .is_some_and(|value| !value.is_empty() && value == expected)
+}
+
+/// True when an asynchronous `ToastNotification::Failed` event belongs to the
+/// still-active toast generation. Failures from a replaced toast are ignored so
+/// they cannot enqueue a stale balloon after a newer notification.
+pub fn should_schedule_failed_fallback(failed_generation: u64, active_generation: u64) -> bool {
+    failed_generation != 0 && failed_generation == active_generation
+}
+
 /// `WM_LBUTTONUP` delivered as the `lparam` of the notification callback
 /// message by legacy balloon notifications.
 pub const WM_LBUTTONUP_CALLBACK_LPARAM: u32 = 0x0202;
@@ -299,6 +341,9 @@ pub const WM_CLOSE_MESSAGE: u32 = 0x0010;
 pub const WM_NOTIFY_SHOW: u32 = 0x8000 + 16;
 /// Private callback message for the hidden balloon anchor icon (`WM_APP + 17`).
 pub const WM_NOTIFY_CALLBACK: u32 = 0x8000 + 17;
+/// Internal message asking the notify worker to present a balloon fallback for
+/// a toast whose asynchronous `Failed` event fired (`WM_APP + 18`).
+pub const WM_NOTIFY_FALLBACK: u32 = 0x8000 + 18;
 
 /// Classification of messages delivered to the hidden top-level notifier window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -307,6 +352,7 @@ pub enum NotifyWindowDispatch {
     Create,
     Show,
     Callback,
+    Fallback,
     Close,
     Destroy,
     Default,
@@ -329,6 +375,7 @@ pub fn dispatch_notify_window_message(
         WM_CREATE_MESSAGE => NotifyWindowDispatch::Create,
         WM_NOTIFY_SHOW => NotifyWindowDispatch::Show,
         WM_NOTIFY_CALLBACK => NotifyWindowDispatch::Callback,
+        WM_NOTIFY_FALLBACK => NotifyWindowDispatch::Fallback,
         WM_CLOSE_MESSAGE => NotifyWindowDispatch::Close,
         WM_DESTROY_MESSAGE => NotifyWindowDispatch::Destroy,
         _ => NotifyWindowDispatch::Default,
