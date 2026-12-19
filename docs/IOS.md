@@ -16,12 +16,13 @@ lumina-ios-bridge --all-targets --locked -- -D warnings`, `cargo test -p
 lumina-backend-ios -p lumina-ios-bridge --locked`, `bash -n` for
 packaging/Xcode scripts, plist/JSON/XML/xcstrings parsing, pbxproj structural
 checks and `git diff --check`. The shared macOS `ios-simulator` CI job compiles
-and links the Xcode app target with the Rust static library. **UNVERIFIED**:
-simulator/device runtime behavior, AVFoundation playback/track selection/AB
+and links the Xcode app target with the Rust static library and runs the
+`LuminaCoreKit` SwiftPM XCTest suite (both passed on PR #133). **UNVERIFIED**:
+simulator/device runtime behavior (AVFoundation playback/track selection/AB
 loop/fullscreen/PiP, external subtitle overlay rendering on device, hardware
-keyboard shortcuts, theme/locale rendering and persistence, Swift/XCTest
-runtime execution, Rust iOS device cross-compile, xcframework assembly,
-signing/TestFlight/App Store, and macOS runner Xcode/SDK version specifics.
+keyboard shortcuts, theme/locale rendering and persistence), Rust iOS device
+cross-compile, xcframework assembly, signing/TestFlight/App Store, and macOS
+runner Xcode/SDK version specifics.
 
 ## Owner-approved decisions and ownership boundaries
 
@@ -340,12 +341,13 @@ ios/scripts/*.sh`; plist/JSON/XML/xcstrings parsing; pbxproj structural checks
 (balanced braces, unique IDs, all file references exist, new Swift files in
 Sources, shell phase present); `git diff --check`.
 
-CI (`iOS simulator build check` on `macos-15`): validates Rust fmt/clippy/tests
-and compiles/links the SwiftUI app + Rust static library for the iOS Simulator.
-Device cross-compile, xcframework assembly, simulator runtime, AVFoundation
+CI (`iOS simulator build check` on `macos-15`): validates Rust fmt/clippy/tests,
+compiles/links the SwiftUI app + Rust static library for the iOS Simulator and
+runs the `LuminaCoreKit` SwiftPM XCTest suite (passed on PR #133). Device
+cross-compile, xcframework assembly, simulator/device runtime, AVFoundation
 playback/tracks/fullscreen/subtitle overlay, hardware keyboard shortcuts,
-theme/locale rendering, Swift XCTest execution, signing/TestFlight/App Store
-remain **UNVERIFIED**; see the latest PR checks for status.
+theme/locale rendering and persistence, signing/TestFlight/App Store remain
+**UNVERIFIED**; see the latest PR checks for status.
 
 ## P2 subtitle overlay design and AVFoundation limits
 
@@ -429,7 +431,9 @@ Implemented and host-tested in Rust (Windows host): subtitle discovery/parsing/
 ASS tag stripping/cue selection/style mapping, additive capability projection
 and mobile-core decode, config.toml persistence, warning OSD paths, C ABI
 round-trip. Swift sources/tests/fixtures are present and structurally checked
-(JSON/xcstrings/pbxproj); CI macOS simulator build compiles/links the app.
+(JSON/xcstrings/pbxproj); CI macOS simulator build compiles/links the app and
+runs the `LuminaCoreKit` SwiftPM XCTest suite (passed on PR #133; DTO/capability/
+theme/locale/shortcut logic, not widget rendering).
 
 **UNVERIFIED on simulator/device** (no Apple toolchain on the work host):
 - External subtitle overlay rendering over `AVPlayerLayer` and full-screen
@@ -444,7 +448,7 @@ round-trip. Swift sources/tests/fixtures are present and structurally checked
   English/简体中文 rendering via L10n/String Catalog, and persistence across
   real app launches/config.toml round-trips on device.
 - Exempt section localization, A-B loop/track selection/playback regression
-  checks on device, Swift XCTest runtime execution, and signing/release.
+  checks on device, and signing/release.
 
 ## T4 alignment status (Item 111 / Keel doc PR #94)
 
@@ -485,9 +489,9 @@ round-trip. Swift sources/tests/fixtures are present and structurally checked
   from `assets/icons/lumina-player.svg` to planned `assets/ios/**`,
   version/build parity integration, CI signing/TestFlight activation after
   owner prerequisites and approval.
-- **Verification follow-up:** add simulator XCTest execution to a Sextant or
-  Beacon-owned macOS job when runtime validation is available; manually verify
-  the UNVERIFIED checklist above on a simulator/device.
+- **Verification follow-up:** manually verify the UNVERIFIED runtime checklist
+  above on a simulator/device (SwiftPM XCTest execution is already part of the
+  shared `ios-simulator` CI job).
 
 Owner prerequisites: paid Apple Developer Program membership and Team ID,
 App Store Connect app record reserving `io.github.ethanffu.luminaplayer`,
